@@ -133,10 +133,15 @@ def run_ai(task_id: str, provider: str, prompt: str, cwd: str, thread_id: str | 
 
 
 def task_prompt(task_id: str, base: str, extra: str = ""):
+    row = db.one("SELECT cwd FROM tasks WHERE id=?", (task_id,))
+    shared = environment.manifest(row["cwd"])
+    rule_paths = ", ".join(rule["path"] for rule in shared["rules"]) or "none"
+    skill_names = ", ".join(skill["name"] for skill in shared["skills"]) or "none"
     comments = db.many("SELECT message FROM events WHERE task_id=? AND kind='comment' ORDER BY id", (task_id,))
     latest = "\n".join(json.loads(row["message"])["text"] for row in comments)
     return (f"Task ID: {task_id}\nOriginal request:\n{base}\n\n"
-            f"Later user updates:\n{latest or '(none)'}\n\n{extra}\n"
+            f"Later user updates:\n{latest or '(none)'}\n\nShared AGENTS.md rules: {rule_paths}\n"
+            f"Shared project skills: {skill_names}\n{extra}\n"
             "Before acting, inspect the actual state and avoid repeating completed external operations. "
             "Record what was verified and what remains unfinished in your final answer.")
 
@@ -221,7 +226,8 @@ def execute(task_id: str, owner: str | None = None):
                 if skipped:
                     append(task_id, "backup_excluded", "\n".join(skipped[:1000]))
             except Exception as exc:
-                db.finish(task_id, owner, "upload_pending", task["output"], error=str(exc), phase="backup_after")
+                db.finish(task_id, owner, "upload_pending", task["output"], error=str(exc),
+                          resume_at=db.now() + 300, phase="backup_after")
                 append(task_id, "upload_pending", str(exc))
                 return
         status = "waiting_review" if task["review"] else "delivered"

@@ -53,6 +53,18 @@ powershell -ExecutionPolicy Bypass -File deploy\install-windows.ps1 -MachineName
 The installer copies the companion into `%APPDATA%\ai-manager` and adds a
 per-user Startup entry. Windows tasks remain queued while the computer is off.
 Paths in tasks refer to the selected machine's local filesystem.
+The Windows companion has been packaged but requires installation and a live
+test on the Windows computer. Its log is `%APPDATA%\ai-manager\agent.log`.
+
+## Shared agent environment
+
+Both CLIs read project `AGENTS.md` and `.agents/skills`. The task log records
+their paths and hashes at launch. On this VPS, the user-managed Codex skills
+are also linked into Antigravity's global skills directory, and the
+`nex11-stock` MCP server is configured on both sides. Provider-bundled skills
+can still differ. Install the same project skills and MCP credentials on
+Windows before using dual-AI tasks there; the agent records the Windows
+environment for comparison.
 
 ## Backup and limits
 

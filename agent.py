@@ -11,7 +11,7 @@ import threading
 import time
 from pathlib import Path
 
-from client import config, request, save
+from client import CONFIG_DIR, config, request, save
 from runner import cli_command
 import backup
 import environment
@@ -51,6 +51,7 @@ def run_one(task, provider, prompt, thread=None):
     threading.Thread(target=reader, args=(proc.stdout, "stdout"), daemon=True).start()
     threading.Thread(target=reader, args=(proc.stderr, "stderr"), daemon=True).start()
     closed, output, errors = set(), [], []
+    failed = False
     last_heartbeat = 0
     while len(closed) < 2 or proc.poll() is None:
         try:
@@ -70,11 +71,15 @@ def run_one(task, provider, prompt, thread=None):
                         thread = item.get("thread_id") or thread
                         if item.get("type") == "item.completed" and item.get("item", {}).get("type") == "agent_message":
                             output.append(item["item"].get("text", ""))
+                        if item.get("type") == "turn.failed":
+                            failed = True
+                            errors.append(json.dumps(item.get("error", item), ensure_ascii=False))
                     else:
                         thread = item.get("conversation_id") or item.get("result", {}).get("conversation_id") or thread
                         if item.get("event") == "result":
                             output.append(item["result"].get("response", ""))
                             if item["result"].get("status") != "SUCCESS":
+                                failed = True
                                 errors.append(item["result"].get("error", "Unknown error"))
                     if thread:
                         progress(task_id, **{f"thread_{provider}": thread})
@@ -92,7 +97,7 @@ def run_one(task, provider, prompt, thread=None):
     code = proc.wait()
     proc.stdout.close()
     proc.stderr.close()
-    if code != 0 or (provider == "agy" and errors and any("error" in e.lower() for e in errors)):
+    if code != 0 or failed:
         raise RuntimeError("".join(errors)[-5000:] or f"{provider} exited with code {code}")
     return "\n".join(output), thread
 
@@ -112,7 +117,11 @@ def perform(task):
             event(task_id, "backup_excluded", "\n".join(skipped[:1000]))
     comments = api("GET", f"/ai/api/agent/tasks/{task_id}/comments")
     changes = "\n".join(json.loads(e["message"])["text"] for e in comments)
+    shared = environment.manifest(cwd)
+    rule_paths = ", ".join(rule["path"] for rule in shared["rules"]) or "none"
+    skill_names = ", ".join(skill["name"] for skill in shared["skills"]) or "none"
     prompt = (f"Task ID: {task_id}\n{task['prompt']}\nLater user updates:\n{changes or '(none)'}\n"
+              f"Shared AGENTS.md rules: {rule_paths}\nShared project skills: {skill_names}\n"
               "Inspect actual state before acting. Avoid repeating external operations.")
     phase = task["phase"]
     output = task["output"]
@@ -163,7 +172,8 @@ def perform(task):
                 event(task_id, "backup_excluded", "\n".join(skipped[:1000]))
         except Exception as exc:
             api("POST", f"/ai/api/agent/tasks/{task_id}/finish",
-                {"status": "upload_pending", "output": output, "error": str(exc), "phase": "backup_after"})
+                {"status": "upload_pending", "output": output, "error": str(exc),
+                 "resume_at": int(time.time()) + 300, "phase": "backup_after"})
             return
     api("POST", f"/ai/api/agent/tasks/{task_id}/finish",
         {"status": "waiting_review" if task["review"] else "delivered", "output": output, "phase": "done"})
@@ -188,6 +198,7 @@ def main():
     save(cfg)
     if args.configure_only:
         return
+    sys.stderr = open(CONFIG_DIR / "agent.log", "a", encoding="utf-8", buffering=1)
     while True:
         try:
             task = api("POST", "/ai/api/agent/claim", {})

@@ -118,8 +118,9 @@ def claim(machine, owner, lease_seconds=90):
     ts = now()
     with connect() as db:
         row = db.execute("""SELECT * FROM tasks WHERE machine=? AND
-            ((status='queued') OR status='upload_pending' OR (status='waiting_quota' AND resume_at<=?))
-            ORDER BY created_at LIMIT 1""", (machine, ts)).fetchone()
+            ((status='queued') OR (status='upload_pending' AND resume_at<=?)
+              OR (status='waiting_quota' AND resume_at<=?))
+            ORDER BY created_at LIMIT 1""", (machine, ts, ts)).fetchone()
         if not row:
             return None
         result = db.execute("""UPDATE tasks SET status='running',lease_owner=?,lease_until=?,

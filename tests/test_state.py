@@ -32,7 +32,9 @@ class TaskStateTests(unittest.TestCase):
 
     def test_owner_only_and_cli_device_flow(self):
         outsider = jwt.encode({"sub": "3", "username": "yy"}, os.environ["JWT_SECRET_KEY"], algorithm="HS256")
-        self.assertEqual(self.client.get("/ai/api/me", cookies={"ai_session": outsider}).status_code, 401)
+        outsider_client = TestClient(app)
+        outsider_client.cookies.set("ai_session", outsider)
+        self.assertEqual(outsider_client.get("/ai/api/me").status_code, 401)
         started = self.client.post("/ai/api/device/start", json={}).json()
         code, token = started["code"], started["token"]
         self.assertFalse(self.client.post(f"/ai/api/device/{code}/status", json={"token": token}).json()["approved"])
@@ -76,6 +78,18 @@ class TaskStateTests(unittest.TestCase):
         with patch.object(scheduler, "unit_active", return_value=False):
             scheduler.reconcile()
         self.assertEqual(db.one("SELECT status FROM tasks WHERE id=?", (t["id"],))["status"], "queued")
+
+    def test_failed_final_upload_retries_without_rerunning_work(self):
+        t = db.create_task("Upload", "Work", "vps", "codex", "/tmp", backup=True)
+        db.claim("vps", f"runner:{t['id']}")
+        db.finish(t["id"], f"runner:{t['id']}", "upload_pending", "Completed work",
+                  resume_at=db.now() + 1000, phase="backup_after")
+        self.assertIsNone(db.claim("vps", "another"))
+        latest = db.one("SELECT * FROM tasks WHERE id=?", (t["id"],))
+        db.update(t["id"], latest["version"], resume_at=db.now() - 1)
+        retry = db.claim("vps", f"runner:{t['id']}")
+        self.assertEqual(retry["phase"], "backup_after")
+        self.assertEqual(retry["output"], "Completed work")
 
 
 if __name__ == "__main__":
