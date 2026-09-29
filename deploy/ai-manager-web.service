@@ -1,0 +1,18 @@
+[Unit]
+Description=AI Manager web and task API
+After=network-online.target nex11-auth.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ubuntu
+WorkingDirectory=/home/ubuntu/nex11/ai-manager
+EnvironmentFile=/home/ubuntu/nex11/auth/.env
+Environment=AI_MANAGER_DATA=/home/ubuntu/nex11/ai-manager/data
+ExecStart=/home/ubuntu/nex11/ai-manager/.venv/bin/uvicorn server:app --host 127.0.0.1 --port 8170
+Restart=always
+RestartSec=3
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

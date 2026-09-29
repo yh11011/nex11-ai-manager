@@ -1,0 +1,20 @@
+[Unit]
+Description=AI Manager VPS task scheduler
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ubuntu
+WorkingDirectory=/home/ubuntu/nex11/ai-manager
+Environment=AI_MANAGER_DATA=/home/ubuntu/nex11/ai-manager/data
+Environment=PATH=/home/ubuntu/.npm-global/bin:/home/ubuntu/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=XDG_RUNTIME_DIR=/run/user/1001
+Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1001/bus
+ExecStart=/home/ubuntu/nex11/ai-manager/.venv/bin/python scheduler.py
+Restart=always
+RestartSec=3
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

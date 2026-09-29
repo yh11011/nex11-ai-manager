@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>AI 任務管理</title>
+  <style>
+    :root{font:16px system-ui,sans-serif;color:#e8eef5;background:#0d1420}
+    *{box-sizing:border-box}body{margin:0;max-width:1500px;margin:auto;padding:24px}
+    h1{margin:0 0 6px}h2{font-size:1.1rem;margin:0 0 14px}p{color:#a9b9ca}
+    .grid{display:grid;grid-template-columns:minmax(300px,420px) 1fr;gap:18px}
+    .card{background:#162234;border:1px solid #2c4057;border-radius:14px;padding:20px;margin-bottom:18px}
+    input,textarea,select{width:100%;background:#0d1725;color:#eef5fb;border:1px solid #3b526b;border-radius:7px;padding:10px;font:inherit}
+    textarea{min-height:140px;resize:vertical}label{display:block;margin:10px 0 5px;color:#c5d3df}
+    label.check{display:flex;align-items:center;gap:8px}label.check input{width:auto}
+    button{background:#4a93e8;border:0;border-radius:7px;padding:9px 15px;color:#071421;font-weight:700;cursor:pointer;margin:8px 8px 0 0}
+    button.secondary{background:#294059;color:#dceaf8}button.danger{background:#813a49;color:#fff}
+    .task{display:block;width:100%;text-align:left;background:#20354a;color:#eaf3fa;margin:7px 0;padding:12px}
+    .task.active{outline:2px solid #6baaf4}.muted{color:#a9b9ca;font-size:.9rem}
+    pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#0a1320;padding:14px;border-radius:8px;max-height:370px;overflow:auto}
+    .status{display:inline-block;border-radius:20px;background:#375879;padding:3px 9px;font-size:.8rem;margin-left:8px}
+    #error{color:#ff9aab;min-height:1.5em}#app{display:none}#login{max-width:430px;margin:12vh auto}
+    @media(max-width:850px){.grid{display:block}body{padding:14px}}
+  </style>
+</head>
+<body>
+  <section id="login" class="card">
+    <h1>AI 任務管理</h1><p>使用 nex11 的 yh 帳號登入。</p>
+    <form id="loginForm"><label>帳號</label><input id="username" autocomplete="username" value="yh" required>
+      <label>密碼</label><input id="password" type="password" autocomplete="current-password" required>
+      <button>登入</button></form>
+  </section>
+  <div id="app">
+    <header><h1>AI 任務管理</h1><p>VPS 與 Windows 的 Codex / Antigravity 任務</p></header>
+    <div class="grid">
+      <div>
+        <section class="card"><h2>建立任務</h2><form id="taskForm">
+          <label>標題</label><input name="title" required maxlength="180">
+          <label>要求</label><textarea name="prompt" required></textarea>
+          <label>執行機器</label><select name="machine" id="machine"><option value="vps">VPS</option></select>
+          <label>AI</label><select name="provider"><option value="codex">Codex</option><option value="agy">Antigravity</option><option value="both">兩個 AI</option></select>
+          <label>該機器上的工作目錄</label><input name="cwd" placeholder="/home/ubuntu/project 或 C:\\Users\\..." required>
+          <label class="check"><input type="checkbox" name="discussion">雙 AI 先討論方案</label>
+          <label class="check"><input type="checkbox" name="review">完成後交 Codex 審查</label>
+          <label class="check"><input type="checkbox" name="backup" checked>工作前後備份到私人 GitHub 儲存庫</label>
+          <button>派發任務</button>
+        </form></section>
+        <section class="card"><h2>Codex 額度</h2><div id="quota" class="muted">查詢中</div><button class="secondary" id="refreshQuota">更新額度</button></section>
+        <section class="card"><h2>任務</h2><div id="tasks"></div></section>
+        <section class="card" id="devices"><h2>裝置與 CLI</h2>
+          <p>管理 CLI 輸入 <code>taskctl login</code> 後，在此輸入顯示的驗證碼。</p>
+          <input id="deviceCode" placeholder="CLI 驗證碼"><button id="approveDevice">核准 CLI</button>
+          <p>Windows 代理程式配對：新增機器後，立即複製只顯示一次的 token。</p>
+          <input id="machineName" placeholder="例如 windows"><button id="addMachine">新增機器</button>
+          <pre id="machineToken"></pre>
+        </section>
+      </div>
+      <section class="card"><h2 id="detailTitle">選取任務</h2><div id="detailMeta" class="muted"></div><div id="github"></div>
+        <p id="detailPrompt"></p><div id="actions"></div>
+        <h2>成果</h2><pre id="output"></pre>
+        <h2>執行紀錄</h2><pre id="events"></pre>
+        <form id="commentForm"><label>補充要求</label><textarea id="comment" style="min-height:70px"></textarea><button>送出更新</button></form>
+      </section>
+    </div>
+    <div id="error" role="alert"></div>
+  </div>
+<script>
+let selected=null,lastEvent=0;
+const $=id=>document.getElementById(id);
+async function api(path,method='GET',body){
+  const r=await fetch('/ai/api'+path,{method,credentials:'same-origin',headers:{'Content-Type':'application/json'},body:body===undefined?undefined:JSON.stringify(body)});
+  if(!r.ok)throw Error((await r.text()).slice(0,500));
+  return r.json();
+}
+function msg(e){$('error').textContent=String(e)}
+async function refresh(){
+  try{
+    const [tasks,machines]=await Promise.all([api('/tasks'),api('/machines')]);
+    $('tasks').replaceChildren();
+    for(const t of tasks){
+      const b=document.createElement('button');b.className='task'+(selected===t.id?' active':'');
+      b.textContent=`${t.title} · ${t.status} · ${t.machine} · ${t.provider}`;
+      b.onclick=()=>show(t.id);$('tasks').append(b);
+    }
+    const machine=$('machine'),value=machine.value;machine.replaceChildren();
+    for(const m of machines){const o=document.createElement('option');o.value=m.name;o.textContent=m.name+(m.name!=='vps'&&(!m.last_seen||Date.now()/1000-m.last_seen>60)?'（離線）':'');machine.append(o)}
+    machine.value=value;
+    if(selected)await show(selected,false);
+  }catch(e){msg(e)}
+}
+async function show(id,reset=true){
+  try{
+    if(reset){selected=id;lastEvent=0;$('events').textContent=''}
+    const t=await api('/tasks/'+id);
+    $('detailTitle').textContent=t.title;
+    $('detailMeta').textContent=`${t.id} · ${t.status} · ${t.phase} · ${t.machine} · ${t.provider} · ${t.cwd}`;
+    $('github').replaceChildren();
+    if(t.github_url&&t.github_url.startsWith('https://github.com/')){
+      const a=document.createElement('a');a.href=t.github_url;a.target='_blank';a.rel='noopener noreferrer';a.textContent='私人 GitHub 備份';a.style.color='#7db8f6';$('github').append(a);
+    }
+    $('detailPrompt').textContent=t.prompt;
+    $('output').textContent=t.output||t.error||'等待成果';
+    $('actions').replaceChildren();
+    if(!['delivered','failed','canceled'].includes(t.status)){
+      const b=document.createElement('button');b.textContent='取消';b.className='danger';
+      b.onclick=()=>api('/tasks/'+id+'/cancel','POST',{}).then(refresh).catch(msg);$('actions').append(b);
+    }
+    if(t.status==='waiting_review'){
+      const b=document.createElement('button');b.textContent='確認交付';
+      b.onclick=()=>api('/tasks/'+id+'/approve','POST',{}).then(refresh).catch(msg);$('actions').append(b);
+    }
+    if(['paused','failed'].includes(t.status)){
+      const b=document.createElement('button');b.textContent='接續任務';
+      b.onclick=()=>api('/tasks/'+id+'/resume','POST',{}).then(refresh).catch(msg);$('actions').append(b);
+    }
+    const items=await api('/tasks/'+id+'/events?after='+lastEvent);
+    for(const e of items){$('events').textContent+=`[${new Date(e.created_at*1000).toLocaleString()}] ${e.kind}: ${e.message}\n`;lastEvent=e.id}
+  }catch(e){msg(e)}
+}
+$('loginForm').onsubmit=async e=>{e.preventDefault();try{await api('/login','POST',{username:$('username').value,password:$('password').value});$('login').style.display='none';$('app').style.display='block';$('password').value='';refresh()}catch(x){alert(x)}};
+$('taskForm').onsubmit=async e=>{e.preventDefault();const f=new FormData(e.target);try{
+  const t=await api('/tasks','POST',{title:f.get('title'),prompt:f.get('prompt'),machine:f.get('machine'),provider:f.get('provider'),cwd:f.get('cwd'),discussion:!!f.get('discussion')||f.get('provider')==='both',review:!!f.get('review'),backup:!!f.get('backup')});
+  selected=t.id;e.target.reset();await refresh();await show(t.id)
+}catch(x){msg(x)}};
+$('commentForm').onsubmit=async e=>{e.preventDefault();if(!selected)return;try{await api('/tasks/'+selected+'/comments','POST',{text:$('comment').value});$('comment').value='';await show(selected)}catch(x){msg(x)}};
+$('approveDevice').onclick=async()=>{try{await api('/device/'+$('deviceCode').value.trim()+'/approve','POST',{});$('deviceCode').value='';msg('CLI 已核准')}catch(e){msg(e)}};
+$('addMachine').onclick=async()=>{try{const m=await api('/machines','POST',{name:$('machineName').value.trim()});$('machineToken').textContent=`機器：${m.name}\nToken：${m.token}\n請立即複製，之後不再顯示。`;refresh()}catch(e){msg(e)}};
+async function quota(){try{const q=await api('/quota');if(!q.available){$('quota').textContent='暫無資料：'+q.error;return}
+ const buckets=q.limits&&q.limits.primary?{'codex':q.limits}:q.limits||{};
+ const parts=Object.entries(buckets).map(([name,b])=>{const w=b.primary||{};return `${name}: 已使用 ${w.usedPercent??'?'}%；重置 ${w.resetsAt?new Date(w.resetsAt*1000).toLocaleString():'未知'}`});
+ $('quota').textContent=parts.join(' · ')||'官方未提供額度資料';}catch(e){msg(e)}}
+$('refreshQuota').onclick=quota;
+api('/me').then(()=>{$('login').style.display='none';$('app').style.display='block';refresh();quota()}).catch(()=>{});
+setInterval(()=>{if($('app').style.display==='block')refresh()},5000);
+</script>
+</body></html>
