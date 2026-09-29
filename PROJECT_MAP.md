@@ -1,0 +1,29 @@
+# AI Manager — 專案地圖
+
+路徑相對於本檔目錄。先按功能讀第一站，只有涉及跨模組才擴大；程式與地圖不符時以程式為準並更新。
+
+| 功能 | 第一站 | 需要時再看 | 驗證入口 |
+| --- | --- | --- | --- |
+| 管理畫面與互動 | `static/index.html` | `server.py` | 瀏覽器主要流程 |
+| 登入、裝置認證及 API | `server.py` | `db.py`、`tests/test_state.py` | tests/test_state.py |
+| 任務狀態、租約與復原 | `db.py` | `scheduler.py`、`tests/test_state.py` | tests/test_state.py |
+| 專案流程與定期任務 | `workflows.py` | `server.py`、`scheduler.py`、`tests/test_workflows.py` | tests/test_workflows.py |
+| VPS CLI 執行 | `runner.py` | `scheduler.py`、`tests/test_runner.py` | tests/test_runner.py |
+| Windows 代理 | `agent.py` | `deploy/install-windows.ps1`、`tests/test_runner.py` | tests/test_runner.py |
+| 工作備份 | `backup.py` | `tests/test_backup.py` | tests/test_backup.py |
+| 配額與模型 | `quota.py` | `tests/test_quota.py` | tests/test_quota.py |
+| 管理 CLI | `taskctl.py` | `client.py` | taskctl.py --help |
+| 環境與指引記錄 | `environment.py` | `runner.py`、`agent.py` | 核對 manifest；這是應用記錄，不代表 Codex 真正載入鏈 |
+| 全域指引與本機同步 | `docs/agent-guides/README.md` | `docs/agent-guides/sync.py`、`docs/agent-guides/validate.py`、`docs/agent-guides/ROLLOUT.md` | sync.py --check；validate.py |
+| 服務部署 | `deploy` | `README.md` | systemctl status 與 /ai/ |
+
+## 部署與交付入口
+
+正式入口 https://nex11.me/ai/；模板在 deploy/，目前服務工作目錄為本專案。程式部署按影響重啟 `ai-manager-web.service` 或 `ai-manager-scheduler.service`，先檢查執行中任務與租約，再驗證服務及頁面。純指引變更不重啟。
+
+## 最近更新
+
+每輪修改後核對並新增一筆，最多 20 筆，最新在前；純討論與唯讀查詢不新增。
+
+- 2026-09-29：核對功能入口、驗證與部署方式，建立精簡導航並統一 Codex 工作規則。
+- 2026-09-29：建立專案導航地圖，核對 UI、API、資料、流程、執行、部署及測試入口。

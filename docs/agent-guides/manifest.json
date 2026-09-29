@@ -1,0 +1,70 @@
+{
+  "version": 1,
+  "entries": [
+    {
+      "source": "global/AGENTS.md",
+      "target": "/home/ubuntu/.codex/AGENTS.md",
+      "initial_sha256": null
+    },
+    {
+      "source": "local/nex11/cloud/AGENTS.md",
+      "target": "/home/ubuntu/nex11/cloud/AGENTS.md",
+      "initial_sha256": "173402ecb1a9006149781e908e9cac5b74debb5e501fa7a5db63cd9339bb07d8"
+    },
+    {
+      "source": "local/nex11/cloud/PROJECT_MAP.md",
+      "target": "/home/ubuntu/nex11/cloud/PROJECT_MAP.md",
+      "initial_sha256": null
+    },
+    {
+      "source": "local/nex11/mandarin-nepali/AGENTS.md",
+      "target": "/home/ubuntu/nex11/mandarin-nepali/AGENTS.md",
+      "initial_sha256": null
+    },
+    {
+      "source": "local/nex11/mandarin-nepali/PROJECT_MAP.md",
+      "target": "/home/ubuntu/nex11/mandarin-nepali/PROJECT_MAP.md",
+      "initial_sha256": null
+    },
+    {
+      "source": "local/vps-manager/AGENTS.md",
+      "target": "/home/ubuntu/vps-manager/AGENTS.md",
+      "initial_sha256": null
+    },
+    {
+      "source": "local/vps-manager/PROJECT_MAP.md",
+      "target": "/home/ubuntu/vps-manager/PROJECT_MAP.md",
+      "initial_sha256": null
+    },
+    {
+      "source": "local/a1-vocab-prod/AGENTS.md",
+      "target": "/home/ubuntu/a1-vocab-prod/AGENTS.md",
+      "initial_sha256": null
+    },
+    {
+      "source": "local/a1-vocab-prod/PROJECT_MAP.md",
+      "target": "/home/ubuntu/a1-vocab-prod/PROJECT_MAP.md",
+      "initial_sha256": null
+    },
+    {
+      "source": "local/./AGENTS.md",
+      "target": "/home/ubuntu/AGENTS.md",
+      "initial_sha256": "ff21766a094e13fd97d69899a9cf30b166d92cfa7f032c6ea291d46d24dbe456"
+    },
+    {
+      "source": "local/./PROJECT_MAP.md",
+      "target": "/home/ubuntu/PROJECT_MAP.md",
+      "initial_sha256": null
+    },
+    {
+      "source": "local/nex11/AGENTS.md",
+      "target": "/home/ubuntu/nex11/AGENTS.md",
+      "initial_sha256": "c92f69df05e286d7455f38bc6a3ed7195017b4c60c7eeedbd4f39926e04e794a"
+    },
+    {
+      "source": "local/nex11/PROJECT_MAP.md",
+      "target": "/home/ubuntu/nex11/PROJECT_MAP.md",
+      "initial_sha256": null
+    }
+  ]
+}

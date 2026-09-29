@@ -1,0 +1,1109 @@
+[
+  {
+    "root": "/home/ubuntu/nex11/ai-manager",
+    "title": "AI Manager",
+    "central": false,
+    "routes": [
+      {
+        "feature": "管理畫面與互動",
+        "first": "static/index.html",
+        "related": [
+          "server.py"
+        ]
+      },
+      {
+        "feature": "登入、裝置認證及 API",
+        "first": "server.py",
+        "related": [
+          "db.py",
+          "tests/test_state.py"
+        ]
+      },
+      {
+        "feature": "任務狀態、租約與復原",
+        "first": "db.py",
+        "related": [
+          "scheduler.py",
+          "tests/test_state.py"
+        ]
+      },
+      {
+        "feature": "專案流程與定期任務",
+        "first": "workflows.py",
+        "related": [
+          "server.py",
+          "scheduler.py",
+          "tests/test_workflows.py"
+        ]
+      },
+      {
+        "feature": "VPS CLI 執行",
+        "first": "runner.py",
+        "related": [
+          "scheduler.py",
+          "tests/test_runner.py"
+        ]
+      },
+      {
+        "feature": "Windows 代理",
+        "first": "agent.py",
+        "related": [
+          "deploy/install-windows.ps1",
+          "tests/test_runner.py"
+        ]
+      },
+      {
+        "feature": "工作備份",
+        "first": "backup.py",
+        "related": [
+          "tests/test_backup.py"
+        ]
+      },
+      {
+        "feature": "配額與模型",
+        "first": "quota.py",
+        "related": [
+          "tests/test_quota.py"
+        ]
+      },
+      {
+        "feature": "管理 CLI",
+        "first": "taskctl.py",
+        "related": [
+          "client.py"
+        ]
+      },
+      {
+        "feature": "環境與指引記錄",
+        "first": "environment.py",
+        "related": [
+          "runner.py",
+          "agent.py"
+        ]
+      },
+      {
+        "feature": "全域指引與本機同步",
+        "first": "docs/agent-guides/README.md",
+        "related": [
+          "docs/agent-guides/sync.py",
+          "docs/agent-guides/validate.py",
+          "docs/agent-guides/ROLLOUT.md"
+        ]
+      },
+      {
+        "feature": "服務部署",
+        "first": "deploy",
+        "related": [
+          "README.md"
+        ]
+      }
+    ]
+  },
+  {
+    "root": "/home/ubuntu/nex11/auth",
+    "title": "NEX11 Auth",
+    "central": false,
+    "routes": [
+      {
+        "feature": "登入、帳號及鬧鐘同步",
+        "first": "main.py",
+        "related": [
+          "database.py",
+          "jwt_utils.py"
+        ]
+      },
+      {
+        "feature": "OAuth 授權",
+        "first": "oauth_routes.py",
+        "related": [
+          "main.py"
+        ]
+      },
+      {
+        "feature": "V1 鬧鐘 API",
+        "first": "api_v1.py",
+        "related": [
+          "main.py"
+        ]
+      },
+      {
+        "feature": "帳號與 AI 設定頁",
+        "first": "static/index.html",
+        "related": [
+          "static/ai-setup.html",
+          "static/dashboard.html"
+        ]
+      },
+      {
+        "feature": "MCP 入口",
+        "first": "mcp_server.py",
+        "related": [
+          "api_v1.py"
+        ]
+      }
+    ]
+  },
+  {
+    "root": "/home/ubuntu/nex11/cloud",
+    "title": "Cloud Drive",
+    "central": true,
+    "routes": [
+      {
+        "feature": "畫面",
+        "first": "templates/browse.html",
+        "related": [
+          "static/js/app.js",
+          "static/css"
+        ]
+      },
+      {
+        "feature": "上傳、下載、搜尋、搬移",
+        "first": "app/files.py",
+        "related": [
+          "app/folders.py",
+          "app/utils.py"
+        ]
+      },
+      {
+        "feature": "登入與 JWT",
+        "first": "app/auth.py",
+        "related": [
+          "app/jwt_utils.py",
+          "app/config.py"
+        ]
+      },
+      {
+        "feature": "公開分享",
+        "first": "app/shares.py",
+        "related": [
+          "schema.sql"
+        ]
+      },
+      {
+        "feature": "Google Drive 匯入",
+        "first": "app/gdrive.py",
+        "related": [
+          "app/config.py"
+        ]
+      },
+      {
+        "feature": "資料模型與初始化",
+        "first": "schema.sql",
+        "related": [
+          "app/database.py",
+          "app/__init__.py"
+        ]
+      }
+    ]
+  },
+  {
+    "root": "/home/ubuntu/nex11/cyber",
+    "title": "CyberLearn",
+    "central": false,
+    "routes": [
+      {
+        "feature": "API、課程與作答",
+        "first": "main.py",
+        "related": [
+          "jwt_utils.py"
+        ]
+      },
+      {
+        "feature": "正式首頁",
+        "first": "static/index.html",
+        "related": [
+          "main.py"
+        ]
+      },
+      {
+        "feature": "另一份 HTML 入口",
+        "first": "index.html",
+        "related": [
+          "static/index.html"
+        ]
+      },
+      {
+        "feature": "部署",
+        "first": "docker-compose.yml",
+        "related": [
+          "Dockerfile",
+          "deploy.sh",
+          "deploy_docker.sh",
+          "nginx.conf"
+        ]
+      }
+    ]
+  },
+  {
+    "root": "/home/ubuntu/nex11/daily/Desktop/work/project/daily",
+    "title": "Daily",
+    "central": false,
+    "routes": [
+      {
+        "feature": "頁面狀態與排版",
+        "first": "src/App.tsx",
+        "related": [
+          "src/components",
+          "src/index.css"
+        ]
+      },
+      {
+        "feature": "每日資料與帳號隔離",
+        "first": "src/hooks/useStorage.ts",
+        "related": [
+          "src/types.ts"
+        ]
+      },
+      {
+        "feature": "計時與計分",
+        "first": "src/hooks/useTimer.ts",
+        "related": [
+          "src/components/TimerView.tsx"
+        ]
+      },
+      {
+        "feature": "登入",
+        "first": "src/auth/AuthContext.tsx",
+        "related": [
+          "src/auth/LoginModal.tsx",
+          "src/main.tsx"
+        ]
+      },
+      {
+        "feature": "建置",
+        "first": "package.json",
+        "related": [
+          "vite.config.ts"
+        ]
+      }
+    ]
+  },
+  {
+    "root": "/home/ubuntu/nex11/mandarin-nepali",
+    "title": "中文 × नेपाली",
+    "central": true,
+    "routes": [
+      {
+        "feature": "轉換 API 與頁面路由",
+        "first": "app/main.py",
+        "related": [
+          "static/index.html",
+          "static/review.html"
+        ]
+      },
+      {
+        "feature": "轉寫與發音對應",
+        "first": "app/transcriber.py",
+        "related": [
+          "app/mapping.py",
+          "app/data"
+        ]
+      },
+      {
+        "feature": "翻譯與記憶",
+        "first": "app/translator.py",
+        "related": [
+          "app/translation_memory.py",
+          "app/pronunciation_memory.py"
+        ]
+      },
+      {
+        "feature": "語音驗證",
+        "first": "app/speech_validator.py",
+        "related": [
+          "app/phonetic_evaluator.py"
+        ]
+      },
+      {
+        "feature": "詞庫與預翻譯",
+        "first": "scripts/build_1000_vocabulary.py",
+        "related": [
+          "scripts/pretranslate.py",
+          "deploy"
+        ]
+      }
+    ]
+  },
+  {
+    "root": "/home/ubuntu/nex11/study",
+    "title": "Study",
+    "central": false,
+    "routes": [
+      {
+        "feature": "作答、題目、紀錄及登入 API",
+        "first": "app.py",
+        "related": [
+          "tests/test_api.py"
+        ]
+      },
+      {
+        "feature": "前端主流程",
+        "first": "src/main.tsx",
+        "related": [
+          "src/style.css"
+        ]
+      },
+      {
+        "feature": "教材與進度",
+        "first": "library.py",
+        "related": [
+          "src/Library.tsx",
+          "tests/test_library.py"
+        ]
+      },
+      {
+        "feature": "筆記",
+        "first": "notes.py",
+        "related": [
+          "src/Notes.tsx",
+          "tests/test_notes.py"
+        ]
+      },
+      {
+        "feature": "CTF 系列",
+        "first": "ctf_series.py",
+        "related": [
+          "src/CtfSeries.tsx",
+          "tests/test_ctf_series.py"
+        ]
+      },
+      {
+        "feature": "題庫匯入及重建",
+        "first": "scripts/build_bank.py",
+        "related": [
+          "scripts/rebuild_questions.sh",
+          "tests/test_question_import_safety.py"
+        ]
+      },
+      {
+        "feature": "部署及反向代理",
+        "first": "deploy/study.service",
+        "related": [
+          "deploy/nginx-location.conf",
+          "README.md"
+        ]
+      }
+    ]
+  },
+  {
+    "root": "/home/ubuntu/nex11/NexAlarm",
+    "title": "NexAlarm",
+    "central": false,
+    "routes": [
+      {
+        "feature": "導航、權限與 Deep Link",
+        "first": "app/src/main/java/com/nexalarm/app/AppNavigation.kt",
+        "related": [
+          "app/src/main/java/com/nexalarm/app/MainActivity.kt"
+        ]
+      },
+      {
+        "feature": "鬧鐘編輯與狀態",
+        "first": "app/src/main/java/com/nexalarm/app/viewmodel/AlarmViewModel.kt",
+        "related": [
+          "app/src/main/java/com/nexalarm/app/data/repository/AlarmRepository.kt",
+          "app/src/main/java/com/nexalarm/app/ui/screens/AlarmEditScreen.kt"
+        ]
+      },
+      {
+        "feature": "排程、喚醒與響鈴",
+        "first": "app/src/main/java/com/nexalarm/app/util/AlarmScheduler.kt",
+        "related": [
+          "app/src/main/java/com/nexalarm/app/receiver/AlarmReceiver.kt",
+          "app/src/main/java/com/nexalarm/app/receiver/BootReceiver.kt",
+          "app/src/main/java/com/nexalarm/app/service/AlarmService.kt"
+        ]
+      },
+      {
+        "feature": "Room 與遷移",
+        "first": "app/src/main/java/com/nexalarm/app/data/database/NexAlarmDatabase.kt",
+        "related": [
+          "app/src/main/java/com/nexalarm/app/data/model/AlarmEntity.kt",
+          "app/schemas"
+        ]
+      },
+      {
+        "feature": "語言、主題與設定",
+        "first": "app/src/main/java/com/nexalarm/app/util/AppSettingsProvider.kt",
+        "related": [
+          "app/src/main/java/com/nexalarm/app/ui/theme/Strings.kt",
+          "app/src/main/java/com/nexalarm/app/data/SettingsManager.kt"
+        ]
+      },
+      {
+        "feature": "帳號、同步及付費",
+        "first": "app/src/main/java/com/nexalarm/app/data/AuthRepository.kt",
+        "related": [
+          "app/src/main/java/com/nexalarm/app/data/AlarmSyncRepository.kt",
+          "app/src/main/java/com/nexalarm/app/util/BillingManager.kt",
+          "app/src/main/java/com/nexalarm/app/util/FeatureFlags.kt"
+        ]
+      },
+      {
+        "feature": "建置與發佈",
+        "first": "app/build.gradle.kts",
+        "related": [
+          ".github/workflows/ci.yml",
+          ".github/workflows/release.yml",
+          "TESTING.md"
+        ]
+      },
+      {
+        "feature": "介紹網站",
+        "first": "website",
+        "related": [
+          "README.md"
+        ]
+      }
+    ]
+  },
+  {
+    "root": "/home/ubuntu/nex11/word",
+    "title": "Word",
+    "central": false,
+    "routes": [
+      {
+        "feature": "網頁、權限與 API",
+        "first": "web.py",
+        "related": [
+          "templates/vocabmaster.html",
+          "static/app.js",
+          "static/app.css"
+        ]
+      },
+      {
+        "feature": "單字資料與 CLI",
+        "first": "english_word.py",
+        "related": [
+          "tests/test_database.py"
+        ]
+      },
+      {
+        "feature": "構詞分析",
+        "first": "morphology_analyzer.py",
+        "related": [
+          "templates/morphology.html"
+        ]
+      },
+      {
+        "feature": "AI 例句與翻譯",
+        "first": "ai_services.py",
+        "related": [
+          "enhanced_ai_service.py"
+        ]
+      },
+      {
+        "feature": "考試詞彙",
+        "first": "exam_vocabulary.py",
+        "related": [
+          "static/exam_vocabulary.js",
+          "tests/test_exam_vocabulary.py"
+        ]
+      },
+      {
+        "feature": "資料遷移及匯出",
+        "first": "tools",
+        "related": [
+          "web.py"
+        ]
+      }
+    ]
+  },
+  {
+    "root": "/home/ubuntu/tw-stock-agent",
+    "title": "台股研究系統",
+    "central": false,
+    "routes": [
+      {
+        "feature": "MCP 與 OAuth",
+        "first": "src/tw_stock_agent/mcp_app.py",
+        "related": [
+          "src/tw_stock_agent/oauth.py",
+          "tests/test_mcp_app.py"
+        ]
+      },
+      {
+        "feature": "私人 API 與記帳",
+        "first": "src/tw_stock_agent/private_api.py",
+        "related": [
+          "src/tw_stock_agent/portfolio_workflow.py",
+          "src/tw_stock_agent/v2/ledger.py",
+          "tests/test_private_api.py"
+        ]
+      },
+      {
+        "feature": "決策、盤中事件與規則",
+        "first": "src/tw_stock_agent/decisions.py",
+        "related": [
+          "src/tw_stock_agent/decision_runtime.py",
+          "src/tw_stock_agent/intraday_signals.py"
+        ]
+      },
+      {
+        "feature": "行情與發布",
+        "first": "src/tw_stock_agent/market_stream.py",
+        "related": [
+          "src/tw_stock_agent/publication.py",
+          "src/tw_stock_agent/storage.py"
+        ]
+      },
+      {
+        "feature": "量化與次日研究",
+        "first": "src/tw_stock_agent/next_day_research.py",
+        "related": [
+          "src/tw_stock_agent/quant",
+          "src/tw_stock_agent/v2"
+        ]
+      },
+      {
+        "feature": "Web 畫面",
+        "first": "interfaces/web/src",
+        "related": [
+          "interfaces/web/package.json"
+        ]
+      },
+      {
+        "feature": "Android",
+        "first": "interfaces/android",
+        "related": [
+          "interfaces/web"
+        ]
+      },
+      {
+        "feature": "部署與復原",
+        "first": "deploy/systemd",
+        "related": [
+          "deploy/nginx",
+          "deploy/ROLLBACK.md"
+        ]
+      }
+    ]
+  },
+  {
+    "root": "/home/ubuntu/dzhanibekov-simulator",
+    "title": "Dzhanibekov 模擬器",
+    "central": false,
+    "routes": [
+      {
+        "feature": "正式互動畫面",
+        "first": "3d-model/index.html",
+        "related": [
+          "3d-model/simulator-v2.js",
+          "3d-model/research-controls.js"
+        ]
+      },
+      {
+        "feature": "瀏覽器物理核心",
+        "first": "3d-model/physics-core.js",
+        "related": [
+          "tests/run_core.js"
+        ]
+      },
+      {
+        "feature": "數值積分與觀測量",
+        "first": "simulation/euler_solver.py",
+        "related": [
+          "simulation/observables.py",
+          "tests/test_simulation.py"
+        ]
+      },
+      {
+        "feature": "研究分析與圖表",
+        "first": "simulation/research.py",
+        "related": [
+          "simulation/observable_study.py",
+          "simulation/plotting.py",
+          "tests/test_research.py"
+        ]
+      },
+      {
+        "feature": "理論與實驗",
+        "first": "theory",
+        "related": [
+          "experiment",
+          "docs"
+        ]
+      },
+      {
+        "feature": "服務",
+        "first": "deploy/dzhanibekov-simulator.service",
+        "related": [
+          "index.html"
+        ]
+      }
+    ]
+  },
+  {
+    "root": "/home/ubuntu/astrology-knowledge-base",
+    "title": "占星知識庫與應用",
+    "central": false,
+    "routes": [
+      {
+        "feature": "分類與來源",
+        "first": "taxonomy.md",
+        "related": [
+          "authority_sources.md",
+          "sources.csv"
+        ]
+      },
+      {
+        "feature": "概念、資料集及 RAG",
+        "first": "datasets",
+        "related": [
+          "notes",
+          "tools/build_commercial_rag.py"
+        ]
+      },
+      {
+        "feature": "驗證工具",
+        "first": "tools",
+        "related": [
+          "tests"
+        ]
+      },
+      {
+        "feature": "API 與命盤",
+        "first": "astrology-system/backend/main.py",
+        "related": [
+          "astrology-system/backend/services",
+          "astrology-system/backend/models"
+        ]
+      },
+      {
+        "feature": "React 畫面",
+        "first": "astrology-system/frontend/src/App.tsx",
+        "related": [
+          "astrology-system/frontend/src/components",
+          "astrology-system/frontend/src/i18n"
+        ]
+      },
+      {
+        "feature": "部署",
+        "first": "docs/production_deployment.md",
+        "related": [
+          "docker-compose.yml",
+          "deploy/nginx.conf"
+        ]
+      }
+    ]
+  },
+  {
+    "root": "/home/ubuntu/message",
+    "title": "Message Android",
+    "central": false,
+    "routes": [
+      {
+        "feature": "Android 入口",
+        "first": "app/src/main/java/com/example/MainActivity.kt",
+        "related": [
+          "app/src/main/java/com/example/ui/MainLayout.kt"
+        ]
+      },
+      {
+        "feature": "聊天狀態與模型",
+        "first": "app/src/main/java/com/example/ui/ChatViewModel.kt",
+        "related": [
+          "app/src/main/java/com/example/data/GeminiService.kt"
+        ]
+      },
+      {
+        "feature": "儲存及加密",
+        "first": "app/src/main/java/com/example/data/Database.kt",
+        "related": [
+          "app/src/main/java/com/example/data/EncryptionHelper.kt"
+        ]
+      },
+      {
+        "feature": "建置、簽章與測試",
+        "first": "app/build.gradle.kts",
+        "related": [
+          "gradle/libs.versions.toml",
+          "app/src/test",
+          "app/src/androidTest"
+        ]
+      }
+    ]
+  },
+  {
+    "root": "/home/ubuntu/whitehat-lab",
+    "title": "WhiteHat Lab",
+    "central": false,
+    "routes": [
+      {
+        "feature": "頁面與學習地圖",
+        "first": "src/app",
+        "related": [
+          "src/components",
+          "src/lib/map.ts"
+        ]
+      },
+      {
+        "feature": "教材及關卡內容",
+        "first": "src/content",
+        "related": [
+          "src/lib/content.ts",
+          "tests/content.test.ts"
+        ]
+      },
+      {
+        "feature": "認證與權限",
+        "first": "src/lib/auth.ts",
+        "related": [
+          "src/lib/security.ts",
+          "src/lib/rate-limit.ts",
+          "src/app/api"
+        ]
+      },
+      {
+        "feature": "實驗環境 runner",
+        "first": "runner/server.mjs",
+        "related": [
+          "src/lib/runner.ts",
+          "challenges"
+        ]
+      },
+      {
+        "feature": "資料庫",
+        "first": "prisma/schema.prisma",
+        "related": [
+          "src/lib/db.ts",
+          "scripts/backup-db.sh"
+        ]
+      },
+      {
+        "feature": "部署與 CI",
+        "first": "docker-compose.yml",
+        "related": [
+          ".github/workflows/deploy.yml",
+          ".github/workflows/ci.yml",
+          "deploy/Caddyfile"
+        ]
+      }
+    ]
+  },
+  {
+    "root": "/home/ubuntu/vps-manager",
+    "title": "VPS Manager",
+    "central": true,
+    "routes": [
+      {
+        "feature": "儀表板",
+        "first": "src/app/dashboard.tsx",
+        "related": [
+          "src/app/page.tsx"
+        ]
+      },
+      {
+        "feature": "API 與管理操作",
+        "first": "src/app/api",
+        "related": [
+          "src/lib/auth.ts",
+          "src/lib/auth-security.ts",
+          "src/lib/audit.ts"
+        ]
+      },
+      {
+        "feature": "採集與警報",
+        "first": "src/collector/worker.ts",
+        "related": [
+          "src/lib/collector.ts",
+          "src/lib/alerts.ts",
+          "src/lib/notifications.ts"
+        ]
+      },
+      {
+        "feature": "資料、設定及回復",
+        "first": "src/lib/db.ts",
+        "related": [
+          "src/lib/settings.ts",
+          "scripts/backup-db.ts",
+          "scripts/restore-db.ts"
+        ]
+      },
+      {
+        "feature": "部署及驗收",
+        "first": "deploy",
+        "related": [
+          "scripts/commercial-acceptance.sh",
+          "README.md"
+        ]
+      }
+    ]
+  },
+  {
+    "root": "/home/ubuntu/a1-vocab-prod",
+    "title": "A1 Vocabulary 部署套件",
+    "central": true,
+    "routes": [
+      {
+        "feature": "容器服務與端口",
+        "first": "docker-compose.yml",
+        "related": [
+          "README.md"
+        ]
+      },
+      {
+        "feature": "更新部署",
+        "first": "deploy.sh",
+        "related": [
+          "docker-compose.yml"
+        ]
+      },
+      {
+        "feature": "備份",
+        "first": "scripts/host-backup.sh",
+        "related": [
+          "README.md"
+        ]
+      },
+      {
+        "feature": "監控",
+        "first": "monitor.sh",
+        "related": [
+          "swap-setup.sh"
+        ]
+      }
+    ]
+  },
+  {
+    "root": "/home/ubuntu/yiuo",
+    "title": "活動靜態網站",
+    "central": false,
+    "routes": [
+      {
+        "feature": "家長頁",
+        "first": "parent.html",
+        "related": [
+          "parent.nex11.me.conf"
+        ]
+      },
+      {
+        "feature": "志工頁",
+        "first": "volunteer.html",
+        "related": [
+          "volunteer.nex11.me.conf"
+        ]
+      },
+      {
+        "feature": "產出與素材連結",
+        "first": "deploy-static-sites.sh",
+        "related": [
+          "start-static-sites.sh"
+        ]
+      }
+    ]
+  },
+  {
+    "root": "/home/ubuntu/obsidian-vault",
+    "title": "Obsidian 筆記庫",
+    "central": false,
+    "routes": [
+      {
+        "feature": "收件與整理",
+        "first": "00-Inbox",
+        "related": [
+          "10-Notes"
+        ]
+      },
+      {
+        "feature": "投資筆記",
+        "first": "20-Investments",
+        "related": [
+          "40-Journal"
+        ]
+      },
+      {
+        "feature": "專案與日誌",
+        "first": "30-Projects",
+        "related": [
+          "40-Journal",
+          "90-Templates"
+        ]
+      },
+      {
+        "feature": "附件",
+        "first": "Attachments",
+        "related": [
+          "README.md"
+        ]
+      }
+    ]
+  },
+  {
+    "root": "/home/ubuntu",
+    "title": "主機工作區",
+    "central": true,
+    "routes": [
+      {
+        "feature": "AI Manager",
+        "first": "nex11/ai-manager",
+        "related": []
+      },
+      {
+        "feature": "NEX11 Auth",
+        "first": "nex11/auth",
+        "related": []
+      },
+      {
+        "feature": "Cloud Drive",
+        "first": "nex11/cloud",
+        "related": []
+      },
+      {
+        "feature": "CyberLearn",
+        "first": "nex11/cyber",
+        "related": []
+      },
+      {
+        "feature": "Daily",
+        "first": "nex11/daily/Desktop/work/project/daily",
+        "related": []
+      },
+      {
+        "feature": "中文 × नेपाली",
+        "first": "nex11/mandarin-nepali",
+        "related": []
+      },
+      {
+        "feature": "Study",
+        "first": "nex11/study",
+        "related": []
+      },
+      {
+        "feature": "NexAlarm",
+        "first": "nex11/NexAlarm",
+        "related": []
+      },
+      {
+        "feature": "Word",
+        "first": "nex11/word",
+        "related": []
+      },
+      {
+        "feature": "台股研究系統",
+        "first": "tw-stock-agent",
+        "related": []
+      },
+      {
+        "feature": "Dzhanibekov 模擬器",
+        "first": "dzhanibekov-simulator",
+        "related": []
+      },
+      {
+        "feature": "占星知識庫與應用",
+        "first": "astrology-knowledge-base",
+        "related": []
+      },
+      {
+        "feature": "Message Android",
+        "first": "message",
+        "related": []
+      },
+      {
+        "feature": "WhiteHat Lab",
+        "first": "whitehat-lab",
+        "related": []
+      },
+      {
+        "feature": "VPS Manager",
+        "first": "vps-manager",
+        "related": []
+      },
+      {
+        "feature": "A1 Vocabulary 部署套件",
+        "first": "a1-vocab-prod",
+        "related": []
+      },
+      {
+        "feature": "活動靜態網站",
+        "first": "yiuo",
+        "related": []
+      },
+      {
+        "feature": "Obsidian 筆記庫",
+        "first": "obsidian-vault",
+        "related": []
+      }
+    ]
+  },
+  {
+    "root": "/home/ubuntu/nex11",
+    "title": "NEX11 專案集合",
+    "central": true,
+    "routes": [
+      {
+        "feature": "AI Manager",
+        "first": "ai-manager",
+        "related": []
+      },
+      {
+        "feature": "NEX11 Auth",
+        "first": "auth",
+        "related": []
+      },
+      {
+        "feature": "Cloud Drive",
+        "first": "cloud",
+        "related": []
+      },
+      {
+        "feature": "CyberLearn",
+        "first": "cyber",
+        "related": []
+      },
+      {
+        "feature": "Daily",
+        "first": "daily/Desktop/work/project/daily",
+        "related": []
+      },
+      {
+        "feature": "中文 × नेपाली",
+        "first": "mandarin-nepali",
+        "related": []
+      },
+      {
+        "feature": "Study",
+        "first": "study",
+        "related": []
+      },
+      {
+        "feature": "NexAlarm",
+        "first": "NexAlarm",
+        "related": []
+      },
+      {
+        "feature": "Word",
+        "first": "word",
+        "related": []
+      }
+    ]
+  },
+  {
+    "root": "/home/ubuntu/nex11/daily",
+    "title": "Daily 儲存庫入口",
+    "central": false,
+    "routes": [
+      {
+        "feature": "實際應用",
+        "first": "Desktop/work/project/daily",
+        "related": [
+          "Desktop/work/project/daily/PROJECT_MAP.md"
+        ]
+      }
+    ]
+  },
+  {
+    "root": "/home/ubuntu/nex11-study",
+    "title": "nex11-study（同遠端副本）",
+    "central": false,
+    "copy_of": "/home/ubuntu/nex11/study",
+    "routes": []
+  },
+  {
+    "root": "/home/ubuntu/study-source",
+    "title": "study-source（同遠端副本）",
+    "central": false,
+    "copy_of": "/home/ubuntu/obsidian-vault",
+    "routes": []
+  }
+]
