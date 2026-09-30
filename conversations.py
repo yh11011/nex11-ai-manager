@@ -104,6 +104,8 @@ def enqueue(task_id, text, client_id, *, command=None, plan_only=None):
             raise ValueError("Conversation is closed")
         cursor = conn.execute("INSERT INTO conversation_messages(task_id,client_id,text,command,plan_only,created_at) VALUES (?,?,?,?,?,?)",
                               (task_id, client_id, text, command, int(plan_only) if plan_only is not None else None, db.now()))
+        conn.execute("INSERT INTO events(task_id,kind,message,created_at) VALUES(?,?,?,?)",
+                     (task_id, "message_queued", "使用者追加新回合，等待 AI 處理", db.now()))
         return dict(conn.execute("SELECT * FROM conversation_messages WHERE id=?", (cursor.lastrowid,)).fetchone())
 
 

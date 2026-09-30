@@ -35,6 +35,43 @@ class TaskStateTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(response.json()['codex_mode'], 'goal')
 
+    def test_explicit_human_approval_and_new_conversation_round(self):
+        import conversations
+        row = db.create_task('手動長標題保持完整不要自動改寫', 'Inspect', 'vps', 'codex', self.temp.name, interactive=True)
+        task_id = row['id']
+        with db.connect() as conn:
+            conn.execute("UPDATE tasks SET status='waiting_input',output='Result' WHERE id=?", (task_id,))
+            conn.execute("UPDATE conversations SET state='open',runtime_state='idle' WHERE task_id=?", (task_id,))
+            conn.execute("UPDATE conversation_messages SET state='received' WHERE task_id=?", (task_id,))
+        self.assertFalse(self.client.get('/ai/api/tasks').json()[0]['human_approved'])
+        response = self.client.post(f'/ai/api/tasks/{task_id}/approve')
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertTrue(response.json()['human_approved'])
+        self.assertEqual(response.json()['status'], 'waiting_input')
+        self.assertEqual(response.json()['title'], row['title'])
+        db.event(task_id, 'heartbeat', 'Still connected')
+        self.assertTrue(self.client.get(f'/ai/api/tasks/{task_id}').json()['human_approved'])
+        conversations.enqueue(task_id, 'Follow up', 'followup')
+        self.assertFalse(self.client.get('/ai/api/tasks').json()[0]['human_approved'])
+        self.assertEqual(self.client.post(f'/ai/api/tasks/{task_id}/approve').status_code, 409)
+        with db.connect() as conn:
+            conn.execute("UPDATE conversation_messages SET state='received' WHERE task_id=?", (task_id,))
+        db.event(task_id, 'start', 'Second turn')
+        db.event(task_id, 'finished', 'Second result')
+        self.assertFalse(self.client.get(f'/ai/api/tasks/{task_id}').json()['human_approved'])
+        self.assertTrue(self.client.post(f'/ai/api/tasks/{task_id}/approve').json()['human_approved'])
+
+    def test_delivery_is_not_human_approval_and_active_tasks_reject_it(self):
+        row = db.create_task('Delivery', 'Inspect', 'vps', 'codex', self.temp.name)
+        task_id = row['id']
+        self.assertEqual(self.client.post(f'/ai/api/tasks/{task_id}/approve').status_code, 409)
+        for status in ('delivered', 'waiting_review'):
+            with db.connect() as conn:
+                conn.execute("UPDATE tasks SET status=? WHERE id=?", (status, task_id))
+            self.assertFalse(self.client.get('/ai/api/tasks').json()[0]['human_approved'])
+        self.assertTrue(self.client.post(f'/ai/api/tasks/{task_id}/approve').json()['human_approved'])
+        self.assertEqual(db.one('SELECT status FROM tasks WHERE id=?', (task_id,))['status'], 'delivered')
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.old_data = db.DATA_DIR

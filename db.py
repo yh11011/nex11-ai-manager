@@ -204,6 +204,37 @@ def event(task_id, kind, message):
                    (task_id, kind, message[:40000], now()))
 
 
+# Approval is an explicit user event, never inferred from automatic delivery.
+TASK_REVIEW_SELECT = """SELECT tasks.*,
+    (status IN ('waiting_review','waiting_input','delivered') AND COALESCE(error,'')=''
+     AND COALESCE((SELECT MAX(id) FROM events WHERE task_id=tasks.id AND kind='approved'),0)
+       > COALESCE((SELECT MAX(id) FROM events WHERE task_id=tasks.id
+                   AND kind IN ('created','start','finished','result','comment','resume','message_queued','error')),0)
+     AND NOT EXISTS (SELECT 1 FROM conversation_messages WHERE task_id=tasks.id
+                     AND state IN ('queued','submitting'))
+    ) AS human_approved,
+    EXISTS (SELECT 1 FROM conversation_messages WHERE task_id=tasks.id AND state IN ('queued','submitting'))
+    AS pending_input FROM tasks"""
+
+
+def approve_task(task_id):
+    with connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute(TASK_REVIEW_SELECT + " WHERE tasks.id=?", (task_id,)).fetchone()
+        pending = conn.execute("SELECT 1 FROM conversation_messages WHERE task_id=? AND state IN ('queued','submitting')", (task_id,)).fetchone()
+        if not row or row['status'] not in {'waiting_review', 'waiting_input', 'delivered'} or row['error'] or pending:
+            raise ValueError("Task has no completed result ready for approval")
+        chat = conn.execute("SELECT runtime_state,state FROM conversations WHERE task_id=?", (task_id,)).fetchone()
+        if chat and (chat['runtime_state'] not in {'idle', 'stopped'} or chat['state'] in {'opening', 'closing', 'interrupted'}):
+            raise ValueError("Conversation is still active or needs recovery")
+        if not row['human_approved']:
+            # Keep an interactive conversation open for subsequent messages.
+            status = 'delivered' if row['status'] == 'waiting_review' else row['status']
+            conn.execute("UPDATE tasks SET status=?,version=version+1,updated_at=? WHERE id=?", (status, now(), task_id))
+            conn.execute("INSERT INTO events(task_id,kind,message,created_at) VALUES(?,?,?,?)", (task_id, 'approved', '使用者驗收完成', now()))
+    return one(TASK_REVIEW_SELECT + " WHERE tasks.id=?", (task_id,))
+
+
 def create_task(title, prompt, machine, provider, cwd, discussion=False, review=False, backup=True,
                 codex_model=None, codex_effort=None, agy_model=None, agy_effort=None,
                 plan_only=False, interactive=False, codex_mode='direct'):

@@ -431,12 +431,12 @@ def disable_schedule(schedule_id: str, _=Depends(owner)):
 
 @app.get("/ai/api/tasks")
 def tasks(_=Depends(owner)):
-    return db.many("SELECT * FROM tasks ORDER BY created_at DESC LIMIT 200")
+    return db.many(db.TASK_REVIEW_SELECT + " ORDER BY created_at DESC LIMIT 200")
 
 
 @app.get("/ai/api/tasks/{task_id}")
 def task(task_id: str, _=Depends(owner)):
-    row = db.one("SELECT * FROM tasks WHERE id=?", (task_id,))
+    row = db.one(db.TASK_REVIEW_SELECT + " WHERE tasks.id=?", (task_id,))
     if not row:
         raise HTTPException(404, "Task not found")
     row["interactive"] = bool(db.one("SELECT task_id FROM conversations WHERE task_id=?", (task_id,)))
@@ -557,12 +557,10 @@ def resume(task_id: str, _=Depends(owner)):
 
 @app.post("/ai/api/tasks/{task_id}/approve")
 def approve(task_id: str, _=Depends(owner)):
-    row = db.one("SELECT * FROM tasks WHERE id=?", (task_id,))
-    if not row or row["status"] != "waiting_review":
-        raise HTTPException(409, "Task is not waiting for approval")
-    updated = db.update(task_id, row["version"], status="delivered")
-    db.event(task_id, "approved", "使用者驗收完成")
-    return updated
+    try:
+        return db.approve_task(task_id)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc))
 
 
 @app.get("/ai/api/machines")

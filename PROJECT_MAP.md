@@ -33,6 +33,8 @@
 
 每輪修改後核對並新增一筆，最多 20 筆，最新在前；純討論與唯讀查詢不新增。
 
+- 2026-09-30：任務總覽改為四階段生命週期；db.py／server.py 由 approved 事件提供真實人工驗收分類，conversations.py 追加訊息撤銷舊分類；左側依來源 workspace 摺疊分組、標題改短語 fallback，入口路徑無變動。
+
 - 2026-09-30：一般 Task／API／MCP 新增 Codex 原生 Direct／Plan／Goal；slash 改用原生 RPC、保存 mode／Goal 事件及續行狀態，新增 docs/CODEX_NATIVE_MODES.md 與 native mode 回歸／真實測試入口。
 
 - 2026-09-30：一般 VPS 任務改在獨立 tmux 執行，補 session／PID／SSH 診斷、原子並行上限、Git worktree 隔離與保留清理；新增 terminals.py、workspaces.py 及真實 systemd／tmux 隔離驗證入口。

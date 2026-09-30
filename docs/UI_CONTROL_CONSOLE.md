@@ -47,3 +47,19 @@ HTTP `/tasks/{id}/commands` 接受 text、client_id、confirmed；`/messages`、
 - `NODE_PATH=<已安裝 Playwright 的 node_modules> node tests/frontend_smoke.cjs`：所有 API mock；桌面／手機、分類、草稿、Timeline、獨立成果／錯誤、兩次追加訊息、輪詢與最新回覆可見性、指令選單、鍵盤／滑鼠／Esc、未知指令、普通斜線與手機規劃回合。截圖存至 `/tmp/ai-manager-*.png`。
 - `.venv/bin/python tests/native_modes_smoke.py --live`：三種原生模式與 tmux；加 `--modes goal --goal-continuation` 驗證原生多回合續行。
 - 靜態前端無 package.json、lint／typecheck／build 腳本；以 Node 語法檢查與瀏覽器實際執行驗證。
+
+
+## 工作生命週期與人工驗收
+
+首頁從左至右顯示「草稿 → 正在執行 → 已完成待審查 → 已審查確認」。
+草稿仍是 `projects.status=draft`，沒有把已排隊任務假稱為草稿。
+正在執行包含 queued、claimed、running、waiting_quota、upload_pending，以及尚待提交的對話訊息。
+已完成待審查包含無錯誤的 waiting_review、waiting_input、delivered；最後一欄只採後端 `human_approved`。
+此欄位由明確 approved 事件推導；新訊息、開始、結果、完成、補充、接續或錯誤事件均使舊驗收失效，心跳不影響。
+驗收 API 使用單一資料庫交易檢查狀態並記錄事件；interactive 驗收保留 waiting_input，可繼續對話。
+歷史已有 approved 事件可直接辨識，無須推測 delivered 或遷移狀態。
+
+左側以來源 cwd（非隔離 execution_cwd）與 machine 作穩定分組鍵，Windows 路徑統一分隔符與大小寫。
+資料夾可摺疊，輪詢保留開關狀態；無可識別絕對路徑的任務放入「其他」。
+自動標題以短動作／對象詞組為目標，AI 產生 5–10 字，拒絕長句；fallback 優先辨識具體用途、移除口語與背景，限制 10 字並保留完整英文詞。
+既有與新建手動標題不改寫，窄卡片單行省略，滑鼠提示與詳細頁保留完整標題。
