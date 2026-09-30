@@ -159,3 +159,17 @@ class EventTests(unittest.TestCase):
             connection.connect()
         raw.connect.assert_called_once_with(('8.8.8.8', 443))
         context.wrap_socket.assert_called_once_with(raw, server_hostname='callback.example')
+
+
+    def test_existing_oauth_grants_migrate_without_undoing_revocation(self):
+        tokens, form = self.tokens()
+        with db.connect() as conn:
+            conn.execute('DELETE FROM oauth_event_grants')
+        db.init()
+        grant = db.one('SELECT * FROM oauth_event_grants WHERE client_id=?', (form['client_id'],))
+        self.assertEqual(grant['revoked'], 0)
+        self.assertIn('ai.read', grant['scope'])
+        self.subscription(tokens['access_token'])
+        self.client.post('/ai/oauth/revoke', data={'token': tokens['access_token']})
+        db.init()
+        self.assertEqual(db.one('SELECT revoked FROM oauth_event_grants WHERE client_id=?', (form['client_id'],))['revoked'], 1)

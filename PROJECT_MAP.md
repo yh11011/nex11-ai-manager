@@ -34,7 +34,7 @@
 
 每輪修改後核對並新增一筆，最多 20 筆，最新在前；純討論與唯讀查詢不新增。
 
-- 2026-09-30：新增 ChatGPT 協調分工、難度／模型／推理強度選擇、持久階段交接與人工驗收；加入 MCP 2.0 事件入口、簽章 webhook／訂閱／投遞復原及模型能力查詢入口。
+- 2026-09-30：新增 ChatGPT 協調分工、難度／模型／推理強度選擇、持久階段交接與人工驗收；加入 MCP 2.0 事件入口、簽章 webhook／訂閱／投遞復原、既有 OAuth 授權沿用及模型能力查詢入口。
 - 2026-09-30：既有任務新增 display_title 顯示別名，保留原始資料；sidebar 改為 workspace／右側歷史 flyout，手機使用工作控制台首頁、漢堡導覽與獨立分組歷史分頁，入口路徑無變動。
 - 2026-09-30：任務總覽改為四階段生命週期；db.py／server.py 由 approved 事件提供真實人工驗收分類，conversations.py 追加訊息撤銷舊分類；左側依來源 workspace 摺疊分組、標題改短語 fallback，入口路徑無變動。
 - 2026-09-30：一般 Task／API／MCP 新增 Codex 原生 Direct／Plan／Goal；slash 改用原生 RPC、保存 mode／Goal 事件及續行狀態，新增 docs/CODEX_NATIVE_MODES.md 與 native mode 回歸／真實測試入口。

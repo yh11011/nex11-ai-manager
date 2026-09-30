@@ -193,6 +193,12 @@ def init():
         );
         CREATE INDEX IF NOT EXISTS mcp_outbox_due ON mcp_outbox(state,due_at);
         """)
+        # Existing approved connections can subscribe without a second OAuth login.
+        # Never overwrite a grant: in particular, restarting cannot undo revocation.
+        db.execute("""INSERT OR IGNORE INTO oauth_event_grants(client_id,user_id,scope,expires,revoked)
+            SELECT client_id,user_id,scope,expires,0 FROM oauth_tokens
+            WHERE kind='refresh' AND expires>? AND resource='https://nex11.me/ai/mcp'
+            ORDER BY expires DESC""", (time.time(),))
         project_columns = {row["name"] for row in db.execute("PRAGMA table_info(projects)")}
         for name, definition in (("workflow_mode", "TEXT NOT NULL DEFAULT 'legacy'"),
                                  ("version", "INTEGER NOT NULL DEFAULT 1"),

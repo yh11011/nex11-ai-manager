@@ -163,7 +163,7 @@ IP 並保留原 hostname 的 TLS 驗證，不跟隨重新導向。採 Standard W
 簽章時間每次重送更新，eventId 不變；2xx 代表 webhook 接收，不代表 AI 已完成處理。
 
 訂閱綁定 OAuth client／持有人，正常 access token 到期不會中止長期訂閱；
-refresh 授權過期或撤銷連線時停止。撤銷後需要重新授權才能建立事件訂閱。
+部署會沿用仍有效的既有 refresh 授權，無須額外登入；refresh 授權過期或撤銷連線時停止。撤銷後需要重新授權才能建立事件訂閱。
 callback 密鑰與佇列僅存於私有 data/tasks.sqlite3，目錄 0700、資料庫 0600，
 沿用 backup.py 排除規則，不進 Git 或工作快照。
 
