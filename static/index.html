@@ -47,8 +47,7 @@
       <a class="brand" href="#tasks" id="brandLink"><span class="brand-mark">N</span><span>AI 任務管理</span></a>
       <nav class="side-nav" aria-label="主要導覽">
         <button class="nav-button" id="navTasks" type="button"><span class="nav-icon">⌑</span>任務總覽</button>
-        <button class="nav-button" id="navCreate" type="button"><span class="nav-icon">＋</span>建立任務</button>
-        <button class="nav-button" id="navProjects" type="button"><span class="nav-icon">◇</span>完整專案</button>
+        <button class="nav-button" id="navCreate" type="button"><span class="nav-icon">＋</span>新增任務</button>
         <button class="nav-button" id="navSchedules" type="button"><span class="nav-icon">◷</span>定期任務</button>
         <button class="nav-button" id="navSettings" type="button"><span class="nav-icon">⚙</span>設定</button>
         <button class="nav-button" id="navDevices" type="button"><span class="nav-icon">◇</span>裝置與 CLI</button>
@@ -62,7 +61,7 @@
       </div>
     </aside>
     <main class="main">
-      <div class="topbar"><span class="topbar-label">工作空間 <span aria-hidden="true">/</span> <span id="viewLabel">任務總覽</span></span><div class="topbar-actions"><button id="themeToggle" class="secondary icon-button" type="button" aria-label="切換色彩主題" title="切換色彩主題"></button><button id="topCreate" class="primary" type="button">＋ 新任務</button></div></div>
+      <div class="topbar"><span class="topbar-label">工作空間 <span aria-hidden="true">/</span> <span id="viewLabel">任務總覽</span></span><div class="topbar-actions"><button id="themeToggle" class="secondary icon-button" type="button" aria-label="切換色彩主題" title="切換色彩主題"></button><button id="topCreate" class="primary" type="button">＋ 新增任務</button></div></div>
       <div class="workspace">
         <section id="detailView" class="view">
           <div id="emptyState" class="card empty-state">
@@ -85,8 +84,18 @@
             </div>
           </div>
         </section>
+        <section id="newTaskView" class="view" hidden>
+          <div class="page-head"><div><div class="eyebrow">NEW TASK</div><h1>新增任務</h1><p>選擇要建立的類型。</p></div></div>
+          <div class="content-grid">
+            <section class="card section-card"><h2>一般任務</h2><p>描述要完成的工作，選擇 AI 與執行設定後發布。</p><button id="chooseTask" class="primary" type="button">建立一般任務</button></section>
+            <section class="card section-card"><h2>完整專案</h2><p>先建立專案，再進行搜尋、計畫、執行與審查。</p><button id="chooseProject" class="primary" type="button">建立完整專案</button></section>
+            <section class="card section-card"><h2>草稿</h2><p>先記下想法，之後再補齊設定並啟動專案。</p><button id="chooseDraft" class="secondary" type="button">新增草稿</button></section>
+          </div>
+          <button id="browseProjects" class="secondary" type="button">查看專案與草稿清單</button>
+        </section>
         <section id="createView" class="view" hidden data-step="1">
           <div class="page-head"><div><div class="eyebrow">NEW TASK</div><h1>建立任務</h1><p>先描述任務。你可以直接套用預設發布，也可以逐步調整設定。</p></div></div>
+          <button class="text-button" type="button" data-back-new>← 重新選擇類型</button>
           <nav class="wizard-steps" aria-label="建立任務步驟">
             <button id="wizardNav1" type="button" data-step="1" class="active"><span>01</span>任務描述</button>
             <button id="wizardNav2" type="button" data-step="2"><span>02</span>AI 設定</button>
@@ -159,8 +168,9 @@
         </section>
         <section id="projectsView" class="view" hidden>
           <div class="page-head"><div><div class="eyebrow">PROJECTS</div><h1>完整專案</h1><p>先記下點子，再交給 AI 搜尋、討論、執行與審查。</p></div></div>
+          <button class="text-button" type="button" data-back-new>← 重新選擇類型</button>
           <div class="content-grid">
-            <section class="card section-card"><h2>新增草稿</h2><form id="draftForm">
+            <section class="card section-card"><h2 id="draftFormHeading">新增草稿</h2><form id="draftForm">
               <div class="field"><label for="draftTitle">標題</label><input id="draftTitle" required maxlength="180"></div>
               <div class="field"><label for="draftIdea">想法</label><textarea id="draftIdea" required placeholder="先記下目前想到的內容，之後可以修改。"></textarea></div>
               <button class="primary" type="submit">儲存草稿</button>
@@ -243,12 +253,12 @@ let selected=null,lastEvent=0;
 const $=id=>document.getElementById(id);
 const statusLabels={queued:'等待中',claimed:'已領取',running:'執行中',waiting_review:'待確認',delivered:'已交付',failed:'失敗',canceled:'已取消',paused:'已暫停'};
 function setView(view){
-  for(const [name,id] of Object.entries({tasks:'detailView',create:'createView',projects:'projectsView',schedules:'schedulesView',settings:'settingsView',devices:'devices'}))$(id).hidden=name!==view;
-  for(const [name,id] of Object.entries({tasks:'navTasks',create:'navCreate',projects:'navProjects',schedules:'navSchedules',settings:'navSettings',devices:'navDevices'})){
-    $(id).classList.toggle('active',name===view);
-    $(id).setAttribute('aria-current',name===view?'page':'false');
+  for(const [name,id] of Object.entries({tasks:'detailView',new:'newTaskView',create:'createView',projects:'projectsView',schedules:'schedulesView',settings:'settingsView',devices:'devices'}))$(id).hidden=name!==view;
+  for(const [name,id] of Object.entries({tasks:'navTasks',new:'navCreate',schedules:'navSchedules',settings:'navSettings',devices:'navDevices'})){
+    $(id).classList.toggle('active',name===view||(name==='new'&&['create','projects'].includes(view)));
+    $(id).setAttribute('aria-current',name===view||(name==='new'&&['create','projects'].includes(view))?'page':'false');
   }
-  $('viewLabel').textContent={tasks:'任務總覽',create:'建立任務',projects:'完整專案',schedules:'定期任務',settings:'設定',devices:'裝置與 CLI'}[view];
+  $('viewLabel').textContent={tasks:'任務總覽',new:'新增任務',create:'建立任務',projects:'完整專案',schedules:'定期任務',settings:'設定',devices:'裝置與 CLI'}[view];
   history.replaceState(null,'','#'+view);
   $('error').textContent='';
   window.scrollTo(0,0);
@@ -257,9 +267,14 @@ function setView(view){
   if(view==='schedules'&&$('app').classList.contains('ready'))loadSchedules().catch(msg);
   if(view==='settings'&&$('app').classList.contains('ready'))loadSettings().catch(msg);
 }
-for(const [id,view] of Object.entries({navTasks:'tasks',navCreate:'create',navProjects:'projects',navSchedules:'schedules',navSettings:'settings',navDevices:'devices',topCreate:'create',emptyCreate:'create'}))$(id).onclick=()=>setView(view);
+for(const [id,view] of Object.entries({navTasks:'tasks',navCreate:'new',navSchedules:'schedules',navSettings:'settings',navDevices:'devices',topCreate:'new',emptyCreate:'new'}))$(id).onclick=()=>setView(view);
+$('chooseTask').onclick=()=>setView('create');
+$('chooseProject').onclick=()=>{$('draftFormHeading').textContent='新增專案';setView('projects');$('draftTitle').focus()};
+$('chooseDraft').onclick=()=>{$('draftFormHeading').textContent='新增草稿';setView('projects');$('draftTitle').focus()};
+$('browseProjects').onclick=()=>setView('projects');
+for(const button of document.querySelectorAll('[data-back-new]'))button.onclick=()=>setView('new');
 $('brandLink').onclick=e=>{e.preventDefault();setView('tasks')};
-setView(['projects','schedules','settings','devices','create'].includes(location.hash.slice(1))?location.hash.slice(1):'tasks');
+setView(['new','projects','schedules','settings','devices','create'].includes(location.hash.slice(1))?location.hash.slice(1):'tasks');
 let wizardStep=1,presets=[],presetsLoaded=false,codexCatalog=null;
 const effortLabels={none:'None',low:'Low',medium:'Medium',high:'High',xhigh:'XHigh',max:'Max',ultra:'Ultra'};
 function renderCodexCatalog(){
