@@ -1,6 +1,7 @@
 """HTTP surface shared by browser, management CLI, and machine companions."""
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import os
 import secrets
@@ -11,6 +12,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from threading import Lock
 from typing import Literal
+from contextlib import suppress
 
 import httpx
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response
@@ -25,13 +27,22 @@ import conversations
 import slash_commands
 import oauth
 from mcp_app import create_mcp
+from mcp_transport import EventMcpTransport
+import mcp_events
+import model_capabilities
 
 
 @asynccontextmanager
 async def lifespan(app):
     db.init()
     async with mcp.session_manager.run():
-        yield
+        delivery = asyncio.create_task(mcp_events.delivery_loop())
+        try:
+            yield
+        finally:
+            delivery.cancel()
+            with suppress(asyncio.CancelledError):
+                await delivery
 
 
 app = FastAPI(title="AI Task Manager", docs_url=None, redoc_url=None, lifespan=lifespan)
@@ -382,6 +393,87 @@ def resolve_project(project_id: str, body: ProjectResolutionIn, _=Depends(owner)
         raise HTTPException(409, str(exc))
 
 
+class StagePolicy(BaseModel):
+    providers: list[Literal['codex', 'agy']] = Field(min_length=1, max_length=2)
+    model: str | None = Field(default=None, max_length=80)
+    effort: str | None = Field(default=None, max_length=20)
+    model_family: Literal['gemini'] | None = None
+
+
+class CoordinatedProjectIn(DraftIn):
+    acceptance: str = Field(min_length=1, max_length=20000)
+    skip_research: bool = False
+    research: StagePolicy = Field(default_factory=lambda: StagePolicy(providers=['agy'], model_family='gemini'))
+    plan: StagePolicy = Field(default_factory=lambda: StagePolicy(providers=['codex']))
+    execute: StagePolicy = Field(default_factory=lambda: StagePolicy(providers=['codex']))
+    review: StagePolicy = Field(default_factory=lambda: StagePolicy(providers=['codex']))
+
+
+class CoordinationActionIn(BaseModel):
+    action: Literal['start', 'dispatch', 'retry', 'accept_plan', 'complete', 'attention', 'approve_result']
+    operation_key: str = Field(min_length=1, max_length=100)
+    expected_version: int = Field(ge=1)
+    # True only after the user asks ChatGPT to coordinate this goal autonomously.
+    autonomous_authorized: bool = False
+    machine: str | None = None
+    cwd: str | None = None
+    stage: Literal['research', 'plan', 'execute', 'review', 'fix'] | None = None
+    provider: Literal['codex', 'agy'] | None = None
+    model: str | None = Field(default=None, max_length=80)
+    effort: str | None = Field(default=None, max_length=20)
+    difficulty: Literal['simple', 'moderate', 'complex'] | None = None
+    reason: str = Field(default='', max_length=2000)
+    instruction: str = Field(default='', max_length=20000)
+    note: str = Field(default='', max_length=20000)
+
+
+def coordination_actor():
+    from mcp.server.auth.middleware.auth_context import get_access_token
+    token = get_access_token()
+    return f'chatgpt:{token.client_id}:{token.subject}' if token else 'user'
+
+
+@app.get('/ai/api/model-capabilities')
+def get_model_capabilities(machine: str = 'vps', refresh: bool = False, _=Depends(owner)):
+    validate_machine(machine)
+    return model_capabilities.catalog(machine, refresh)
+
+
+@app.post('/ai/api/coordinated-projects')
+def create_coordinated_project(body: CoordinatedProjectIn, _=Depends(owner)):
+    if not body.title.strip() or not body.idea.strip() or not body.acceptance.strip():
+        raise HTTPException(400, 'Title, goal and acceptance criteria are required')
+    policies = {stage: getattr(body, stage).model_dump() for stage in ('research', 'plan', 'execute', 'review')}
+    for policy in policies.values():
+        if policy['model_family'] == 'gemini' and (policy['providers'] != ['agy'] or policy['model'] and not policy['model'].startswith('gemini-')):
+            raise HTTPException(400, 'Gemini family requires Antigravity and a Gemini model')
+        if (policy['model'] or policy['effort']) and len(policy['providers']) != 1:
+            raise HTTPException(400, 'An explicit model/effort requires one provider')
+    actor = coordination_actor()
+    return workflows.create_coordinated(body.title.strip(), body.idea, body.acceptance, policies,
+                                       body.skip_research, actor if actor.startswith('chatgpt:') else None)
+
+
+@app.post('/ai/api/projects/{project_id}/coordinate')
+def coordinate_project(project_id: str, body: CoordinationActionIn, _=Depends(owner)):
+    if body.action == 'start':
+        if not body.autonomous_authorized:
+            raise HTTPException(400, 'Explicit user authorization for autonomous coordination is required')
+        if body.machine != 'vps' or not body.cwd:
+            raise HTTPException(400, 'Coordinated projects currently require a VPS workspace')
+        validate_destination(body.machine, body.cwd)
+    if body.action in {'dispatch', 'retry'}:
+        if not all((body.stage, body.provider, body.model, body.effort, body.difficulty, body.reason.strip())):
+            raise HTTPException(400, 'Stage, provider, model, effort, difficulty and selection reason are required')
+    if body.action in {'accept_plan', 'complete', 'attention', 'approve_result'} and not body.note.strip():
+        raise HTTPException(400, 'A decision reason is required')
+    request = body.model_dump(exclude={'operation_key', 'expected_version'})
+    try:
+        return workflows.coordinate(project_id, body.operation_key, body.expected_version, request, coordination_actor())
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
 class ScheduleIn(BaseModel):
     title: str = Field(min_length=1, max_length=180)
     prompt: str = Field(min_length=1, max_length=60000)
@@ -542,6 +634,8 @@ def cancel(task_id: str, _=Depends(owner)):
 
 @app.post("/ai/api/tasks/{task_id}/resume")
 def resume(task_id: str, _=Depends(owner)):
+    if db.coordinated_task(task_id):
+        raise HTTPException(409, 'Retry this stage through the coordinated project tools')
     if db.one("SELECT task_id FROM conversations WHERE task_id=?", (task_id,)):
         try:
             return conversations.control(task_id, "recover")
@@ -793,4 +887,4 @@ async def oauth_authenticate(username: str, password: str):
 oauth.register_oauth_routes(app, oauth_authenticate)
 mcp = create_mcp(sys.modules[__name__])
 # Explicit parent lifespan runs the mounted MCP session manager.
-app.mount("/ai", mcp.streamable_http_app())
+app.mount("/ai", EventMcpTransport(mcp))

@@ -33,13 +33,17 @@ def project(project_id):
         return None
     row["jobs"] = db.many("""SELECT j.role,j.ordinal,t.* FROM project_jobs j JOIN tasks t ON t.id=j.task_id
                              WHERE j.project_id=? ORDER BY t.created_at,j.rowid""", (project_id,))
+    if row['workflow_mode'] == 'chatgpt':
+        row['coordination'] = json.loads(row.pop('coordination_json'))
+        row.update(db.coordinated_details(project_id))
+        row['waiting_for'] = 'ChatGPT' if row['status'] in {'ready', 'awaiting_coordinator', 'needs_attention'} else None
     row["steps"] = db.many("SELECT * FROM project_steps WHERE project_id=? ORDER BY ordinal", (project_id,))
     return row
 
 
 def edit_draft(project_id, title, idea):
     with db.connect() as conn:
-        result = conn.execute("UPDATE projects SET title=?,idea=?,updated_at=? WHERE id=? AND status='draft'",
+        result = conn.execute("UPDATE projects SET title=?,idea=?,updated_at=? WHERE id=? AND status='draft' AND workflow_mode='legacy'",
                               (title, idea, db.now(), project_id))
         if result.rowcount != 1:
             raise ValueError("Only drafts can be edited")
@@ -63,6 +67,8 @@ def _job(p, role, prompt, preset_id, *, plan_only=False, backup=False, ordinal=0
 
 
 def publish_project(project_id, machine, cwd, simple_preset_id, difficult_preset_id):
+    if (project(project_id) or {}).get('workflow_mode') == 'chatgpt':
+        raise ValueError('Use the coordinated project tools')
     preset(simple_preset_id)
     preset(difficult_preset_id)
     with db.connect() as conn:
@@ -79,7 +85,7 @@ def publish_project(project_id, machine, cwd, simple_preset_id, difficult_preset
 
 def approve_direction(project_id):
     p = project(project_id)
-    if not p or p["status"] != "awaiting_direction":
+    if not p or p["workflow_mode"] != "legacy" or p["status"] != "awaiting_direction":
         raise ValueError("Project is not awaiting direction approval")
     with db.connect() as conn:
         conn.execute("UPDATE projects SET status='breakdown',updated_at=? WHERE id=?", (db.now(), project_id))
@@ -92,7 +98,7 @@ def approve_direction(project_id):
 
 def revise_direction(project_id, note):
     p = project(project_id)
-    if not p or p["status"] != "awaiting_direction":
+    if not p or p["workflow_mode"] != "legacy" or p["status"] != "awaiting_direction":
         raise ValueError("Project is not awaiting direction approval")
     with db.connect() as conn:
         conn.execute("UPDATE projects SET status='planning',updated_at=? WHERE id=?", (db.now(), project_id))
@@ -104,7 +110,7 @@ def revise_direction(project_id, note):
 
 def resolve_project(project_id, action, note=""):
     p = project(project_id)
-    if not p or p["status"] != "needs_attention" or not p["jobs"]:
+    if not p or p["workflow_mode"] != "legacy" or p["status"] != "needs_attention" or not p["jobs"]:
         raise ValueError("Project does not need a decision")
     last = p["jobs"][-1]
     if action == "complete" and last["role"] == "review":
@@ -175,7 +181,8 @@ def _start_review(p):
 
 
 def advance_projects():
-    active = db.many("SELECT * FROM projects WHERE status IN ('research','planning','breakdown','executing','reviewing','fixing')")
+    db.collect_coordinated_results()
+    active = db.many("SELECT * FROM projects WHERE workflow_mode='legacy' AND status IN ('research','planning','breakdown','executing','reviewing','fixing')")
     for p in active:
         job = db.one("""SELECT j.*,t.status AS task_status,t.output,t.error FROM project_jobs j
                         JOIN tasks t ON t.id=j.task_id WHERE j.project_id=? ORDER BY t.created_at DESC,j.rowid DESC LIMIT 1""",
@@ -293,3 +300,38 @@ def tick_schedules():
         with db.connect() as conn:
             conn.execute("INSERT INTO schedule_runs(schedule_id,due_at,task_id) VALUES(?,?,?)",
                          (schedule["id"], due, task["id"]))
+
+
+STAGE_PROMPTS = {
+    'research': 'Research the goal. Verify sources and provide links, conclusions, constraints and uncertainties. Do not modify files or make external writes.',
+    'plan': 'Use the research and goal to produce a concrete executable plan with acceptance checks, dependencies and risks. Do not modify files or make external writes.',
+    'execute': 'Implement the accepted plan or the assigned part. Inspect existing work, avoid repeating completed changes and run meaningful checks. Report actual results and remaining work.',
+    'review': 'Review actual files and results against the accepted plan without modifying files or making external writes. Return ONLY JSON: {"pass":true,"issues":[]} or {"pass":false,"issues":["actionable issue"]}.',
+    'fix': 'Fix the review issues within the accepted plan and verify the changes. Report actual results.'
+}
+
+
+def create_coordinated(title, idea, acceptance, policies, skip_research, principal):
+    config = {'acceptance': acceptance, 'policies': policies, 'skip_research': skip_research,
+              'creator': principal, 'selection_policy': 'balanced',
+              'authorization': 'Plan acceptance, dispatch, up to two retries per stage and two correction rounds within this goal. New costs, expanded deployment and destructive data operations need user authorization.'}
+    project_id = db.create_coordinated_project(title, idea, config)
+    return project(project_id)
+
+
+def coordinate(project_id, operation_key, expected_version, request, actor):
+    import model_capabilities
+    p = project(project_id)
+    if not p or p['workflow_mode'] != 'chatgpt':
+        raise ValueError('Not a ChatGPT-coordinated project')
+    config = p['coordination']
+    if actor.startswith('chatgpt:') and config.get('creator') not in (None, actor):
+        raise ValueError('Project belongs to another ChatGPT connection')
+    saved = db.saved_coordinated_operation(project_id, operation_key, request)
+    if saved:
+        return saved
+    if request['action'] in {'dispatch', 'retry'}:
+        # Validate before beginning a write transaction; no CLI queries under a DB lock.
+        model_capabilities.validate_selection(p['machine'], request['provider'], request['model'], request['effort'])
+    return db.coordinated_operation(project_id, operation_key, expected_version, request, actor,
+                                    lambda conn, row: db.apply_coordination(conn, row, request, actor))

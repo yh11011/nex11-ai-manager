@@ -197,6 +197,7 @@
             <section class="card section-card"><h2>專案清單</h2><div id="projectList"></div></section>
             <section id="projectDetail" class="card section-card" hidden>
               <h2 id="projectTitle"></h2><p id="projectStatus" class="muted"></p>
+              <div id="projectCoordination" hidden><h3>ChatGPT 分工協調</h3><p id="projectCoordinationState" class="muted"></p><pre id="projectCoordinationPolicy"></pre><p id="projectCoordinationApproval"></p><button id="approveCoordinatedResult" class="secondary" type="button" hidden>人工驗收成果</button><details><summary>專案計畫</summary><pre id="projectCoordinatedPlan"></pre></details><h3>階段與成果</h3><div id="projectStages"></div></div>
               <div id="projectDraftEditor" hidden><div class="field"><label for="editProjectTitle">標題</label><input id="editProjectTitle" maxlength="180"></div><div class="field"><label for="editProjectIdea">想法</label><textarea id="editProjectIdea"></textarea></div><button id="saveProjectDraft" class="secondary" type="button">儲存修改</button>
                 <div class="field"><label for="projectMachine">執行機器</label><select id="projectMachine"></select></div>
                 <div class="field"><label for="projectCwdProject">工作專案</label><select id="projectCwdProject" required><option value="">請選擇工作專案</option></select><input id="projectCwd" maxlength="1000" placeholder="其他專案的完整路徑" hidden><p id="projectCwdHelp" class="field-help">選擇專案名稱即可，不必輸入完整路徑。</p></div>
@@ -206,7 +207,7 @@
               </div>
               <div id="projectDirection" hidden><h3>執行方向</h3><pre id="projectPlan"></pre><div class="field"><label for="directionNote">補充方向</label><textarea id="directionNote" placeholder="需要修改計畫時填寫"></textarea></div><button id="reviseDirection" class="secondary" type="button">請 AI 修訂計畫</button> <button id="approveDirection" class="primary" type="button">確認方向並開始執行</button></div>
               <div id="projectResolution" hidden><h3>需要處理</h3><div class="field"><label for="resolutionNote">補充修正要求</label><textarea id="resolutionNote" placeholder="審查後希望 AI 如何修正"></textarea></div><button id="retryProjectStage" class="secondary" type="button">重試階段</button> <button id="fixProject" class="secondary" type="button">請 AI 再修正</button> <button id="completeProject" class="primary" type="button">接受目前成果</button></div>
-              <h3>階段與成果</h3><div id="projectJobs"></div>
+              <div id="projectLegacyJobs"><h3>階段與成果</h3><div id="projectJobs"></div></div>
             </section>
           </div>
         </section>
@@ -799,7 +800,7 @@ async function api(path,method='GET',body){
   return r.json();
 }
 function msg(e){$('error').textContent=String(e)}
-const projectStatuses={draft:'草稿',research:'搜尋中',planning:'雙 AI 計畫中',awaiting_direction:'待確認方向',breakdown:'拆解工作中',executing:'執行中',reviewing:'Codex 審查中',fixing:'修正中',needs_attention:'需要處理',complete:'已完成'};
+const projectStatuses={ready:'等待 ChatGPT 派工',stage_running:'階段執行中',awaiting_coordinator:'等待 ChatGPT 交接',draft:'草稿',research:'搜尋中',planning:'雙 AI 計畫中',awaiting_direction:'待確認方向',breakdown:'拆解工作中',executing:'執行中',reviewing:'Codex 審查中',fixing:'修正中',needs_attention:'需要處理',complete:'已完成'};
 let selectedProject=null;
 function fillPresetSelect(id){
   const select=$(id),previous=select.value;
@@ -826,12 +827,31 @@ async function loadProjects(){
 async function showProject(id){
   const p=await api('/projects/'+id);selectedProject=id;$('projectDetail').hidden=false;
   $('projectTitle').textContent=p.title;$('projectStatus').textContent=projectStatuses[p.status]||p.status;
-  $('projectDraftEditor').hidden=p.status!=='draft';
+  const coordinated=p.workflow_mode==='chatgpt';
+  $('projectCoordination').hidden=!coordinated;
+  $('projectLegacyJobs').hidden=coordinated;
+  if(coordinated){
+    const c=p.coordination,stageNames={research:'研究',plan:'規劃',execute:'執行',review:'審查',fix:'修正'},providerNames={agy:'Antigravity',codex:'Codex'};
+    $('projectCoordinationState').textContent=p.waiting_for?'目前等待 ChatGPT 讀取成果並安排下一步。':p.status==='draft'?'請在 ChatGPT 訂閱此專案，再授權啟動。':'目前由已派出的 AI 執行，完成後會通知 ChatGPT。';
+    if(p.status==='complete')$('projectCoordinationState').textContent='專案已完成。';
+    $('projectCoordinationPolicy').textContent=['驗收條件：'+c.acceptance,'模型與推理強度：由 ChatGPT 依難度與風險選擇',...Object.entries(c.policies).map(([stage,policy])=>stageNames[stage]+'：'+policy.providers.map(x=>providerNames[x]||x).join(' / ')+(policy.model_family?' / '+policy.model_family:'')+(policy.model?' · '+policy.model:' · 自動選模型')+(policy.effort?' · '+policy.effort:''))].join('\n');
+    $('projectCoordinationApproval').textContent='自主授權：'+(p.autonomous?'已授權此目標內的派工、計畫接受與有限度修正':'尚未啟動')+'；計畫接受：'+(p.accepted_plan_by?(p.accepted_plan_by.startsWith('chatgpt:')?'ChatGPT 已接受':'使用者已確認'):'尚未接受')+'；成果：'+(p.human_approved_by?'使用者已驗收':p.completed_by?'AI 自主完成，待人工驗收':'尚未完成');
+    $('approveCoordinatedResult').hidden=p.status!=='complete'||!!p.human_approved_by;
+    $('approveCoordinatedResult').dataset.version=p.version;
+    $('projectCoordinatedPlan').textContent=p.plan||'尚無計畫';
+    $('projectStages').replaceChildren();
+    for(const stage of p.stages){
+      const box=document.createElement('details'),summary=document.createElement('summary'),pre=document.createElement('pre');
+      summary.textContent=(stageNames[stage.stage]||stage.stage)+' · '+({completed:'已完成',running:'執行中',failed:'失敗'}[stage.state]||stage.state)+' · '+stage.model+' / '+stage.effort;
+      pre.textContent='難度：'+({simple:'簡單',moderate:'中等',complex:'複雜'}[stage.difficulty]||stage.difficulty)+'\n選擇理由：'+stage.selection_reason+'\n\n'+(stage.result||stage.error||'等待成果');box.append(summary,pre);$('projectStages').append(box);
+    }
+  }
+  $('projectDraftEditor').hidden=coordinated||p.status!=='draft';
   if(p.status==='draft'&&document.activeElement!==$('editProjectIdea')){
     $('editProjectTitle').value=p.title;$('editProjectIdea').value=p.idea;
   }
-  $('projectDirection').hidden=p.status!=='awaiting_direction';$('projectPlan').textContent=p.plan;
-  $('projectResolution').hidden=p.status!=='needs_attention';
+  $('projectDirection').hidden=coordinated||p.status!=='awaiting_direction';$('projectPlan').textContent=p.plan;
+  $('projectResolution').hidden=coordinated||p.status!=='needs_attention';
   const last=p.jobs.at(-1);$('retryProjectStage').hidden=p.status!=='needs_attention'||last?.role==='review'&&p.review_round>=2;
   $('fixProject').hidden=p.status!=='needs_attention'||last?.role!=='review';
   $('completeProject').hidden=p.status!=='needs_attention'||last?.role!=='review';
@@ -843,6 +863,9 @@ async function showProject(id){
   }
   if(!p.jobs.length)$('projectJobs').textContent='尚無階段任務。';
 }
+$('approveCoordinatedResult').onclick=async()=>{try{
+  await api('/projects/'+selectedProject+'/coordinate','POST',{action:'approve_result',operation_key:crypto.randomUUID(),expected_version:Number($('approveCoordinatedResult').dataset.version),note:'使用者在網站驗收成果'});await loadProjects();
+}catch(error){msg(error)}};
 $('draftForm').onsubmit=async event=>{event.preventDefault();try{
   const p=await api('/projects','POST',{title:$('draftTitle').value.trim(),idea:$('draftIdea').value.trim()});
   $('draftForm').reset();selectedProject=p.id;await loadProjects();

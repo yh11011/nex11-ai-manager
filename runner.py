@@ -124,6 +124,9 @@ def cli_command(provider: str, cwd: str, thread_id: str | None,
         return command
     command = ["agy", "--input-format", "stream-json", "--output-format", "stream-json",
                "--dangerously-skip-permissions"]
+    if plan_only:
+        command.remove("--dangerously-skip-permissions")
+        command += ["--mode", "plan", "--sandbox"]
     if model:
         command += ["--model", model]
     if effort:

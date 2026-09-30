@@ -20,6 +20,7 @@ os.environ["JWT_SECRET_KEY"] = "test-only-secret"
 
 import db
 import mcp_app
+from mcp_transport import EventMcpTransport
 import oauth
 import server
 
@@ -45,7 +46,7 @@ class McpTests(unittest.TestCase):
         app = FastAPI(lifespan=lifespan)
         app.middleware("http")(server.browser_origin)
         oauth.register_oauth_routes(app, server.oauth_authenticate)
-        app.mount("/ai", manager.streamable_http_app())
+        app.mount("/ai", EventMcpTransport(manager))
         self.client = TestClient(app, base_url="https://nex11.me").__enter__()
         self.body = {"title": "隔離測試", "prompt": "Do not execute", "machine": "vps",
                      "provider": "codex", "cwd": self.temp.name, "interactive": False, "backup": False}
@@ -121,7 +122,7 @@ class McpTests(unittest.TestCase):
         self.assertEqual(initialized.status_code, 200)
         tools = self.rpc(token, "tools/list").json()["result"]["tools"]
         by_name = {tool["name"]: tool for tool in tools}
-        self.assertEqual(len(tools), 37)
+        self.assertEqual(len(tools), 40)
         self.assertTrue(by_name["list_tasks"]["annotations"]["readOnlyHint"])
         self.assertTrue(by_name["create_task"]["annotations"]["destructiveHint"])
         self.assertEqual(by_name["create_task"]["_meta"]["securitySchemas"][0]["scopes"], ["ai.read", "ai.write"])
@@ -185,7 +186,7 @@ class McpTests(unittest.TestCase):
                 "Accept": "application/json, text/event-stream"},
                 json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
             self.assertEqual(result.status_code, 200)
-            self.assertEqual(len(result.json()["result"]["tools"]), 37)
+            self.assertEqual(len(result.json()["result"]["tools"]), 40)
         with mock.patch.object(server.quota, "read", return_value={"rateLimitsByLimitId": {}}):
             usage = self.value(self.call(token, "get_current_quota"))
             self.assertTrue(usage["available"])

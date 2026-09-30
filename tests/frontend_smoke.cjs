@@ -37,6 +37,7 @@ function expect(locator){
    else if(path==='/machines')value=[{name:'vps',last_seen:now},{name:'windows',last_seen:now-1000,disabled:false}];
    else if(path==='/projects')value=[draft];
    else if(path==='/projects/project1')value=draft;
+   else if(path==='/projects/project1/coordinate'){const body=req.postDataJSON();if(body.action!=='approve_result'||body.expected_version!==draft.version)throw Error('invalid human acceptance');draft.human_approved_by='user';draft.version++;value={status:'complete'}}
    else if(path==='/schedules')value=[{title:'每日研究',enabled:true,next_at:now+3600}];
    else if(path==='/codex/models')value={available:false,models:[]};
    else if(path==='/quota')value={available:false,error:'test'};
@@ -75,6 +76,7 @@ function expect(locator){
  await page.keyboard.press('Escape');if(await page.locator('#historyFlyout').isVisible())throw Error('Escape did not close');
  await stock.press('ArrowRight');await expect(page.locator('#historyFlyout')).toBeVisible();
  await page.setViewportSize({width:800,height:500});
+ await page.waitForFunction(()=>{const r=document.querySelector('#historyFlyout').getBoundingClientRect();return r.x>=0&&r.y>=0&&r.right<=innerWidth&&r.bottom<=innerHeight});
  const bounded=await page.locator('#historyFlyout').boundingBox();if(bounded.x<0||bounded.y<0||bounded.x+bounded.width>800||bounded.y+bounded.height>500)throw Error('flyout viewport bounds');
  await page.locator('#dashboardFreshness').click();if(await page.locator('#historyFlyout').isVisible())throw Error('outside click did not close');
  await page.setViewportSize({width:1440,height:1000});
@@ -161,6 +163,22 @@ function expect(locator){
  await expect(page.locator('#dashboardView')).toBeVisible();
  await page.locator('#taskCategories button').filter({hasText:'整理股票代理文件'}).click();
  await expect(page.locator('#projectDraftEditor')).toBeVisible();
+ Object.assign(draft,{workflow_mode:'chatgpt',status:'complete',version:9,autonomous:1,accepted_plan_by:'chatgpt:test:owner',completed_by:'chatgpt:test:owner',human_approved_by:null,waiting_for:null,plan:'Accepted implementation plan',coordination:{acceptance:'Tests pass',policies:{research:{providers:['agy']},plan:{providers:['codex']},execute:{providers:['codex']},review:{providers:['codex']}}},stages:[{stage:'research',state:'completed',model:'gemini-test',effort:'low',difficulty:'simple',selection_reason:'Simple evidence gathering',result:'Verified sources'}]});
+ await page.evaluate(()=>showProject('project1'));
+ await expect(page.locator('#projectCoordination')).toBeVisible();
+ await expect(page.locator('#projectCoordinationPolicy')).toContainText('自動選模型');
+ await expect(page.locator('#projectCoordinationApproval')).toContainText('AI 自主完成，待人工驗收');
+ await expect(page.locator('#projectStages')).toContainText('gemini-test / low');
+ await expect(page.locator('#projectStages')).toContainText('Simple evidence gathering');
+ if(await page.locator('#projectDraftEditor').isVisible()||await page.locator('#projectResolution').isVisible())throw Error('legacy controls shown for coordinated project');
+ await page.screenshot({path:'/tmp/ai-manager-coordination-desktop.png',fullPage:true});
+ await page.setViewportSize({width:390,height:844});
+ if(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth))throw Error('coordinated mobile overflow');
+ await page.screenshot({path:'/tmp/ai-manager-coordination-mobile.png',fullPage:true});
+ await page.locator('#approveCoordinatedResult').click();
+ await expect(page.locator('#projectCoordinationApproval')).toContainText('使用者已驗收');
+ await page.setViewportSize({width:1440,height:1000});
+
  await page.locator('#navTasks').click();
  await page.evaluate(()=>show('d123'));
  await expect(page.locator('#output')).toHaveText('部分成果');

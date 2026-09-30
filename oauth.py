@@ -218,12 +218,13 @@ def register_oauth_routes(app, authenticate):
         response.headers["Cache-Control"] = "no-store"
         return response
 
-    def issue(conn, row, scope):
+    def issue(conn, row, scope, reauthorize=False):
         now = time.time()
         access, refresh = secrets.token_urlsafe(36), secrets.token_urlsafe(40)
         for raw, kind, expiry in ((access, "access", now + 3600), (refresh, "refresh", now + 2592000)):
             conn.execute("INSERT INTO oauth_tokens VALUES (?,?,?,?,?,?,?,?)",
                          (digest(raw), kind, row["client_id"], row["user_id"], scope, RESOURCE, expiry, now))
+        db.refresh_event_grant(conn, row, scope, now + 2592000, reauthorize)
         return JSONResponse({"access_token": access, "refresh_token": refresh, "token_type": "Bearer",
                              "expires_in": 3600, "scope": scope},
                             headers={"Cache-Control": "no-store", "Pragma": "no-cache"})
@@ -262,12 +263,14 @@ def register_oauth_routes(app, authenticate):
                 conn.execute("DELETE FROM oauth_tokens WHERE hash=?", (digest(raw),))
             else:
                 raise HTTPException(400, "unsupported_grant_type")
-            return issue(conn, row, scope)
+            return issue(conn, row, scope, reauthorize=grant == "authorization_code")
 
     @app.post("/ai/oauth/revoke")
     async def revoke(request: Request):
         rate("revoke", 120)
         form = await request.form()
         with db.connect() as conn:
-            conn.execute("DELETE FROM oauth_tokens WHERE hash=?", (digest(str(form.get("token", ""))),))
+            token_hash = digest(str(form.get("token", "")))
+            db.revoke_event_grant(conn, token_hash)
+            conn.execute("DELETE FROM oauth_tokens WHERE hash=?", (token_hash,))
         return JSONResponse({}, headers={"Cache-Control": "no-store"})

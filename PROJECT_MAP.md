@@ -8,10 +8,11 @@
 | 工作專案選單 | `static/index.html` | `server.py` 的 `/workspaces`、`AI_MANAGER_PROJECT_ROOT` | tests/test_state.py、頁面選單互動 |
 | 設定頁與任務預設 | `static/index.html` | `server.py`、`db.py` | 預設 API 測試與頁面互動 |
 | 登入、裝置認證及 API | `server.py` | `db.py`、`tests/test_state.py` | tests/test_state.py |
-| ChatGPT MCP 與 OAuth | `mcp_app.py`、`oauth.py` | `server.py`、`db.py`、`docs/CHATGPT_MCP.md`、`deploy/nginx-ai-mcp.locations.conf` | tests/test_mcp.py |
+| ChatGPT MCP、OAuth 與 MCP Events | `mcp_app.py`、`mcp_transport.py`、`mcp_events.py` | `oauth.py`、`server.py`、`db.py`、`docs/CHATGPT_MCP.md` | tests/test_mcp.py、tests/test_mcp_events.py |
 | 斜線指令與 Codex 原生模式 | `slash_commands.py` | `server.py`、`db.py`、`conversations.py`、`runner.py`、`static/index.html` | tests/test_slash_commands.py、tests/test_native_modes.py、tests/frontend_smoke.cjs、tests/native_modes_smoke.py --live |
 | 任務自動標題 | `task_titles.py` | `db.py` 的 create_task、`server.py` | tests/test_task_titles.py、tests/test_state.py |
 | 任務狀態、租約與復原 | `db.py` | `scheduler.py`、`tests/test_state.py` | tests/test_state.py |
+| ChatGPT 自主分工與模型能力 | `workflows.py`、`model_capabilities.py` | `server.py`、`db.py`、`static/index.html` | tests/test_coordination.py、tests/frontend_smoke.cjs |
 | 專案流程與定期任務 | `workflows.py` | `server.py`、`scheduler.py`、`tests/test_workflows.py` | tests/test_workflows.py |
 | 階段進度與重要進展 | `runner.py` 的 `TaskProgress` | `agent.py`、`static/index.html` | tests/test_runner.py、頁面紀錄分流 |
 | Codex 持續對話、訊息佇列與 tmux | `conversations.py` | `conversation_hook.py`、`db.py`、`server.py`、`scheduler.py` | tests/test_conversations.py、tests/conversation_smoke.py --live |
@@ -33,26 +34,17 @@
 
 每輪修改後核對並新增一筆，最多 20 筆，最新在前；純討論與唯讀查詢不新增。
 
+- 2026-09-30：新增 ChatGPT 協調分工、難度／模型／推理強度選擇、持久階段交接與人工驗收；加入 MCP 2.0 事件入口、簽章 webhook／訂閱／投遞復原及模型能力查詢入口。
 - 2026-09-30：既有任務新增 display_title 顯示別名，保留原始資料；sidebar 改為 workspace／右側歷史 flyout，手機使用工作控制台首頁、漢堡導覽與獨立分組歷史分頁，入口路徑無變動。
-
 - 2026-09-30：任務總覽改為四階段生命週期；db.py／server.py 由 approved 事件提供真實人工驗收分類，conversations.py 追加訊息撤銷舊分類；左側依來源 workspace 摺疊分組、標題改短語 fallback，入口路徑無變動。
-
 - 2026-09-30：一般 Task／API／MCP 新增 Codex 原生 Direct／Plan／Goal；slash 改用原生 RPC、保存 mode／Goal 事件及續行狀態，新增 docs/CODEX_NATIVE_MODES.md 與 native mode 回歸／真實測試入口。
-
 - 2026-09-30：一般 VPS 任務改在獨立 tmux 執行，補 session／PID／SSH 診斷、原子並行上限、Git worktree 隔離與保留清理；新增 terminals.py、workspaces.py 及真實 systemd／tmux 隔離驗證入口。
-
 - 2026-09-30：新增可擴充 Slash Command registry、前端選單與後端／MCP dispatch；/plan 使用原生規劃回合與唯讀權限，補收 plan 結果及回合 metadata，保留既有專案流程。
-
 - 2026-09-30：首頁增量改為工作控制台與三類標題方塊，補足詳細資訊和事件流程；修正對話最新回覆顯示與空進度覆蓋成果，新增統一 AI 標題及回歸入口。
-
 - 2026-09-30：修正 OAuth 授權頁 CSP，允許經註冊驗證的 callback origin，避免登入成功後跳回 ChatGPT 被瀏覽器擋下；新增表單重送與 CSP 回歸驗證，路徑無變動。
-
 - 2026-09-30：修正既有網站登入 cookie 與 OAuth 表單 Origin:null 的相容性，保留授權請求 cookie 驗證及其他 API 來源限制；路徑與職責無變動。
-
 - 2026-09-30：新增 ChatGPT 遠端 MCP、35 個查詢／操作工具及獨立 OAuth 授權；沿用網站工作流程，新增公開 discovery 路由與接入說明。
-
 - 2026-09-30：全域指引新增 Cloudflare CLI 使用規則；地圖路徑與職責無變動。
-
 - 2026-09-30：新增 VPS Codex 持續對話、即時補充、獨立 tmux 接手與關閉；執行採共用工作目錄鎖，新增對話與 hook 入口。
 - 2026-09-30：執行紀錄改採 AI 明確回報的階段與重要進展，技術紀錄折疊顯示；新增共用進度入口。
 - 2026-09-30：任務、完整專案與排程改用工作專案名稱選單；新增目錄清單 API 與舊路徑去重。
@@ -62,4 +54,3 @@
 - 2026-09-30：工作目錄改由每次任務與排程指定；預設只保存 AI 與執行選項，並修正建立任務的欄位來源。
 - 2026-09-30：核對模型、專案、排程及執行入口；新增設定頁，修正 web 服務 Codex CLI 路徑。
 - 2026-09-29：核對功能入口、驗證與部署方式，建立精簡導航並統一 Codex 工作規則。
-- 2026-09-29：建立專案導航地圖，核對 UI、API、資料、流程、執行、部署及測試入口。
