@@ -72,6 +72,15 @@ class TaskStateTests(unittest.TestCase):
         self.assertTrue(self.client.post(f'/ai/api/tasks/{task_id}/approve').json()['human_approved'])
         self.assertEqual(db.one('SELECT status FROM tasks WHERE id=?', (task_id,))['status'], 'delivered')
 
+    def test_existing_titles_have_display_alias_without_database_rewrite(self):
+        title = '請改善目前的 Dashboard 並整合所有歷史工作與專案資訊'
+        row = db.create_task(title, 'Original prompt', 'vps', 'codex', self.temp.name)
+        for result in (self.client.get('/ai/api/tasks').json()[0], self.client.get('/ai/api/tasks/'+row['id']).json()):
+            self.assertEqual(result['title'], title)
+            self.assertEqual(result['display_title'], '強化任務總覽')
+            self.assertEqual(result['prompt'], 'Original prompt')
+        self.assertEqual(db.one('SELECT title FROM tasks WHERE id=?', (row['id'],))['title'], title)
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.old_data = db.DATA_DIR

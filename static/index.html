@@ -26,9 +26,12 @@
     @media(max-width:650px){#app.ready{display:block}.sidebar{border-right:0;border-bottom:1px solid var(--border);padding:14px 16px;gap:12px}.brand{padding:0}.side-nav{display:flex;gap:5px;overflow:auto}.nav-button{width:auto;padding:8px 10px;white-space:nowrap}.side-section{border-top:1px solid var(--border);padding-top:10px}.side-heading{margin-bottom:5px}.task-list{display:flex;max-height:none;overflow:auto}.task{min-width:180px;max-width:230px}.sidebar-bottom{display:block}.quota-box{padding:10px 2px 0}.topbar{height:58px;padding:0 17px}.topbar-label{display:none}.workspace{padding:27px 16px 55px}.page-head,.detail-title-row{display:block}.page-head>.primary,.detail-title-row>.secondary{margin-top:18px}.field-grid{grid-template-columns:1fr}.section-card{padding:20px}.inline-form{display:block}.inline-form button{margin-top:9px;width:100%}.login-card{padding:27px}.login-card .brand{margin-bottom:38px}}
     @media(max-width:650px){.create-error:not([hidden]){position:fixed;bottom:14px;left:14px;right:14px;z-index:20;background:var(--surface);box-shadow:0 8px 25px rgba(0,0,0,.13);margin:0}}
     @media(max-width:650px){.wizard-steps{overflow:auto;white-space:nowrap}.wizard-steps button{flex:none}.wizard-actions button{flex:1}.preset-select-row{display:block}.preset-select-row button{margin-top:8px;width:100%}}
-      .category-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:16px}.title-card{display:block;width:100%;padding:12px;border:1px solid var(--border);border-radius:10px;background:var(--soft);color:var(--text);text-align:left;margin:8px 0;overflow-wrap:anywhere}.category-grid section{min-width:0;border-top:3px solid var(--focus);position:relative}.category-grid h3{margin-top:8px;font-size:.94rem}.category-grid section:not(:last-child)::after{content:"→";position:absolute;right:-14px;top:7px;color:var(--link)}.title-card{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.workspace-folder{min-width:0}.workspace-folder>summary{cursor:pointer;padding:8px 6px;font-size:.85rem;font-weight:650;overflow-wrap:anywhere}.workspace-folder .task{width:100%;min-width:0;max-width:none}.workspace-folder .folder-tasks{padding-left:9px;border-left:1px solid var(--border)}.category-grid details summary{cursor:pointer}@media(max-width:650px){.category-grid{grid-template-columns:1fr}.category-grid section:not(:last-child)::after{content:"↓";top:auto;bottom:-18px;right:50%}.task-list{display:block;max-height:240px;overflow:auto}}
+      .category-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:16px}.title-card{display:block;width:100%;padding:12px;border:1px solid var(--border);border-radius:10px;background:var(--soft);color:var(--text);text-align:left;margin:8px 0;overflow-wrap:anywhere}.category-grid section{min-width:0;border-top:3px solid var(--focus);position:relative}.category-grid h3{margin-top:8px;font-size:.94rem}.category-grid section:not(:last-child)::after{content:"→";position:absolute;right:-14px;top:7px;color:var(--link)}.title-card{white-space:nowrap;overflow:hidden;text-overflow:ellipsis} .workspace-entry{display:flex;align-items:center;justify-content:space-between;width:100%;border:0;border-radius:9px;background:transparent;color:var(--text);padding:10px;text-align:left;font-size:.86rem;font-weight:650;gap:8px}.workspace-entry:hover,.workspace-entry[aria-expanded="true"]{background:var(--surface)}.workspace-entry span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.history-flyout{position:fixed;z-index:80;width:330px;max-width:calc(100vw - 24px);border:1px solid var(--border);border-radius:12px;background:var(--surface);box-shadow:0 12px 35px #0002;padding:12px;overflow:auto;overscroll-behavior:contain}.history-flyout[hidden]{display:none}.history-heading{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:10px}.history-heading strong{overflow-wrap:anywhere}.history-close{border:0;background:var(--soft);color:var(--text);border-radius:7px;padding:3px 10px}.history-flyout input{width:100%;padding:8px 10px;margin-bottom:8px;border:1px solid var(--border);border-radius:8px;background:var(--field);color:var(--text)}.history-flyout .task{min-width:0;max-width:none}.history-flyout .task-title{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.category-grid details summary{cursor:pointer}@media(max-width:650px){.category-grid{grid-template-columns:1fr}.category-grid section:not(:last-child)::after{content:"↓";top:auto;bottom:-18px;right:50%}.task-list{display:block;max-height:240px;overflow:auto}}
     .slash-menu{border:1px solid var(--border);border-radius:10px;background:var(--surface);padding:5px;margin:5px 0;max-height:210px;overflow:auto}.slash-menu[hidden]{display:none}.slash-option{display:block;width:100%;text-align:left;border:0;background:transparent;color:var(--text);padding:8px 10px;border-radius:7px}.slash-option.active,.slash-option:hover{background:var(--soft)}.slash-option small{display:block;color:var(--muted);white-space:normal}.slash-feedback{white-space:pre-wrap;font-size:.82rem;color:var(--link);margin:7px 0}
     .stats-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(125px,1fr));gap:12px;margin-bottom:20px}.stat{padding:16px}.stat strong{display:block;font-size:1.8rem}.dashboard-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px}.dashboard-grid .wide{grid-column:1/-1}.console-task{border-bottom:1px solid var(--border);padding:14px 0;overflow-wrap:anywhere}.console-task:last-child{border-bottom:0}.console-task button{font-weight:650;text-align:left}.overview-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px}.overview-grid dt{color:var(--muted);font-size:.78rem}.overview-grid dd{margin:0;overflow-wrap:anywhere;font-size:.88rem}.flow{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:16px}.flow span{background:var(--soft);padding:5px 10px;border-radius:8px;font-size:.82rem}.flow span:not(:first-child)::before{content:"→ ";color:var(--muted)}.flow .current{border:1px solid var(--focus);font-weight:700}@media(max-width:650px){.dashboard-grid{grid-template-columns:1fr}}
+    .mobile-only{display:none}#historyPageItems{display:grid;gap:10px}#historyPageItems .task{max-width:none;min-width:0;background:var(--surface);border-color:var(--border)}
+    @media(max-width:650px){.mobile-only{display:block}.sidebar{display:none}.menu-open .sidebar{display:flex;position:fixed;z-index:90;inset:58px 0 auto 0;max-height:calc(100dvh - 70px);overflow:auto;background:var(--surface);border-bottom:1px solid var(--border)}.menu-open .side-nav{display:grid;overflow:visible}.menu-open .nav-button{width:100%;min-height:44px}.sidebar .side-section,.sidebar-bottom{display:none}.topbar{position:sticky;top:0;z-index:91}.menu-open .topbar{background:var(--surface)}#dashboardStats,#dashboardView>.dashboard-grid{display:none}#mobileAttention h2{font-size:1rem;margin-top:20px}#mobileAttention .task{min-width:0;max-width:none;background:var(--surface);border:1px solid var(--border);margin-bottom:8px;min-height:55px}#historyBack{margin-bottom:16px}.history-flyout{display:none}}
   </style>
 </head>
 <body>
@@ -50,7 +53,7 @@
       <a class="brand" href="#tasks" id="brandLink"><span class="brand-mark">N</span><span>AI 任務管理</span></a>
       <nav class="side-nav" aria-label="主要導覽">
         <button class="nav-button" id="navTasks" type="button"><span class="nav-icon">⌑</span>任務總覽</button>
-        <button class="nav-button" id="navCreate" type="button"><span class="nav-icon">＋</span>新增任務</button>
+        <button class="nav-button" id="navHistory" type="button"><span class="nav-icon">▤</span>歷史／任務</button><button class="nav-button" id="navProjects" type="button"><span class="nav-icon">▱</span>Projects／專案</button><button class="nav-button" id="navCreate" type="button"><span class="nav-icon">＋</span>新增任務</button>
         <button class="nav-button" id="navSchedules" type="button"><span class="nav-icon">◷</span>定期任務</button>
         <button class="nav-button" id="navUsage" type="button"><span class="nav-icon">◴</span>用量紀錄</button>
         <button class="nav-button" id="navSettings" type="button"><span class="nav-icon">⚙</span>設定</button>
@@ -65,10 +68,10 @@
       </div>
     </aside>
     <main class="main">
-      <div class="topbar"><span class="topbar-label">工作空間 <span aria-hidden="true">/</span> <span id="viewLabel">任務總覽</span></span><div class="topbar-actions"><button id="themeToggle" class="secondary icon-button" type="button" aria-label="切換色彩主題" title="切換色彩主題"></button><button id="topCreate" class="primary" type="button">＋ 新增任務</button></div></div>
+      <div class="topbar"><button id="mobileMenu" class="secondary mobile-only" type="button" aria-label="開啟導覽選單" aria-expanded="false">☰ 選單</button><span class="topbar-label">工作空間 <span aria-hidden="true">/</span> <span id="viewLabel">任務總覽</span></span><div class="topbar-actions"><button id="themeToggle" class="secondary icon-button" type="button" aria-label="切換色彩主題" title="切換色彩主題"></button><button id="topCreate" class="primary" type="button">＋ 新增任務</button></div></div>
       <div class="workspace">
-        <section id="dashboardView" class="view"><div class="page-head"><div><div class="eyebrow">AI WORK CONSOLE</div><h1>工作控制台</h1><p id="dashboardFreshness">正在取得工作狀態</p></div></div><div id="dashboardStats" class="stats-grid"></div><div class="dashboard-grid"><section class="card section-card wide"><h2>任務總覽</h2><p class="muted">草稿 → 正在執行 → AI 完成待審查 → 本人驗收確認</p><div id="taskCategories" class="category-grid"></div><details><summary>完整任務列表與狀態</summary><div id="activeTasks"></div></details></section><section class="card section-card"><h2>執行機器</h2><div id="machineSummary"></div></section><section class="card section-card"><h2>專案與排程</h2><div id="workflowSummary"></div><button id="dashboardProjects" class="text-button" type="button">管理專案 ↗</button><br><button id="dashboardSchedules" class="text-button" type="button">管理排程 ↗</button></section></div></section>
-        <section id="detailView" class="view" hidden>
+        <section id="historyView" class="view" hidden><h1>歷史／任務</h1><button id="historyBack" class="secondary" type="button" hidden>← 返回專案</button><h2 id="historyPageTitle">選擇專案／workspace</h2><div id="historyPageItems"></div></section><section id="dashboardView" class="view"><div class="page-head"><div><div class="eyebrow">AI WORK CONSOLE</div><h1>工作控制台</h1><p id="dashboardFreshness">正在取得工作狀態</p></div></div><section id="mobileConsole" class="mobile-only"><div id="mobileAttention"></div><section class="card section-card"><h2>系統狀態</h2><div id="mobileSystem"></div></section></section><div id="dashboardStats" class="stats-grid"></div><div class="dashboard-grid"><section class="card section-card wide"><h2>任務總覽</h2><p class="muted">草稿 → 正在執行 → AI 完成待審查 → 本人驗收確認</p><div id="taskCategories" class="category-grid"></div><details><summary>完整任務列表與狀態</summary><div id="activeTasks"></div></details></section><section class="card section-card"><h2>執行機器</h2><div id="machineSummary"></div></section><section class="card section-card"><h2>專案與排程</h2><div id="workflowSummary"></div><button id="dashboardProjects" class="text-button" type="button">管理專案 ↗</button><br><button id="dashboardSchedules" class="text-button" type="button">管理排程 ↗</button></section></div></section>
+        <section id="detailView" class="view" hidden><button id="mobileDetailBack" class="secondary mobile-only" type="button">← 返回</button>
           <div id="emptyState" class="card empty-state">
             <div><div class="empty-icon" aria-hidden="true">✦</div><h2>從一個任務開始</h2><p>建立任務，或從左側清單選擇任務，查看進度與成果。</p><button id="emptyCreate" class="primary" type="button">建立第一個任務</button></div>
           </div>
@@ -270,12 +273,14 @@ let observedEvents=[];
 const $=id=>document.getElementById(id);
 const statusLabels={waiting_input:'等待回覆',queued:'等待中',claimed:'已領取',running:'執行中',waiting_review:'待確認',delivered:'已交付',failed:'失敗',canceled:'已取消',paused:'已暫停'};
 function setView(view){
-  for(const [name,id] of Object.entries({tasks:'dashboardView',detail:'detailView',new:'newTaskView',create:'createView',projects:'projectsView',schedules:'schedulesView',usage:'usageView',settings:'settingsView',devices:'devices'}))$(id).hidden=name!==view;
-  for(const [name,id] of Object.entries({tasks:'navTasks',new:'navCreate',schedules:'navSchedules',usage:'navUsage',settings:'navSettings',devices:'navDevices'})){
+  document.body.classList.remove('menu-open');$('mobileMenu').setAttribute('aria-expanded','false');
+  if(view==='history')renderHistoryPage();
+  for(const [name,id] of Object.entries({history:'historyView',tasks:'dashboardView',detail:'detailView',new:'newTaskView',create:'createView',projects:'projectsView',schedules:'schedulesView',usage:'usageView',settings:'settingsView',devices:'devices'}))$(id).hidden=name!==view;
+  for(const [name,id] of Object.entries({history:'navHistory',projects:'navProjects',tasks:'navTasks',new:'navCreate',schedules:'navSchedules',usage:'navUsage',settings:'navSettings',devices:'navDevices'})){
     $(id).classList.toggle('active',name===view||(name==='tasks'&&view==='detail')||(name==='new'&&['create','projects'].includes(view)));
     $(id).setAttribute('aria-current',name===view||(name==='tasks'&&view==='detail')||(name==='new'&&['create','projects'].includes(view))?'page':'false');
   }
-  $('viewLabel').textContent={tasks:'工作控制台',detail:'任務詳情',new:'新增任務',create:'建立任務',projects:'完整專案',schedules:'定期任務',usage:'用量紀錄',settings:'設定',devices:'裝置與 CLI'}[view];
+  $('viewLabel').textContent={history:'歷史／任務',tasks:'工作控制台',detail:'任務詳情',new:'新增任務',create:'建立任務',projects:'完整專案',schedules:'定期任務',usage:'用量紀錄',settings:'設定',devices:'裝置與 CLI'}[view];
   history.replaceState(null,'','#'+view);
   $('error').textContent='';
   window.scrollTo(0,0);
@@ -285,7 +290,7 @@ function setView(view){
   if(view==='usage'&&$('app').classList.contains('ready'))loadUsage().catch(msg);
   if(view==='settings'&&$('app').classList.contains('ready'))loadSettings().catch(msg);
 }
-for(const [id,view] of Object.entries({navTasks:'tasks',navCreate:'new',navSchedules:'schedules',navUsage:'usage',navSettings:'settings',navDevices:'devices',topCreate:'new',emptyCreate:'new'}))$(id).onclick=()=>setView(view);
+for(const [id,view] of Object.entries({navHistory:'history',navProjects:'projects',navTasks:'tasks',navCreate:'new',navSchedules:'schedules',navUsage:'usage',navSettings:'settings',navDevices:'devices',topCreate:'new',emptyCreate:'new'}))$(id).onclick=()=>setView(view);
 $('chooseTask').onclick=()=>setView('create');
 $('chooseProject').onclick=()=>{$('draftFormHeading').textContent='新增專案';setView('projects');$('draftTitle').focus()};
 $('chooseDraft').onclick=()=>{$('draftFormHeading').textContent='新增草稿';setView('projects');$('draftTitle').focus()};
@@ -886,6 +891,37 @@ function githubLink(url){
   if(!url||!url.startsWith('https://github.com/'))return null;
   const a=document.createElement('a');a.href=url;a.target='_blank';a.rel='noopener noreferrer';a.textContent='GitHub 備份 ↗';return a;
 }
+let historyPageKey=null;
+function historyTaskButton(t){
+  const b=document.createElement('button');b.type='button';b.className='task';b.title=t.title;
+  const title=document.createElement('span'),sub=document.createElement('span');title.className='task-title';title.textContent=shortTitle(t);sub.className='task-sub';sub.textContent=`${statusLabels[t.status]||t.status} · ${workspaceGroup(t).label} · ${dateText(t.updated_at)}`;b.append(title,sub);
+  b.onclick=()=>show(t.id);return b;
+}
+function renderHistoryPage(){
+  if(historyPageKey&&!historyGroups.has(historyPageKey))historyPageKey=null;
+  $('historyPageItems').replaceChildren();$('historyBack').hidden=!historyPageKey;
+  const group=historyGroups.get(historyPageKey);$('historyPageTitle').textContent=group?group.label:'選擇專案／workspace';
+  if(group){for(const t of group.tasks)$('historyPageItems').append(historyTaskButton(t))}
+  else for(const g of historyGroups.values()){const b=document.createElement('button');b.className='workspace-entry';b.textContent=`${g.label} · ${g.tasks.length} ›`;b.title=g.path;b.onclick=()=>{historyPageKey=g.key;renderHistoryPage()};$('historyPageItems').append(b)}
+  if(!$('historyPageItems').children.length)$('historyPageItems').textContent='目前没有歷史任務';
+}
+$('historyBack').onclick=()=>{historyPageKey=null;renderHistoryPage()};
+$('mobileMenu').onclick=()=>{const open=document.body.classList.toggle('menu-open');$('mobileMenu').setAttribute('aria-expanded',String(open));closeHistory()};
+function renderMobileConsole(tasks,machines){
+  $('mobileAttention').replaceChildren();
+  for(const [label,predicate] of [
+    ['AI 正在執行',t=>['running','claimed','upload_pending'].includes(t.status)],
+    ['排隊／等待執行',t=>['queued','waiting_quota'].includes(t.status)||t.pending_input],
+    ['需要你處理／審查',t=>['waiting_review','waiting_input','delivered','paused'].includes(t.status)&&!t.human_approved&&!t.pending_input],
+    ['失敗',t=>t.status==='failed']]){
+    const items=tasks.filter(predicate);if(!items.length)continue;
+    const section=document.createElement('section'),h=document.createElement('h2');h.textContent=`${label} · ${items.length}`;section.append(h);
+    for(const t of items.slice(0,8))section.append(historyTaskButton(t));
+    if(items.length>8){const more=document.createElement('button');more.className='text-button';more.textContent='查看其餘任務 →';more.onclick=()=>setView('history');section.append(more)}$('mobileAttention').append(section);
+  }
+  if(!$('mobileAttention').children.length)$('mobileAttention').textContent='目前沒有需要處理的工作';
+  $('mobileSystem').textContent=machines.map(m=>`${m.name}：${m.disabled?'已停用':m.name==='vps'?'API 運作中':m.last_seen&&Date.now()/1000-m.last_seen<60?'已連線':'未連線'}`).join(' · ');
+}
 function renderDashboard(tasks,machines,projects,schedules){
   $('dashboardStats').replaceChildren();
   for(const [label,states] of [['Running',['running','claimed']],['Queued',['queued']],['Needs Review',['waiting_review','waiting_input','delivered']],['Failed',['failed']],['Completed',['delivered','waiting_input']],['Paused',['paused']],['Canceled',['canceled']]]){
@@ -894,7 +930,7 @@ function renderDashboard(tasks,machines,projects,schedules){
   const render=(id,items)=>{
     $(id).replaceChildren();
     for(const t of items){
-      const row=document.createElement('article');row.className='console-task';const button=document.createElement('button');button.className='text-button';button.textContent=t.title;button.onclick=()=>show(t.id);
+      const row=document.createElement('article');row.className='console-task';const button=document.createElement('button');button.className='text-button';button.textContent=shortTitle(t);button.title=t.title;button.onclick=()=>show(t.id);
       const state=document.createElement('div');state.textContent=taskHealth(t);
       const info=document.createElement('div');info.className='muted';info.textContent=`${t.machine} · ${t.provider} · ${t.provider==='agy'?t.agy_model||'CLI 預設':t.codex_model||'CLI 預設'} / ${t.provider==='agy'?t.agy_effort||'CLI 預設':t.codex_effort||'CLI 預設'} · attempts ${t.attempts}\n${t.cwd} · 建立 ${dateText(t.created_at)} · 更新 ${dateText(t.updated_at)}`;
       row.append(button,state,info);const link=githubLink(t.github_url);if(link)row.append(link);$(id).append(row);
@@ -911,7 +947,7 @@ function renderDashboard(tasks,machines,projects,schedules){
       ['已完成待審查',tasks.filter(t=>['delivered','waiting_input','waiting_review'].includes(t.status)&&!t.error&&!t.human_approved&&!t.pending_input),false],
       ['已審查確認',tasks.filter(t=>Boolean(t.human_approved)),false]]){
       const section=document.createElement('section'),heading=document.createElement('h3');heading.textContent=`${label} · ${items.length}`;section.append(heading);
-      const add=(parent,item)=>{const b=document.createElement('button');b.type='button';b.className='title-card';b.textContent=item.title;b.title=item.title;b.onclick=()=>{if(isProject){selectedProject=item.id;setView('projects')}else show(item.id)};parent.append(b)};
+      const add=(parent,item)=>{const b=document.createElement('button');b.type='button';b.className='title-card';b.textContent=shortTitle(item);b.title=item.title;b.onclick=()=>{if(isProject){selectedProject=item.id;setView('projects')}else show(item.id)};parent.append(b)};
       for(const item of items.slice(0,6))add(section,item);
       if(!items.length){const p=document.createElement('p');p.className='muted';p.textContent='目前沒有';section.append(p)}
       if(items.length>6){const details=document.createElement('details'),summary=document.createElement('summary');summary.textContent=`查看其餘 ${items.length-6} 筆`;details.append(summary);for(const item of items.slice(6))add(details,item);section.append(details)}
@@ -947,32 +983,77 @@ function workspaceGroup(task){
   const path=/^[A-Za-z]:/.test(raw)?raw.toLowerCase():raw;
   return {key:JSON.stringify([task.machine||'',path]),label:raw.split('/').filter(Boolean).at(-1),path:raw};
 }
-function renderTaskFolders(tasks){
-  const signature=JSON.stringify(tasks.map(t=>[t.id,t.title,t.status,t.cwd,t.machine,t.provider]));
-  if($('tasks').dataset.signature===signature)return;
-  const opened=new Map([...$('tasks').querySelectorAll('.workspace-folder')].map(d=>[d.dataset.key,d.open]));
-  $('tasks').dataset.signature=signature;$('tasks').replaceChildren();$('taskCount').textContent=tasks.length;
-  const groups=new Map();
-  for(const t of tasks){const group=workspaceGroup(t);if(!groups.has(group.key))groups.set(group.key,{...group,tasks:[]});groups.get(group.key).tasks.push(t)}
-  for(const group of groups.values()){
-    const folder=document.createElement('details'),summary=document.createElement('summary'),items=document.createElement('div');
-    folder.className='workspace-folder';folder.dataset.key=group.key;folder.open=opened.has(group.key)?opened.get(group.key):true;
-    summary.textContent=`${group.label} · ${group.tasks.length}`;summary.title=group.path||'無法辨識工作目錄';items.className='folder-tasks';
-    for(const t of group.tasks){
-      const b=document.createElement('button');b.type='button';b.className='task'+(selected===t.id?' active':'');b.dataset.id=t.id;b.title=t.title;
-      const title=document.createElement('span');title.className='task-title';title.textContent=t.title;
-      const sub=document.createElement('span');sub.className='task-sub';sub.textContent=`${statusLabels[t.status]||t.status} · ${t.machine} · ${t.provider}`;
-      b.append(title,sub);b.onclick=()=>show(t.id);items.append(b);
-    }
-    folder.append(summary,items);$('tasks').append(folder);
+const shortTitle=item=>item.display_title||Array.from(item.title||'未命名工作').slice(0,10).join('');
+let historyGroups=new Map(),historyKey=null,historyPinned=false,historyTimer=null;
+const flyout=document.createElement('section');flyout.id='historyFlyout';flyout.className='history-flyout';flyout.hidden=true;flyout.setAttribute('aria-label','專案歷史任務');document.body.append(flyout);
+function historyAnchor(){return [...$('tasks').querySelectorAll('.workspace-entry')].find(b=>b.dataset.key===historyKey)}
+function positionHistory(){
+  if(flyout.hidden)return;
+  const anchor=historyAnchor();if(!anchor){closeHistory();return}
+  const r=anchor.getBoundingClientRect(),mobile=matchMedia('(max-width:650px)').matches;
+  const width=Math.min(330,innerWidth-24);flyout.style.width=width+'px';
+  flyout.style.maxHeight=Math.min(480,innerHeight-24)+'px';
+  const height=flyout.getBoundingClientRect().height;
+  flyout.style.left=Math.max(12,Math.min(mobile?r.left:r.right+8,innerWidth-width-12))+'px';
+  flyout.style.top=Math.max(12,Math.min(mobile?r.bottom+6:r.top,innerHeight-height-12))+'px';
+}
+function closeHistory(restore=false){
+  clearTimeout(historyTimer);const anchor=historyAnchor();flyout.hidden=true;historyKey=null;historyPinned=false;
+  for(const b of $('tasks').querySelectorAll('.workspace-entry'))b.setAttribute('aria-expanded','false');
+  if(restore&&anchor)anchor.focus();
+}
+function scheduleHistoryClose(){clearTimeout(historyTimer);if(!historyPinned)historyTimer=setTimeout(()=>closeHistory(),250)}
+function fillHistoryItems(query=''){
+  const list=$('historyItems');list.replaceChildren();
+  const tasks=historyGroups.get(historyKey)?.tasks||[];
+  for(const t of tasks.filter(t=>(t.title+' '+(t.prompt||'')).toLocaleLowerCase().includes(query.toLocaleLowerCase()))){
+    const b=document.createElement('button');b.type='button';b.className='task'+(selected===t.id?' active':'');b.dataset.id=t.id;b.title=t.title;
+    const title=document.createElement('span');title.className='task-title';title.textContent=shortTitle(t);
+    const sub=document.createElement('span');sub.className='task-sub';sub.textContent=`${statusLabels[t.status]||t.status} · ${dateText(t.updated_at)}`;
+    b.append(title,sub);b.onclick=()=>{closeHistory();show(t.id)};list.append(b);
   }
+  if(!list.children.length)list.textContent='沒有符合的歷史任務';
+}
+function openHistory(key,pinned=false){
+  clearTimeout(historyTimer);const same=historyKey===key&&!flyout.hidden;
+  historyKey=key;historyPinned=pinned||(same&&historyPinned);
+  if(!same){
+    flyout.replaceChildren();const heading=document.createElement('div'),label=document.createElement('strong'),close=document.createElement('button');
+    heading.className='history-heading';label.textContent=historyGroups.get(key).label;close.type='button';close.className='history-close';close.textContent='×';close.setAttribute('aria-label','關閉歷史列表');close.onclick=()=>closeHistory(true);heading.append(label,close);
+    const search=document.createElement('input');search.id='historySearch';search.type='search';search.placeholder='搜尋完整標題／內容';search.setAttribute('aria-label','搜尋歷史任務');search.oninput=()=>{fillHistoryItems(search.value);positionHistory()};
+    const list=document.createElement('div');list.id='historyItems';flyout.append(heading,search,list);fillHistoryItems();
+  }
+  flyout.hidden=false;
+  for(const b of $('tasks').querySelectorAll('.workspace-entry'))b.setAttribute('aria-expanded',String(b.dataset.key===key));positionHistory();
+}
+flyout.onpointerenter=()=>clearTimeout(historyTimer);flyout.onpointerleave=scheduleHistoryClose;
+flyout.onfocusin=()=>{historyPinned=true;clearTimeout(historyTimer)};
+document.addEventListener('pointerdown',e=>{if(!flyout.hidden&&!flyout.contains(e.target)&&!e.target.closest('.workspace-entry'))closeHistory()});
+document.addEventListener('keydown',e=>{if(e.key==='Escape'&&document.body.classList.contains('menu-open')){document.body.classList.remove('menu-open');$('mobileMenu').setAttribute('aria-expanded','false');$('mobileMenu').focus()}if(e.key==='Escape'&&!flyout.hidden){e.preventDefault();closeHistory(true)}});
+window.addEventListener('resize',()=>{if(matchMedia('(max-width:650px)').matches)closeHistory();else positionHistory()});window.addEventListener('scroll',positionHistory,true);
+function renderTaskFolders(tasks){
+  const signature=JSON.stringify(tasks.map(t=>[t.id,t.title,t.display_title,t.status,t.cwd,t.machine,t.updated_at]));
+  if($('tasks').dataset.signature===signature)return;
+  const previousKey=historyKey,pinned=historyPinned,query=$('historySearch')?.value||'';
+  $('tasks').dataset.signature=signature;$('tasks').replaceChildren();$('taskCount').textContent=tasks.length;historyGroups=new Map();
+  for(const t of tasks){const group=workspaceGroup(t);if(!historyGroups.has(group.key))historyGroups.set(group.key,{...group,tasks:[]});historyGroups.get(group.key).tasks.push(t)}
+  for(const group of historyGroups.values()){
+    const b=document.createElement('button'),label=document.createElement('span'),count=document.createElement('small');b.type='button';b.className='workspace-entry';b.dataset.key=group.key;b.title=group.path||'無法辨識工作目錄';b.setAttribute('aria-expanded','false');b.setAttribute('aria-controls','historyFlyout');
+    label.textContent=group.label;count.textContent=group.tasks.length+' ›';b.append(label,count);
+    b.onpointerenter=e=>{if(e.pointerType==='mouse'&&matchMedia('(hover:hover)').matches)openHistory(group.key)};b.onpointerleave=scheduleHistoryClose;
+    b.onclick=()=>{if(historyKey===group.key&&historyPinned)closeHistory();else openHistory(group.key,true)};
+    b.onkeydown=e=>{if(e.key==='ArrowRight'||e.key==='ArrowDown'){e.preventDefault();openHistory(group.key,true);$('historyItems').querySelector('button')?.focus()}};
+    $('tasks').append(b);
+  }
+  if(previousKey&&historyGroups.has(previousKey)){openHistory(previousKey,pinned);$('historySearch').value=query;fillHistoryItems(query);positionHistory()}else closeHistory();
   if(!tasks.length)$('tasks').textContent='還沒有任務';
+  renderHistoryPage();
 }
 async function refresh(){
   if(refreshing)return;refreshing=true;
   try{
     const [tasks,machines,projects,schedules]=await Promise.all([api('/tasks'),api('/machines'),api('/projects'),api('/schedules')]);
-    renderDashboard(tasks,machines,projects,schedules);
+    renderDashboard(tasks,machines,projects,schedules);renderMobileConsole(tasks,machines);
     renderTaskFolders(tasks);
     const machine=$('machine'),value=machine.value;machine.replaceChildren();
     for(const m of machines){const o=document.createElement('option');o.value=m.name;o.textContent=m.name+(m.name!=='vps'&&(!m.last_seen||Date.now()/1000-m.last_seen>60)?'（離線）':'');machine.append(o)}
@@ -1002,11 +1083,12 @@ function renderEvent(event){
   if(raw){const details=document.createElement('details'),summary=document.createElement('summary'),pre=document.createElement('pre');summary.textContent='查看原始資料';pre.textContent=raw;details.append(summary,pre);row.append(details)}
   return row;
 }
-let conversationTask=false,pendingMessage=null;
+let conversationTask=false,pendingMessage=null,detailReturnView="tasks";
+$("mobileDetailBack").onclick=()=>setView(detailReturnView);
 async function show(id,reset=true){
   const generation=++detailGeneration;
   try{
-    if(reset){selected=id;lastEvent=0;observedEvents=[];$('events').replaceChildren();$('technicalEvents').replaceChildren();delete $('events').dataset.empty;setView('detail');for(const b of $('tasks').querySelectorAll('button.task')){b.classList.toggle('active',b.dataset.id===id);if(b.dataset.id===id)b.closest('details').open=true}}
+    if(reset){detailReturnView=$("historyView").hidden?"tasks":"history";$("mobileDetailBack").textContent=detailReturnView==="history"?"← 返回專案歷史":"← 返回工作控制台";selected=id;lastEvent=0;observedEvents=[];$('events').replaceChildren();$('technicalEvents').replaceChildren();delete $('events').dataset.empty;setView('detail');closeHistory()}
     const t=await api('/tasks/'+id);
     if(selected!==id||generation!==detailGeneration)return;
     $('emptyState').hidden=true;$('detailContent').hidden=false;

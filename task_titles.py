@@ -10,6 +10,8 @@ def fallback_title(prompt):
     """Extract an action/object label rather than truncate the opening sentence."""
     text = re.sub(r'\s+', ' ', prompt).strip()
     for pattern, label in (
+        (r'git.*衝突|衝突.*git', '修正 Git 衝突'),
+        (r'(?:計劃|計畫|規劃).*模式.*目標模式', '規劃任務模式'),
         (r'後續.*對話|對話.*回傳', '修正後續對話回傳'),
         (r'tmux.*(?:並行|平行)|(?:並行|平行).*tmux', 'tmux 並行'),
         (r'(?:Dashboard|首頁|任務總覽|控制台)', '強化任務總覽'),
@@ -64,3 +66,9 @@ def generate_title(prompt):
     except (OSError, ValueError, subprocess.SubprocessError):
         pass
     return fallback
+
+
+def display_title(title):
+    """Presentation alias for old/manual titles; never write back to storage."""
+    title = (title or '').strip()
+    return title if title and len(title) <= 10 else fallback_title(title)

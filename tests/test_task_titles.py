@@ -29,6 +29,8 @@ class TaskTitleTests(unittest.TestCase):
 
     def test_compact_fallback_labels_and_latin_identifiers(self):
         cases = {
+            '分析並解決git衝突，並且把說明文件加到github': '修正 Git 衝突',
+            '規劃一般任務的計劃模式／目標模式提交機制': '規劃任務模式',
             '請改善 AI Manager 目前的 Dashboard，補上詳細資訊與功能': '強化任務總覽',
             '請串接 Codex 原生模式，支援各種執行流程': '串接原生模式',
             '請讓 tmux 支援並行任務，而且每個任務都要獨立': 'tmux 並行',
@@ -45,3 +47,9 @@ class TaskTitleTests(unittest.TestCase):
                 Path(args[args.index('--output-last-message') + 1]).write_text(json.dumps({'title': title}))
             with mock.patch('task_titles.subprocess.run', side_effect=respond):
                 self.assertEqual(task_titles.generate_title('請改善 Dashboard 的各種功能'), '強化任務總覽')
+
+    def test_existing_display_alias_preserves_original_title(self):
+        original = '請改善目前的 Dashboard 並整合所有歷史工作與專案資訊'
+        self.assertEqual(task_titles.display_title(original), '強化任務總覽')
+        self.assertEqual(original, '請改善目前的 Dashboard 並整合所有歷史工作與專案資訊')
+        self.assertEqual(task_titles.display_title('tmux 並行'), 'tmux 並行')

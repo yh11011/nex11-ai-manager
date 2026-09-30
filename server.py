@@ -431,7 +431,9 @@ def disable_schedule(schedule_id: str, _=Depends(owner)):
 
 @app.get("/ai/api/tasks")
 def tasks(_=Depends(owner)):
-    return db.many(db.TASK_REVIEW_SELECT + " ORDER BY created_at DESC LIMIT 200")
+    from task_titles import display_title
+    rows = db.many(db.TASK_REVIEW_SELECT + " ORDER BY created_at DESC LIMIT 200")
+    return [{**row, "display_title": display_title(row["title"])} for row in rows]
 
 
 @app.get("/ai/api/tasks/{task_id}")
@@ -439,6 +441,8 @@ def task(task_id: str, _=Depends(owner)):
     row = db.one(db.TASK_REVIEW_SELECT + " WHERE tasks.id=?", (task_id,))
     if not row:
         raise HTTPException(404, "Task not found")
+    from task_titles import display_title
+    row["display_title"] = display_title(row["title"])
     row["interactive"] = bool(db.one("SELECT task_id FROM conversations WHERE task_id=?", (task_id,)))
     import terminals
     return terminals.detail(row)

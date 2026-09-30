@@ -63,3 +63,15 @@ HTTP `/tasks/{id}/commands` 接受 text、client_id、confirmed；`/messages`、
 資料夾可摺疊，輪詢保留開關狀態；無可識別絕對路徑的任務放入「其他」。
 自動標題以短動作／對象詞組為目標，AI 產生 5–10 字，拒絕長句；fallback 優先辨識具體用途、移除口語與背景，限制 10 字並保留完整英文詞。
 既有與新建手動標題不改寫，窄卡片單行省略，滑鼠提示與詳細頁保留完整標題。
+
+
+## 短標題與跨裝置歷史導覽
+
+所有既有任務的列表／詳細 API 額外提供 `display_title`：10 字內原樣顯示，長標題以 task_titles.py 的本機語意規則產生短名稱。
+不修改資料庫的 title／prompt、不執行 backfill、不在輪詢呼叫 AI；完整 title 保留在 API、詳細頁與 tooltip，歷史搜尋仍比對完整 title／prompt。
+桌面 sidebar 只列 workspace，hover 顯示右側 flyout，click 固定／關閉；可跨間距移入、點擊外部關閉、Esc 關閉並恢復焦點，亦支援鍵盤開啟、完整標題搜尋。
+flyout 以 fixed 定位限制於 viewport，內部可捲動；更新保留所選 workspace 與搜尋。
+
+650px 以下採不同資訊架構：首頁只顯示執行／排隊／需處理審查／失敗工作及簡要 machine 狀態。
+漢堡選單提供獨立歷史／任務、Projects、Schedules 等分頁，不顯示 desktop sidebar 歷史或 Dashboard 草稿／完成歷史與專案排程摘要。
+歷史分頁先選 workspace 再列任務，有返回專案與詳情返回入口；觸控流程不使用 hover／flyout。

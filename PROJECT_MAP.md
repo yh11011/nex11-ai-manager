@@ -4,7 +4,7 @@
 
 | 功能 | 第一站 | 需要時再看 | 驗證入口 |
 | --- | --- | --- | --- |
-| 管理畫面、Dashboard 與任務 Timeline | `static/index.html` | `server.py`、`docs/UI_CONTROL_CONSOLE.md` | tests/frontend_smoke.cjs、瀏覽器主要流程 |
+| 管理畫面、Dashboard 與任務 Timeline | `static/index.html` | `server.py`、`task_titles.py`（既有標題顯示別名）、`docs/UI_CONTROL_CONSOLE.md` | tests/frontend_smoke.cjs、瀏覽器主要流程 |
 | 工作專案選單 | `static/index.html` | `server.py` 的 `/workspaces`、`AI_MANAGER_PROJECT_ROOT` | tests/test_state.py、頁面選單互動 |
 | 設定頁與任務預設 | `static/index.html` | `server.py`、`db.py` | 預設 API 測試與頁面互動 |
 | 登入、裝置認證及 API | `server.py` | `db.py`、`tests/test_state.py` | tests/test_state.py |
@@ -32,6 +32,8 @@
 ## 最近更新
 
 每輪修改後核對並新增一筆，最多 20 筆，最新在前；純討論與唯讀查詢不新增。
+
+- 2026-09-30：既有任務新增 display_title 顯示別名，保留原始資料；sidebar 改為 workspace／右側歷史 flyout，手機使用工作控制台首頁、漢堡導覽與獨立分組歷史分頁，入口路徑無變動。
 
 - 2026-09-30：任務總覽改為四階段生命週期；db.py／server.py 由 approved 事件提供真實人工驗收分類，conversations.py 追加訊息撤銷舊分類；左側依來源 workspace 摺疊分組、標題改短語 fallback，入口路徑無變動。
 
