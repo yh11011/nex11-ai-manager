@@ -155,6 +155,27 @@ def validate_destination(machine, cwd):
         raise HTTPException(400, "Directory does not exist on VPS")
 
 
+@app.get("/ai/api/workspaces")
+def workspaces(machine: str = "vps", _=Depends(owner)):
+    validate_machine(machine)
+    paths = set()
+    if machine == "vps":
+        root = Path(os.environ.get("AI_MANAGER_PROJECT_ROOT", Path(__file__).parent.parent))
+        if root.is_dir():
+            paths.update(str(path.resolve()) for path in root.iterdir()
+                         if path.is_dir() and not path.name.startswith("."))
+    for row in db.many("""SELECT cwd FROM tasks WHERE machine=?
+                          UNION SELECT cwd FROM projects WHERE machine=?
+                          UNION SELECT s.cwd FROM schedules s
+                          JOIN ai_presets p ON p.id=s.preset_id WHERE p.machine=?""",
+                       (machine, machine, machine)):
+        if row["cwd"] and (machine != "vps" or Path(row["cwd"]).is_dir()):
+            paths.add(str(Path(row["cwd"]).resolve()) if machine == "vps" else row["cwd"])
+    items = [{"name": path.rstrip("/\\").replace("\\", "/").rsplit("/", 1)[-1] or path,
+              "cwd": path} for path in paths]
+    return sorted(items, key=lambda item: (item["name"].casefold(), item["cwd"]))
+
+
 @app.get("/ai/api/presets")
 def ai_presets(_=Depends(owner)):
     return db.list_ai_presets()

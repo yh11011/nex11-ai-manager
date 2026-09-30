@@ -109,6 +109,9 @@ app-server turn notifications.
 
 The Settings page manages reusable task presets: provider, model and reasoning
 effort, execution machine, review, and backup. Mark one preset as the
-quick-publish default. Enter a directory for each new task or schedule;
-project directories are chosen when the project is published. Changes to a
+quick-publish default. Choose a work project by name for each task, schedule,
+or project publication. VPS choices come from the immediate folders in
+`AI_MANAGER_PROJECT_ROOT` (default: the parent of this repository) and previously
+used directories; symlink aliases are merged into their real paths. Other
+machines list previously used directories. A manual path option remains available. Changes to a
 preset apply to newly created tasks; existing tasks retain their saved settings.

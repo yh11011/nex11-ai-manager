@@ -33,6 +33,28 @@ class TaskStateTests(unittest.TestCase):
         db.DB_PATH = self.old_db_path
         self.temp.cleanup()
 
+    def test_workspace_catalog_filters_machine_and_merges_old_paths(self):
+        root = Path(self.temp.name) / "workspace"
+        root.mkdir()
+        project = root / "demo"
+        project.mkdir()
+        (root / ".hidden").mkdir()
+        (root / "file.txt").write_text("not a directory")
+        alias = Path(self.temp.name) / "old-demo"
+        alias.symlink_to(project, target_is_directory=True)
+        db.create_task("old", "prompt", "vps", "codex", str(alias))
+        db.create_task("missing", "prompt", "vps", "codex", str(root / "missing"))
+        with db.connect() as conn:
+            conn.execute("INSERT INTO machines(name,token_hash) VALUES (?,?)", ("windows", "test"))
+        db.create_task("remote", "prompt", "windows", "codex", r"C:\Projects\Remote")
+        self.assertEqual(TestClient(app).get("/ai/api/workspaces").status_code, 401)
+        with mock.patch.dict(os.environ, {"AI_MANAGER_PROJECT_ROOT": str(root)}):
+            self.assertEqual(self.client.get("/ai/api/workspaces").json(),
+                             [{"name": "demo", "cwd": str(project)}])
+            self.assertEqual(self.client.get("/ai/api/workspaces?machine=windows").json(),
+                             [{"name": "Remote", "cwd": r"C:\Projects\Remote"}])
+            self.assertEqual(self.client.get("/ai/api/workspaces?machine=unknown").status_code, 400)
+
     def test_codex_model_catalog_is_authenticated_cached_and_resilient(self):
         server._model_cache.update(expires_at=0, models=[])
         model = {"model": "gpt-6-sol", "displayName": "GPT-6 Sol", "isDefault": True,

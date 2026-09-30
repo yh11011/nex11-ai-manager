@@ -115,7 +115,7 @@
                 <div class="form-section-head"><span class="step-number">01</span><div><h2>任務描述</h2><p>先寫清楚要完成的事，再決定是否調整模型。</p></div></div>
                 <div class="field"><label for="taskPrompt">任務描述 <span class="required-mark">必填</span></label><textarea id="taskPrompt" name="prompt" placeholder="描述目標、必要條件與希望交付的結果…" required></textarea></div>
                 <div class="field"><label for="taskTitle">標題 <span class="optional-mark">可選</span></label><input id="taskTitle" name="title" placeholder="留空時，使用描述的第一句作為標題" maxlength="180"></div>
-                <div class="field"><label for="cwd">這次任務的工作目錄 <span class="required-mark">必填</span></label><input id="cwd" name="cwd" placeholder="/home/ubuntu/project 或 C:\\Users\\..." required><p class="field-help">每次任務單獨指定；新專案可選現有的上層資料夾。</p></div>
+                <div class="field"><label for="cwdProject">這次任務的工作專案</label><select id="cwdProject" required><option value="">請選擇工作專案</option></select><input id="cwd" name="cwd" maxlength="1000" placeholder="其他專案的完整路徑" hidden><p id="cwdHelp" class="field-help">選擇專案名稱即可，不必輸入完整路徑。</p></div>
                 <div id="quickPresetInfo" class="quick-preset-info" role="status"></div>
                 <div class="wizard-actions"><button id="quickPublish" type="button" class="primary">發布</button><button id="nextFromDescription" type="button" class="secondary">下一步 →</button></div>
               </section>
@@ -166,7 +166,7 @@
                 <button type="button" id="reviewRowCodex" class="review-row" data-focus="codexModel"><span>Codex 模型 / 推理</span><strong id="reviewCodex"></strong></button>
                 <button type="button" id="reviewRowAgy" class="review-row" data-focus="agyModel"><span>Antigravity 模型 / 推理</span><strong id="reviewAgy"></strong></button>
                 <button type="button" class="review-row" data-focus="machine"><span>執行機器</span><strong id="reviewMachine"></strong></button>
-                <button type="button" class="review-row" data-focus="cwd"><span>工作目錄</span><strong id="reviewCwd"></strong></button>
+                <button type="button" class="review-row" data-focus="cwdProject"><span>工作專案</span><strong id="reviewCwd"></strong></button>
                 <button type="button" class="review-row" data-focus="stepFinalize"><span>附加流程</span><strong id="reviewOptions"></strong></button>
               </div>
               <button id="submitTask" class="primary review-submit" type="submit" form="taskForm">發布任務 →</button>
@@ -187,7 +187,7 @@
               <h2 id="projectTitle"></h2><p id="projectStatus" class="muted"></p>
               <div id="projectDraftEditor" hidden><div class="field"><label for="editProjectTitle">標題</label><input id="editProjectTitle" maxlength="180"></div><div class="field"><label for="editProjectIdea">想法</label><textarea id="editProjectIdea"></textarea></div><button id="saveProjectDraft" class="secondary" type="button">儲存修改</button>
                 <div class="field"><label for="projectMachine">執行機器</label><select id="projectMachine"></select></div>
-                <div class="field"><label for="projectCwd">工作目錄</label><input id="projectCwd" placeholder="已存在的資料夾"></div>
+                <div class="field"><label for="projectCwdProject">工作專案</label><select id="projectCwdProject" required><option value="">請選擇工作專案</option></select><input id="projectCwd" maxlength="1000" placeholder="其他專案的完整路徑" hidden><p id="projectCwdHelp" class="field-help">選擇專案名稱即可，不必輸入完整路徑。</p></div>
                 <div class="field"><label for="simplePreset">簡單工作預設</label><select id="simplePreset"></select></div>
                 <div class="field"><label for="difficultPreset">困難工作預設</label><select id="difficultPreset"></select></div>
                 <button id="publishProject" class="primary" type="button">開始搜尋與計畫</button>
@@ -207,7 +207,7 @@
               <div class="field"><label for="scheduleCron">Cron（分 時 日 月 週）</label><input id="scheduleCron" required placeholder="0 9 * * 1-5"></div>
               <div class="field"><label for="scheduleZone">時區</label><input id="scheduleZone" required value="Asia/Taipei"></div>
               <div class="field"><label for="schedulePreset">AI 預設</label><select id="schedulePreset" required></select></div>
-              <div class="field"><label for="scheduleCwd">這個排程的工作目錄</label><input id="scheduleCwd" required maxlength="1000" placeholder="已存在的資料夾"><p class="field-help">路徑須存在於預設選擇的執行機器。</p></div>
+              <div class="field"><label for="scheduleCwdProject">這個排程的工作專案</label><select id="scheduleCwdProject" required><option value="">請選擇工作專案</option></select><input id="scheduleCwd" maxlength="1000" placeholder="其他專案的完整路徑" hidden><p id="scheduleCwdHelp" class="field-help">選擇專案名稱即可，不必輸入完整路徑。</p></div>
               <button class="primary" type="submit">儲存排程</button>
             </form></section>
             <section class="card section-card"><h2>排程清單</h2><div id="scheduleList"></div></section>
@@ -312,6 +312,39 @@ async function loadCodexCatalog(){
     $('codexCatalogStatus').textContent+=' '+String(error.message||error);
   }
 }
+const workspaceRequests={};
+function workspaceName(path){return path?.replace(/[\\/]+$/,'').split(/[\\/]/).at(-1)||path}
+async function loadWorkspace(id,machine){
+  const request=(workspaceRequests[id]||0)+1;workspaceRequests[id]=request;
+  const select=$(id+'Project'),input=$(id),previousMachine=select.dataset.machine;
+  if(previousMachine&&previousMachine!==machine){input.value='';select.value='';input.hidden=true;input.required=false;}
+  select.dataset.machine=machine;
+  let items=[],failed=false;
+  try{items=await api('/workspaces?machine='+encodeURIComponent(machine))}catch(error){failed=true}
+  if(workspaceRequests[id]!==request)return;
+  const current=input.value.trim(),wasCustom=select.value==='custom';
+  select.replaceChildren(new Option('請選擇工作專案',''));
+  const counts={};for(const item of items)counts[item.name]=(counts[item.name]||0)+1;
+  for(const item of items)select.add(new Option(item.name+(counts[item.name]>1?' · '+item.cwd:''),item.cwd));
+  select.add(new Option('其他專案（手動指定路徑）…','custom'));
+  select.value=current&&items.some(item=>item.cwd===current)?current:current||wasCustom?'custom':'';
+  input.value=current;input.hidden=select.value!=='custom';input.required=!input.hidden;
+  $(id+'Help').textContent=failed?'無法取得專案清單，請重新進入此頁或手動指定路徑。':
+    machine==='vps'?'選擇專案名稱即可，不必輸入完整路徑。':'列出這台機器曾使用的專案；其他專案可手動指定路徑。';
+  if(id==='cwd')updateReview();
+}
+for(const id of ['cwd','projectCwd','scheduleCwd']){
+  $(id+'Project').addEventListener('change',()=>{
+    const custom=$(id+'Project').value==='custom';
+    $(id).hidden=!custom;$(id).required=custom;
+    $(id).value=custom?'':$(id+'Project').value;
+    if(custom)$(id).focus();
+    if(id==='cwd')updateReview();
+  });
+}
+$('machine').addEventListener('change',()=>loadWorkspace('cwd',$('machine').value).catch(msg));
+$('projectMachine').addEventListener('change',()=>loadWorkspace('projectCwd',$('projectMachine').value).catch(msg));
+$('schedulePreset').addEventListener('change',()=>loadWorkspace('scheduleCwd',presets.find(p=>p.id===$('schedulePreset').value)?.machine||'vps').catch(msg));
 function taskTitle(){
   const prompt=$('taskPrompt').value.trim();
   return $('taskTitle').value.trim()||preview(prompt,80);
@@ -371,7 +404,7 @@ function setWizardStep(step){
   if(!$('createView').hidden)window.scrollTo(0,0);
 }
 function focusField(id){
-  const step=['taskPrompt','taskTitle','cwd','stepDescription'].includes(id)?1:
+  const step=['taskPrompt','taskTitle','cwd','cwdProject','stepDescription'].includes(id)?1:
              ['provider','codexModel','codexModelCustom','codexEffort','agyModel','agyModelCustom','agyEffort','stepAi'].includes(id)?2:3;
   if(step!==wizardStep)setWizardStep(step);
   const field=id==='codexModel'&&$('codexModel').value==='custom'?'codexModelCustom':
@@ -403,7 +436,7 @@ function validateAi(){
 }
 function validateDestination(){
   if(!$('machine').value){markMissing($('machine'),'請選擇執行機器。');return false}
-  if(!$('cwd').value.trim()){markMissing($('cwd'),'請填寫已存在的工作目錄。');return false}
+  if(!$('cwd').value.trim()){markMissing($('cwdProject'),'請選擇工作專案。');return false}
   return true;
 }
 function goToStep(step){
@@ -414,7 +447,7 @@ function goToStep(step){
 function updateQuickPreset(){
   const preset=presets.find(item=>item.is_default);
   $('quickPresetInfo').textContent=preset?
-    '快速發布將使用「'+preset.name+'」 · '+preset.provider+' · '+preset.machine+'；工作目錄以這次填寫的為準。':
+    '快速發布將使用「'+preset.name+'」 · '+preset.provider+' · '+preset.machine+'；工作專案以這次選擇的為準。':
     '尚未設定快速發布預設。按「下一步」設定 AI 與機器，儲存後即可快速發布。';
 }
 function updateReview(){
@@ -423,7 +456,7 @@ function updateReview(){
   $('reviewPrompt').textContent=prompt?preview(prompt):'未填寫';
   $('reviewProvider').textContent=$('provider').selectedOptions[0]?.textContent||'未選擇';
   $('reviewMachine').textContent=$('machine').selectedOptions[0]?.textContent||'未選擇';
-  $('reviewCwd').textContent=cwd||'未填寫';
+  $('reviewCwd').textContent=workspaceName(cwd)||'未選擇';
   for(const provider of ['codex','agy']){
     const show=!$(provider+'Settings').hidden;
     $('reviewRow'+(provider==='codex'?'Codex':'Agy')).hidden=!show;
@@ -461,6 +494,7 @@ function applyPreset(preset){
   $('deletePreset').hidden=false;
   $('updatePreset').hidden=false;
   syncModelControls();
+  loadWorkspace('cwd',preset.machine).catch(msg);
 }
 async function loadPresets(){
   const selected=$('presetSelect').value;
@@ -478,6 +512,7 @@ async function loadPresets(){
   if(!presets.length)$('presetDefault').checked=true;
   presetsLoaded=true;
   updateQuickPreset();
+  await loadWorkspace('cwd',$('machine').value||'vps');
   updateReview();
 }
 function taskSettingsPayload(){
@@ -612,6 +647,7 @@ async function finishCreatedTask(task){
   const defaultPreset=presets.find(item=>item.is_default);
   if(defaultPreset)applyPreset(defaultPreset);
   else syncModelControls();
+  $('cwd').hidden=true;$('cwd').required=false;
   setWizardStep(1);
   await refresh();
   await show(task.id);
@@ -620,7 +656,12 @@ async function quickPublish(){
   if(!validateDescription())return;
   const preset=presets.find(item=>item.is_default);
   if(!preset){setWizardStep(2);createError('尚未設定快速發布預設。請完成設定並儲存預設。');return}
-  if(!$('cwd').value.trim()){markMissing($('cwd'),'請填寫這次任務的工作目錄。');return}
+  if($('machine').value!==preset.machine){
+    $('machine').value=preset.machine;
+    await loadWorkspace('cwd',preset.machine);
+    markMissing($('cwdProject'),'快速發布使用 '+preset.machine+'，請選擇這台機器的工作專案。');return;
+  }
+  if(!$('cwd').value.trim()){markMissing($('cwdProject'),'請選擇這次任務的工作專案。');return}
   const button=$('quickPublish');
   button.disabled=true;button.textContent='發布中…';createError('');
   try{
@@ -628,7 +669,7 @@ async function quickPublish(){
       {prompt:$('taskPrompt').value.trim(),title:$('taskTitle').value.trim()||null,cwd:$('cwd').value.trim()});
     await finishCreatedTask(task);
   }catch(error){
-    if(error.message==='Directory does not exist on VPS')focusField('cwd');
+    if(error.message==='Directory does not exist on VPS')focusField('cwdProject');
     createError(friendlyError(error));
   }finally{button.disabled=false;button.textContent='發布'}
 }
@@ -642,7 +683,7 @@ async function customPublish(){
        discussion:$('provider').value==='both'});
     await finishCreatedTask(task);
   }catch(error){
-    if(error.message==='Directory does not exist on VPS')focusField('cwd');
+    if(error.message==='Directory does not exist on VPS')focusField('cwdProject');
     createError(friendlyError(error));
   }finally{button.disabled=false;button.textContent='發布任務 →'}
 }
@@ -756,6 +797,7 @@ async function loadProjects(){
   const [projects,machines]=await Promise.all([api('/projects'),api('/machines')]);
   const machine=$('projectMachine'),previous=machine.value;
   machine.replaceChildren();for(const item of machines)machine.add(new Option(item.name,item.name));machine.value=previous||'vps';
+  await loadWorkspace('projectCwd',machine.value);
   $('projectList').replaceChildren();
   for(const item of projects){
     const button=document.createElement('button');button.className='task';button.type='button';
@@ -803,6 +845,7 @@ $('fixProject').onclick=()=>resolveProject('fix');
 $('completeProject').onclick=()=>resolveProject('complete');
 async function loadSchedules(){
   await loadPresets();fillPresetSelect('schedulePreset');
+  await loadWorkspace('scheduleCwd',presets.find(p=>p.id===$('schedulePreset').value)?.machine||'vps');
   const schedules=await api('/schedules');$('scheduleList').replaceChildren();
   for(const item of schedules){
     const row=document.createElement('div');row.className='review-row';
@@ -840,7 +883,7 @@ async function refresh(){
     for(const m of machines){const o=document.createElement('option');o.value=m.name;o.textContent=m.name+(m.name!=='vps'&&(!m.last_seen||Date.now()/1000-m.last_seen>60)?'（離線）':'');machine.append(o)}
     machine.value=value;
     if(!machine.value&&machine.options.length)machine.selectedIndex=0;
-    if(machine.value!==value)renderCodexCatalog();
+    if(machine.value!==value){renderCodexCatalog();loadWorkspace('cwd',machine.value).catch(msg)}
     updateReview();
     if(selected)await show(selected,false);
   }catch(e){msg(e)}

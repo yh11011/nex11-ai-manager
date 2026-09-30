@@ -5,6 +5,7 @@
 | 功能 | 第一站 | 需要時再看 | 驗證入口 |
 | --- | --- | --- | --- |
 | 管理畫面與互動 | `static/index.html` | `server.py` | 瀏覽器主要流程 |
+| 工作專案選單 | `static/index.html` | `server.py` 的 `/workspaces`、`AI_MANAGER_PROJECT_ROOT` | tests/test_state.py、頁面選單互動 |
 | 設定頁與任務預設 | `static/index.html` | `server.py`、`db.py` | 預設 API 測試與頁面互動 |
 | 登入、裝置認證及 API | `server.py` | `db.py`、`tests/test_state.py` | tests/test_state.py |
 | 任務狀態、租約與復原 | `db.py` | `scheduler.py`、`tests/test_state.py` | tests/test_state.py |
@@ -26,6 +27,7 @@
 
 每輪修改後核對並新增一筆，最多 20 筆，最新在前；純討論與唯讀查詢不新增。
 
+- 2026-09-30：任務、完整專案與排程改用工作專案名稱選單；新增目錄清單 API 與舊路徑去重。
 - 2026-09-30：依 Antigravity CLI 清單補齊任務與設定頁模型，更新 VPS Codex CLI；路徑與職責無變動。
 - 2026-09-30：額度查詢保存成功／失敗快照與查詢來源，新增可分頁的用量歷史；更新配額功能地圖。
 - 2026-09-30：新增任務統一入口，進入後選擇一般任務、完整專案或草稿；路徑與職責無變動。
