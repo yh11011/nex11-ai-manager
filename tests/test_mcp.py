@@ -40,6 +40,7 @@ class McpTests(unittest.TestCase):
                 yield
 
         app = FastAPI(lifespan=lifespan)
+        app.middleware("http")(server.browser_origin)
         oauth.register_oauth_routes(app, server.oauth_authenticate)
         app.mount("/ai", manager.streamable_http_app())
         self.client = TestClient(app, base_url="https://nex11.me").__enter__()
@@ -279,3 +280,27 @@ class McpTests(unittest.TestCase):
             with self.assertRaises(Exception) as rejected:
                 asyncio.run(server.oauth_authenticate("other", "fake"))
         self.assertEqual(rejected.exception.status_code, 403)
+
+    def test_oauth_form_opaque_origin_with_existing_website_session(self):
+        self.client.cookies.set("ai_session", "existing-browser-session")
+        client_id = self.register()
+        page = self.client.get("/ai/oauth/authorize", params={"client_id": client_id,
+            "redirect_uri": "https://chatgpt.com/connector_platform/oauth/callback",
+            "code_challenge": oauth.challenge("v" * 64), "code_challenge_method": "S256"})
+        self.assertEqual(page.headers["referrer-policy"], "same-origin")
+        pending = re.search(r'name="request_id" value="([^"]+)"', page.text)[1]
+        form = {"request_id": pending, "decision": "allow", "username": "yh", "password": "fake"}
+        rejected = self.client.post("/ai/oauth/authorize", headers={"Origin": "null"},
+                                    data={**form, "request_id": "wrong"})
+        self.assertEqual(rejected.status_code, 400)
+        foreign = self.client.post("/ai/oauth/authorize", headers={"Origin": "https://evil.example"}, data=form)
+        self.assertEqual(foreign.status_code, 403)
+        with mock.patch.object(server, "authenticate_owner", new=mock.AsyncMock(return_value="not-stored")):
+            accepted = self.client.post("/ai/oauth/authorize", headers={"Origin": "null"},
+                                         data=form, follow_redirects=False)
+        self.assertEqual(accepted.status_code, 303)
+        website = TestClient(server.app, base_url="https://nex11.me")
+        website.cookies.set("ai_session", "existing-browser-session")
+        for origin in ("null", "https://evil.example"):
+            blocked = website.post("/ai/api/tasks", headers={"Origin": origin}, json=self.body)
+            self.assertEqual(blocked.status_code, 403)

@@ -77,7 +77,11 @@ async def browser_origin(request: Request, call_next):
     if request.method in {"POST", "PUT", "PATCH", "DELETE"} and request.cookies.get("ai_session"):
         origin = request.headers.get("origin")
         host = request.headers.get("host", "")
-        if origin and origin not in {f"https://{host}", f"http://{host}"}:
+        # Privacy/referrer policies can make a navigation form's Origin opaque.
+        # This one OAuth endpoint separately requires a matching, unguessable
+        # request ID and secure cookie; other cookie-authenticated writes do not.
+        oauth_form = request.url.path == "/ai/oauth/authorize" and origin == "null"
+        if origin and origin not in {f"https://{host}", f"http://{host}"} and not oauth_form:
             return Response("Invalid origin", status_code=403)
     return await call_next(request)
 

@@ -171,7 +171,7 @@ def register_oauth_routes(app, authenticate):
 <button name="decision" value="deny" formnovalidate>拒絕</button></form></html>''')
         response.set_cookie("ai_oauth_request", pending, httponly=True, secure=True,
                             samesite="lax", max_age=600, path="/ai/oauth/authorize")
-        response.headers.update({"Cache-Control": "no-store", "Referrer-Policy": "no-referrer",
+        response.headers.update({"Cache-Control": "no-store", "Referrer-Policy": "same-origin",
                                  "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'"})
         return response
 
