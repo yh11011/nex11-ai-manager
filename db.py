@@ -158,6 +158,11 @@ def init():
                                  ("runtime_finished_at", "INTEGER")):
             if name not in columns:
                 db.execute(f"ALTER TABLE tasks ADD COLUMN {name} {definition}")
+        if "codex_mode" not in columns:
+            db.execute("ALTER TABLE tasks ADD COLUMN codex_mode TEXT NOT NULL DEFAULT 'direct'")
+            # Preserve already explicitly requested planning tasks.
+            if {'provider', 'machine'} <= columns:
+                db.execute("UPDATE tasks SET codex_mode='plan' WHERE plan_only=1 AND provider='codex' AND machine='vps' AND EXISTS (SELECT 1 FROM conversations c WHERE c.task_id=tasks.id)")
         message_columns = {row["name"] for row in db.execute("PRAGMA table_info(conversation_messages)")}
         for name, definition in (("command", "TEXT"), ("plan_only", "INTEGER")):
             if name not in message_columns:
@@ -166,6 +171,12 @@ def init():
             db.execute("ALTER TABLE conversations ADD COLUMN turn_plan_only INTEGER NOT NULL DEFAULT 0")
         if "controller_protocol" not in {row["name"] for row in db.execute("PRAGMA table_info(conversations)")}:
             db.execute("ALTER TABLE conversations ADD COLUMN controller_protocol INTEGER NOT NULL DEFAULT 0")
+        chat_columns = {row["name"] for row in db.execute("PRAGMA table_info(conversations)")}
+        for name, definition in (("native_mode", "TEXT NOT NULL DEFAULT 'direct'"), ("goal_json", "TEXT")):
+            if name not in chat_columns:
+                db.execute(f"ALTER TABLE conversations ADD COLUMN {name} {definition}")
+                if name == 'native_mode':
+                    db.execute("UPDATE conversations SET native_mode=CASE WHEN turn_plan_only=1 THEN 'plan' ELSE (SELECT codex_mode FROM tasks WHERE id=task_id) END")
         if "cwd" not in {row["name"] for row in db.execute("PRAGMA table_info(schedules)")}:
             db.execute("ALTER TABLE schedules ADD COLUMN cwd TEXT")
             db.execute("""UPDATE schedules SET cwd=(SELECT cwd FROM ai_presets WHERE id=schedules.preset_id)
@@ -195,10 +206,23 @@ def event(task_id, kind, message):
 
 def create_task(title, prompt, machine, provider, cwd, discussion=False, review=False, backup=True,
                 codex_model=None, codex_effort=None, agy_model=None, agy_effort=None,
-                plan_only=False, interactive=False):
+                plan_only=False, interactive=False, codex_mode='direct'):
     from slash_commands import creation_settings
     settings = creation_settings(prompt, provider, plan_only)
     prompt, plan_only = settings['prompt'], settings['plan_only']
+    codex_mode = settings.get('codex_mode', codex_mode)
+    if plan_only and codex_mode == 'goal':
+        from fastapi import HTTPException
+        raise HTTPException(400, 'plan_only 與 codex_mode=goal 不能同時使用')
+    if plan_only and provider == 'codex' and interactive:
+        codex_mode = 'plan'
+    if codex_mode not in {'direct', 'plan', 'goal'}:
+        raise ValueError('Unknown Codex mode')
+    if codex_mode != 'direct':
+        from fastapi import HTTPException
+        if machine != 'vps' or provider != 'codex' or discussion or not interactive:
+            raise HTTPException(400, 'Codex 原生 Plan／Goal 需要 VPS Codex 持續對話（interactive=true）')
+        plan_only = codex_mode == 'plan'
     if plan_only:
         backup = review = False
     title = (title or '').strip()
@@ -209,14 +233,14 @@ def create_task(title, prompt, machine, provider, cwd, discussion=False, review=
     ts = now()
     with connect() as db:
         db.execute("""INSERT INTO tasks(id,title,prompt,machine,provider,cwd,discussion,review,backup,
-                      codex_model,codex_effort,agy_model,agy_effort,plan_only,created_at,updated_at)
-                      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                      codex_model,codex_effort,agy_model,agy_effort,plan_only,created_at,updated_at,codex_mode)
+                      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                    (task_id, title, prompt, machine, provider, cwd, int(discussion), int(review), int(backup),
-                    codex_model, codex_effort, agy_model, agy_effort, int(plan_only), ts, ts))
+                    codex_model, codex_effort, agy_model, agy_effort, int(plan_only), ts, ts, codex_mode))
         db.execute("INSERT INTO events(task_id,kind,message,created_at) VALUES(?,?,?,?)",
                    (task_id, "created", "任務已排隊", ts))
         if interactive:
-            db.execute("INSERT INTO conversations(task_id) VALUES (?)", (task_id,))
+            db.execute("INSERT INTO conversations(task_id,native_mode) VALUES (?,?)", (task_id, codex_mode))
             db.execute("INSERT INTO conversation_messages(task_id,client_id,text,created_at) VALUES (?,?,?,?)",
                        (task_id, "initial", prompt, ts))
     return one("SELECT * FROM tasks WHERE id=?", (task_id,))

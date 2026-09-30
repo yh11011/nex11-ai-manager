@@ -126,10 +126,22 @@ class McpTests(unittest.TestCase):
         self.assertTrue(by_name["create_task"]["annotations"]["destructiveHint"])
         self.assertEqual(by_name["create_task"]["_meta"]["securitySchemas"][0]["scopes"], ["ai.read", "ai.write"])
         self.assertEqual(by_name["get_quota_history"]["inputSchema"]["properties"]["limit"]["maximum"], 200)
+        for name in ('create_task', 'create_task_from_preset'):
+            self.assertIn('codex_mode', json.dumps(by_name[name]['inputSchema']))
+            self.assertIn('goal', json.dumps(by_name[name]['inputSchema']))
         self.assertNotIn("add_machine", by_name)
         # OAuth credentials cannot be used as website/agent bearer credentials.
         website = TestClient(server.app)
         self.assertEqual(website.get("/ai/api/tasks", headers={"Authorization": "Bearer " + token}).status_code, 401)
+
+    def test_mcp_creates_each_native_mode(self):
+        issued, _ = self.tokens()
+        token = issued['access_token']
+        for mode in ('direct', 'plan', 'goal'):
+            task = self.value(self.call(token, 'create_task', {'body': {
+                **self.body, 'interactive': True, 'codex_mode': mode}}))
+            self.assertEqual(task['codex_mode'], mode)
+            self.assertIsNotNone(db.one('SELECT task_id FROM conversations WHERE task_id=?', (task['id'],)))
 
     def test_pkce_resource_code_replay_refresh_and_revocation(self):
         form = self.authorize()

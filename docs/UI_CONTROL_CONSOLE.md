@@ -28,24 +28,13 @@ CLI 失敗、超過 30 秒、JSON 無效、長度不符或空泛標題時，使�
 
 `slash_commands.py` 是唯一 registry／parser／dispatcher。每個 Command 定義名稱、描述、參數 schema、handler、context、availability_check 與 requires_confirmation。前端只從 `/commands` 取得選單及提示，最後由後端驗證並執行；不以選單狀態取代真實任務狀態。
 
-第一版包含 `/plan`、`/status`、`/help`。只有首字元的 `/name` token 是指令；支援參數，未知名稱回 400 並列出指令。一般網址、訊息內的斜線、`/tmp/repo` 等多段路徑不當成指令。選單支援上下鍵、Enter 套用、Esc、滑鼠與觸控；IME 組字期間不攔截 Enter。
+包含 `/plan`、`/goal`、`/default`、`/status`、`/help`。只有首字元 `/name` token 是指令；網址、多段路徑與普通斜線仍是文字。選單支援上下鍵、Enter、Esc、滑鼠與觸控，保留 IME 組字行為。
 
-- 建立任務：`/plan <目標>` 去掉 command token，沿用 tasks.plan_only=1；略過審查與備份。不帶目標的 `/plan` 在輸入介面表示選擇規劃模式，需補目標才能發布。一般與 preset API 也接受 plan_only=true。
-- 既有 interactive：`/plan <目標>` 產生帶 command=plan、plan_only=1 的佇列訊息；裸 `/plan` 使用原任務 prompt 為目標。執行中只排隊，等目前回合完成才開新回合，因 turn/steer 不支援 sandbox／模式變更。
-- 新回合以 collaborationMode.mode=plan 與 sandboxPolicy.type=readOnly 執行，停用該回合 review／backup，不只傳送原始字串。turn_plan_only 與 phase 記錄實際設定；原任務 base plan_only 不被改寫。下一個一般回合明確恢復原任務的 mode／sandbox，避免 Codex 的 sticky turn settings 汙染後續行為。
-- 新建 plan-only 任務的後續回合維持規劃；既有一般任務的單次 `/plan` 不會永久改為規劃任務。Slash `/plan` 目前支援 Codex；非持續對話任務不能藉 comment 切換執行中的權限。
-- 一般 Codex runner／Windows agent 的 plan_only 也改用 read-only config，移除 bypass sandbox；保留既有完整專案的雙 AI 規劃工作流程。
-- 原生 CLI 收到 plan 時可能顯示「是否實作」對話框；SSH 接手時可按 Esc 關閉，再輸入下一則訊息。網頁下一回合不會自動接受該對話框。
-- 接收器保存 type=plan 的權威完成結果；不能用 PlanDelta 拼接或最後一則 commentary 代替它。
-- `/status`／`/help` 直接由後端回傳資料，不新增 AI 回合。
+一般 Task 第一頁新增 Direct／Plan／Goal 選擇，快速與自訂發布均傳 `codex_mode`；詳情顯示建立模式及 Codex 原生目前狀態。`/plan` 改為原生 mode dispatch，不附加 Manager 規劃規則或 sandbox；裸指令只切換並保留模式，附參數才提交新回合。`/default` 是 Manager 的 Default mode 快捷選擇。`/goal` 對應原生 goal/get/set/clear，Goal 的接續與停止由 Codex 執行。詳見 [原生模式機制、使用方法、限制與真實測試](CODEX_NATIVE_MODES.md)。
 
-HTTP `/tasks/{id}/commands` 接受 text、client_id、confirmed；舊 `/messages`、`/comments` 同樣經後端解析。MCP 新增 list_commands／execute_task_command，既有 send_conversation_message 也遵循相同規則。未來副作用指令須設定 requires_confirmation，後端在缺少 confirmed 時回 409 confirmation_required，前端先顯示確認再 dispatch。
+HTTP `/tasks/{id}/commands` 接受 text、client_id、confirmed；`/messages`、`/comments` 與 MCP 的 list_commands／execute_task_command／send_conversation_message 共用 registry。既有確認需求仍由後端驗證。
 
-新增指令：在 registry 增加 Command，提供 handler 與 context／可用性檢查，設定參數 schema／確認需求，再新增 API 及瀏覽器回歸案例；前端不需要另寫名稱判斷。
-
-資料庫只做可重複的加欄位遷移：conversation_messages.command／plan_only、conversations.turn_plan_only／controller_protocol。既有資料保留；舊控制器版本不接受 `/plan`，避免將指令用舊流程當普通文字發送。部署重載控制器只重連到既有 app-server，不停止 AI server／tmux、不重送已接受的訊息。
-
-回合設定依據 [OpenAI 官方 App Server 文件](https://learn.chatgpt.com/docs/app-server#turns)，並核對安裝中的 Codex 0.159.2 experimental JSON schema。
+新增欄位為 tasks.codex_mode、conversations.native_mode／goal_json；controller_protocol=3 才接收新 dispatch。舊一般任務預設 Direct，已明確為 Plan 的 VPS 對話保留模式。接收器保存原生 plan 結果與 mode／Goal 事件；原生互動表單目前從 tmux 接手。部署只重連閒置控制器，保留正在執行的回合與 tmux。
 
 ## 資料限制
 
@@ -54,6 +43,7 @@ HTTP `/tasks/{id}/commands` 接受 text、client_id、confirmed；舊 `/messages
 ## 驗證
 
 - `.venv/bin/python -m unittest discover -s tests -v`：隔離資料庫、mock AI 命名與外部副作用。
-- `.venv/bin/python tests/conversation_smoke.py --live`：隔離 workspace、停用備份；首輪執行中重連與補充、連續兩個後續回合、兩種 /plan、守護檔與目錄不變、回復普通模式、終端接手及關閉。
+- `.venv/bin/python tests/conversation_smoke.py --live`：隔離 workspace、停用備份；首輪執行中重連與補充、連續兩個後續回合、/plan 目標與裸模式切換、守護檔與目錄不變、明確回復 Default、終端接手及關閉。
 - `NODE_PATH=<已安裝 Playwright 的 node_modules> node tests/frontend_smoke.cjs`：所有 API mock；桌面／手機、分類、草稿、Timeline、獨立成果／錯誤、兩次追加訊息、輪詢與最新回覆可見性、指令選單、鍵盤／滑鼠／Esc、未知指令、普通斜線與手機規劃回合。截圖存至 `/tmp/ai-manager-*.png`。
+- `.venv/bin/python tests/native_modes_smoke.py --live`：三種原生模式與 tmux；加 `--modes goal --goal-continuation` 驗證原生多回合續行。
 - 靜態前端無 package.json、lint／typecheck／build 腳本；以 Node 語法檢查與瀏覽器實際執行驗證。

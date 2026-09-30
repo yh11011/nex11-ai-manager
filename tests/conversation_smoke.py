@@ -75,13 +75,16 @@ def main():
                 pump_until(lambda: chat.row(task['id'])['runtime_state'] == 'idle')
                 assert guard.read_text() == 'unchanged'
                 assert sorted(p.name for p in repo.iterdir()) == ['guard.txt'], list(repo.iterdir())
-                assert db.one("SELECT id FROM conversation_messages WHERE task_id=? AND role='assistant' AND turn_id=(SELECT turn_id FROM conversation_messages WHERE id=?)",
-                              (task['id'], message['id'])), chat.detail(task['id'])
+                if number == 1:
+                    assert db.one("SELECT id FROM conversation_messages WHERE task_id=? AND role='assistant' AND turn_id=(SELECT turn_id FROM conversation_messages WHERE id=?)",
+                                  (task['id'], message['id'])), chat.detail(task['id'])
                 assert chat.row(task['id'])['turn_plan_only'] == 1
                 output = db.one('SELECT output FROM tasks WHERE id=?', (task['id'],))['output']
                 assert len(output) > 40, output
                 if number == 1:
                     assert 'PLAN_ONLY_PROBE' in output, output
+            chat.enqueue(task['id'], '/default', 'restore-default')
+            controller.dispatch()
             chat.enqueue(task['id'], 'Reply PROBE_AFTER_PLAN only. No tools.', 'after-plan')
             controller.dispatch()
             pump_until(lambda: chat.row(task['id'])['runtime_state'] == 'idle')

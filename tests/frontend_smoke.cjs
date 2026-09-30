@@ -15,6 +15,7 @@ function expect(locator){
  Object.assign(task,{tmux_session:'ai-task-a123',attach_command:'tmux -S /tmp/demo.sock attach -t ai-task-a123',worker_pid:12345,ai_pid:12346,controller_seen:now,max_concurrency:4,pane:{pane_dead:false}});
  const tasks=[task,{...task,id:'b123',title:'正在改善控制台',status:'running',interactive:false},{...task,id:'c123',title:'準備新增功能',status:'queued'},{...task,id:'d123',title:'驗證部署失敗',status:'failed',error:'失敗原因',output:'部分成果'}];
  let messages=Array.from({length:20},(_,i)=>({id:i,client_id:'message-'+i,role:i%2?'assistant':'user',text:'既有對話內容\n'.repeat(7),state:'received',created_at:now-i,turn_id:'first'}));
+ let nativeGoal=null;
  let round=1,events=[{id:1,kind:'created',message:'任務已排隊',created_at:now-1000},{id:2,kind:'start',message:'AI 開始',created_at:now-999},{id:3,kind:'progress',message:'驗證：測試成功',created_at:now-1},{id:4,kind:'finished',message:'本回合完成',created_at:now}];
  const commandCatalog=[{name:'plan',description:'只產生執行計畫，不修改程式',available:true,requires_confirmation:false},{name:'status',description:'查詢任務狀態',available:true,requires_confirmation:false},{name:'help',description:'列出指令',available:true,requires_confirmation:false}];
  const draft={id:'project1',title:'整理股票代理文件',idea:'整理文件',status:'draft',jobs:[],plan:'',review_round:0};
@@ -40,7 +41,7 @@ function expect(locator){
    else if(path==='/quota')value={available:false,error:'test'};
    else if(path==='/tasks/a123')value=task;
    else if(path==='/tasks/a123/events'){const after=Number(new URL(req.url()).searchParams.get('after'));value=events.filter(e=>e.id>after)}
-   else if(path==='/tasks/a123/conversation')value={state:'open',runtime_state:task.status==='running'?'running':'idle',messages,turn_plan_only:task.phase==='plan',attach_command:'tmux attach',terminal_alive:true};
+   else if(path==='/tasks/a123/conversation')value={state:'open',runtime_state:task.status==='running'?'running':'idle',messages,turn_plan_only:task.phase==='plan',goal:nativeGoal,attach_command:'tmux attach',terminal_alive:true};
    else if(path==='/tasks/a123/messages'){
       const data=req.postDataJSON();round++;task.status='running';task.phase='work';messages.push({id:messages.length,client_id:data.client_id,role:'user',text:data.text,state:'submitted',created_at:now});value={state:'submitted'};
       setTimeout(()=>{task.status='waiting_input';task.output='後續結果 '+round;messages.push({id:messages.length,client_id:'answer-'+round,role:'assistant',text:task.output,state:'received',created_at:now});events.push({id:events.length+1,kind:'finished',message:task.output,created_at:now})},300);
@@ -57,6 +58,11 @@ function expect(locator){
  await expect(page.locator('#taskCategories')).not.toContainText('/tmp/demo');
  await page.screenshot({path:'/tmp/ai-manager-dashboard-desktop.png',fullPage:true});
  await page.locator('#navCreate').click();await page.locator('#chooseTask').click();
+ if(await page.locator('#codexMode').inputValue()!=='direct')throw Error('native mode default changed');
+ for(const mode of ['plan','goal','direct']){
+   await page.locator('#codexMode').selectOption(mode);
+   if(await page.evaluate(()=>taskSettingsPayload().codex_mode)!==mode)throw Error('mode missing from create payload');
+ }
  await page.locator('#taskPrompt').fill('/');
  await expect(page.locator('#taskPromptCommands')).toBeVisible();
  await expect(page.locator('#taskPromptCommands')).toContainText('只產生執行計畫');
@@ -100,7 +106,7 @@ function expect(locator){
    await page.locator('#comment').fill(text);await page.locator('#commentForm button.primary').click();
    await expect(page.locator('#conversationMessages')).toContainText('規劃結果 '+number,{timeout:12000});
    await expect(page.locator('#output')).toHaveText('規劃結果 '+number);
-   await expect(page.locator('#conversationState')).toContainText('規劃回合（唯讀）');
+   await expect(page.locator('#conversationState')).toContainText('Codex plan');
  }
  const before=messages.length;
  await page.locator('#comment').fill('/foo');await page.locator('#commentForm button.primary').click();
@@ -108,6 +114,11 @@ function expect(locator){
  if(messages.length!==before)throw Error('unknown command was sent as ordinary message');
  await page.locator('#comment').fill('/tmp/repo');await page.locator('#commentForm button.primary').click();
  if(!messages.some(m=>m.text==='/tmp/repo'))throw Error('leading path not accepted as ordinary text');
+ task.codex_mode='goal';nativeGoal={status:'complete',objective:'已驗證的原生目標',tokensUsed:23,timeUsedSeconds:2};
+ await page.evaluate(()=>show('a123',false));
+ await expect(page.locator('#taskOverview')).toContainText('goal');
+ await expect(page.locator('#conversationState')).toContainText('Goal complete');
+ await expect(page.locator('#conversationState')).toContainText('23 tokens');
  await page.setViewportSize({width:390,height:844});
  await page.locator('#comment').fill('/');await expect(page.locator('#commentCommands')).toBeVisible();
  await page.locator('#commentCommands button').filter({hasText:'/plan'}).click();

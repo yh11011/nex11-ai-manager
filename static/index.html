@@ -122,6 +122,7 @@
                 <div class="form-section-head"><span class="step-number">01</span><div><h2>任務描述</h2><p>先寫清楚要完成的事，再決定是否調整模型。</p></div></div>
                 <div class="field"><label for="taskPrompt">任務描述 <span class="required-mark">必填</span></label><textarea id="taskPrompt" name="prompt" placeholder="描述目標、必要條件與希望交付的結果…" required></textarea></div>
                 <div class="field"><label for="taskTitle">標題 <span class="optional-mark">可選</span></label><input id="taskTitle" name="title" placeholder="留空時，由 AI 產生精簡標題" maxlength="180"></div>
+                <div class="field"><label for="codexMode">Codex 模式</label><select id="codexMode"><option value="direct">Normal / Direct</option><option value="plan">Plan — Codex 原生規劃</option><option value="goal">Goal — Codex 原生持續目標</option></select><p class="field-help">Plan／Goal 使用 VPS Codex 持續對話；實際行為由 Codex 決定。Direct 沿用既有設定。</p></div>
                 <div class="field"><label for="cwdProject">這次任務的工作專案</label><select id="cwdProject" required><option value="">請選擇工作專案</option></select><input id="cwd" name="cwd" maxlength="1000" placeholder="其他專案的完整路徑" hidden><p id="cwdHelp" class="field-help">選擇專案名稱即可，不必輸入完整路徑。</p></div>
                 <div id="quickPresetInfo" class="quick-preset-info" role="status"></div>
                 <div class="wizard-actions"><button id="quickPublish" type="button" class="primary">發布</button><button id="nextFromDescription" type="button" class="secondary">下一步 →</button></div>
@@ -170,6 +171,7 @@
                 <button type="button" class="review-row" data-focus="taskTitle"><span>標題</span><strong id="reviewTitle"></strong></button>
                 <button type="button" class="review-row" data-focus="taskPrompt"><span>描述</span><strong id="reviewPrompt"></strong></button>
                 <button type="button" class="review-row" data-focus="provider"><span>執行 AI</span><strong id="reviewProvider"></strong></button>
+                <button type="button" class="review-row" data-focus="codexMode"><span>Codex 模式</span><strong id="reviewMode">Direct</strong></button>
                 <button type="button" id="reviewRowCodex" class="review-row" data-focus="codexModel"><span>Codex 模型 / 推理</span><strong id="reviewCodex"></strong></button>
                 <button type="button" id="reviewRowAgy" class="review-row" data-focus="agyModel"><span>Antigravity 模型 / 推理</span><strong id="reviewAgy"></strong></button>
                 <button type="button" class="review-row" data-focus="machine"><span>執行機器</span><strong id="reviewMachine"></strong></button>
@@ -523,11 +525,12 @@ async function loadPresets(){
   updateReview();
 }
 function taskSettingsPayload(){
-  return {provider:$('provider').value,machine:$('machine').value,cwd:$('cwd').value.trim(),
+  return {provider:$('provider').value,machine:$('machine').value,cwd:$('cwd').value.trim(),codex_mode:$('codexMode').value,
     codex_model:selectedModel('codex'),codex_effort:$('codexSettings').hidden?null:$('codexEffort').value||null,
     agy_model:selectedModel('agy'),agy_effort:$('agySettings').hidden?null:$('agyEffort').value||null,
     review:$('taskForm').elements.review.checked,backup:$('taskForm').elements.backup.checked};
 }
+$('codexMode').onchange=()=>{$('reviewMode').textContent=$('codexMode').selectedOptions[0].textContent;updateReview()};
 function friendlyError(error){
   const messages={'Directory does not exist on VPS':'工作目錄不存在於 VPS。請填寫已存在的資料夾，或新專案的上層資料夾。',
     'Unknown machine':'執行機器不存在或已停用，請重新選擇。',
@@ -652,6 +655,7 @@ async function finishCreatedTask(task){
   $('presetName').value='';
   $('presetFeedback').textContent='';
   const defaultPreset=presets.find(item=>item.is_default);
+  $('reviewMode').textContent='Normal / Direct';
   if(defaultPreset)applyPreset(defaultPreset);
   else syncModelControls();
   $('cwd').hidden=true;$('cwd').required=false;
@@ -673,7 +677,7 @@ async function quickPublish(){
   button.disabled=true;button.textContent='發布中…';createError('');
   try{
     const task=await api('/tasks/from-preset','POST',
-      {prompt:$('taskPrompt').value.trim(),title:$('taskTitle').value.trim()||null,cwd:$('cwd').value.trim()});
+      {prompt:$('taskPrompt').value.trim(),title:$('taskTitle').value.trim()||null,cwd:$('cwd').value.trim(),codex_mode:$('codexMode').value});
     await finishCreatedTask(task);
   }catch(error){
     if(error.message==='Directory does not exist on VPS')focusField('cwdProject');
@@ -701,7 +705,7 @@ async function savePreset(update=false){
   if(!name){markMissing($('presetName'),'請填寫預設名稱。');return}
   const selected=$('presetSelect').value;
   if(update&&!selected)return;
-  const {cwd,...presetSettings}=taskSettingsPayload();
+  const {cwd,codex_mode,...presetSettings}=taskSettingsPayload();
   const payload={name,...presetSettings,is_default:$('presetDefault').checked||(!update&&!presets.length)};
   const button=$(update?'updatePreset':'savePreset');
   button.disabled=true;
@@ -920,7 +924,7 @@ function renderDashboard(tasks,machines,projects,schedules){
 }
 function renderOverview(t){
   $('taskOverview').replaceChildren();
-  for(const [label,value] of [['Attempts',t.attempts],['建立時間',dateText(t.created_at)],['更新時間',dateText(t.updated_at)],['工作目錄',t.cwd],['執行機器',t.machine],['任務預設規劃模式',t.plan_only?'開啟':'關閉'],['討論模式',t.discussion?'開啟':'關閉'],['AI 審查',t.review?'開啟':'關閉'],['GitHub 備份',t.backup?(t.github_url?'已有備份連結':'已啟用，尚無備份連結'):'關閉'],['租約到期',dateText(t.lease_until)],['預定接續',dateText(t.resume_at)]]){const box=document.createElement('div'),dt=document.createElement('dt'),dd=document.createElement('dd');dt.textContent=label;dd.textContent=value;box.append(dt,dd);$('taskOverview').append(box)}
+  for(const [label,value] of [['Attempts',t.attempts],['建立時間',dateText(t.created_at)],['更新時間',dateText(t.updated_at)],['工作目錄',t.cwd],['執行機器',t.machine],['Codex 建立模式',t.codex_mode||'direct'],['討論模式',t.discussion?'開啟':'關閉'],['AI 審查',t.review?'開啟':'關閉'],['GitHub 備份',t.backup?(t.github_url?'已有備份連結':'已啟用，尚無備份連結'):'關閉'],['租約到期',dateText(t.lease_until)],['預定接續',dateText(t.resume_at)]]){const box=document.createElement('div'),dt=document.createElement('dt'),dd=document.createElement('dd');dt.textContent=label;dd.textContent=value;box.append(dt,dd);$('taskOverview').append(box)}
   $('taskHealth').textContent=taskHealth(t);
 }
 function renderFlow(t){
@@ -962,7 +966,7 @@ async function refresh(){
     if(selected)await show(selected,false);
   }catch(e){msg(e)}finally{refreshing=false}
 }
-const eventLabels={command:'回合模式',created:'Queued · 已排隊',backup:'GitHub 備份',closed:'對話已關閉',start:'執行開始',progress:'階段進度',finished:'回合／任務完成',error:'執行錯誤',result:'回合結果',diagnostic:'診斷訊息',raw:'原始訊息',comment:'補充要求',heartbeat:'連線維持',environment:'執行環境',approved:'確認交付',canceled:'已取消',resume:'要求接續'};
+const eventLabels={native_settings:'Codex 原生設定',native_goal:'Codex Goal 狀態',command:'回合模式',created:'Queued · 已排隊',backup:'GitHub 備份',closed:'對話已關閉',start:'執行開始',progress:'階段進度',finished:'回合／任務完成',error:'執行錯誤',result:'回合結果',diagnostic:'診斷訊息',raw:'原始訊息',comment:'補充要求',heartbeat:'連線維持',environment:'執行環境',approved:'確認交付',canceled:'已取消',resume:'要求接續'};
 function renderEvent(event){
   const row=document.createElement('div');row.className='event-row';
   const head=document.createElement('div');head.className='event-row-head';
@@ -974,6 +978,8 @@ function renderEvent(event){
     try{const data=JSON.parse(message);raw=JSON.stringify(data,null,2);message=data.type==='turn.failed'?'Codex 回合失敗':data.type==='turn.completed'?'Codex 回合完成':data.event==='result'?'AI 回合完成':message}catch{}
   }else if(event.kind==='environment'){
     raw=message;message='已記錄執行環境';
+  }else if(event.kind==='native_goal'){
+    try{const goal=JSON.parse(message);raw=JSON.stringify(goal,null,2);message=goal?`${goal.status} · ${goal.objective} · ${goal.tokensUsed??0} tokens`:'Goal 已清除'}catch{}
   }
   if(message){const body=document.createElement('p');body.textContent=message;row.append(body)}
   if(raw){const details=document.createElement('details'),summary=document.createElement('summary'),pre=document.createElement('pre');summary.textContent='查看原始資料';pre.textContent=raw;details.append(summary,pre);row.append(details)}
@@ -1018,7 +1024,7 @@ async function show(id,reset=true){
       const c=await api('/tasks/'+id+'/conversation');if(selected!==id||generation!==detailGeneration)return;
       const states={opening:'啟動中',open:'對話開啟',closing:'關閉中',closed:'已關閉',interrupted:'對話控制中斷'};
       const runtime={starting:'準備中',idle:'等待你的回覆',running:'AI 執行中',finalizing:'審查／備份中',finalize_failed:'回合整理失敗',interrupt_requested:'正在停止回合',stopped:'已停止'};
-      $('conversationState').textContent=`${states[c.state]||c.state} · ${runtime[c.runtime_state]||c.runtime_state} · tmux ${c.terminal_alive?'已開啟':'未開啟'} · ${c.turn_plan_only?'規劃回合（唯讀）':'執行回合'}${c.error?' · '+c.error:''}`;
+      $('conversationState').textContent=`${states[c.state]||c.state} · ${runtime[c.runtime_state]||c.runtime_state} · tmux ${c.terminal_alive?'已開啟':'未開啟'} · Codex ${c.native_mode|| (c.turn_plan_only?'plan':'direct')}${c.goal?' · Goal '+c.goal.status+' · '+c.goal.tokensUsed+' tokens · '+c.goal.timeUsedSeconds+' 秒 · '+c.goal.objective:''}${c.error?' · '+c.error:''}`;
       $('attachCommand').textContent=c.attach_command;
       $('comment').disabled=['closing','closed'].includes(c.state);$('commentForm').querySelector('button.primary').disabled=$('comment').disabled;
       const messages=$('conversationMessages'),signature=JSON.stringify(c.messages);
@@ -1055,7 +1061,7 @@ async function show(id,reset=true){
     if(selected!==id||generation!==detailGeneration)return;
     for(const e of items){
       if(e.id<=lastEvent)continue;
-      const technical=['heartbeat','environment','raw','result','backup_excluded'].includes(e.kind)||
+      const technical=['heartbeat','environment','raw','result','backup_excluded','native_settings'].includes(e.kind)||
         (e.kind==='progress'&&!/^(計畫|實作|驗證|部署)：/.test(e.message));
       if(!technical&&$('events').dataset.empty){$('events').replaceChildren();delete $('events').dataset.empty}
       $(technical?'technicalEvents':'events').append(renderEvent(e));lastEvent=e.id;observedEvents.push(e);
@@ -1080,7 +1086,7 @@ $('commentForm').onsubmit=async e=>{
         if(descriptor?.requires_confirmation){if(!confirm('/'+descriptor.name+'：'+descriptor.description))return;confirmed=true}
       }
       const result=await api('/tasks/'+id+(command?'/commands':'/messages'),'POST',{text,client_id:pendingMessage.client_id,...(command?{confirmed}:{})});
-      if(command)slashInputs.comment.feedback.textContent=result.message||(result.plan_only?'/plan 已加入佇列，將以唯讀規劃模式開始新回合。':`指令已處理：/${result.command||text.slice(1).split(/\s/)[0]}`);
+      if(command)slashInputs.comment.feedback.textContent=result.message||(result.plan_only?'/plan 已加入佇列，將切換 Codex 原生 Plan 模式。':`指令已處理：/${result.command||text.slice(1).split(/\s/)[0]}`);
       pendingMessage=null;
     }else await api('/tasks/'+id+'/comments','POST',{text});
     if(selected===id&&$('comment').value===text)$('comment').value='';

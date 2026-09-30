@@ -43,7 +43,8 @@ Code + S256 PKCE 與動態客戶端註冊（DCR），沿用現有 NEX11 持有�
 - 建立任務、發布專案或恢復任務可能立即啟動 AI 工作、修改檔案及執行已設定的備份。
 - 專案先保存草稿，發布後仍會等待使用者確認規劃方向；工具不繞過這個流程。
 - `control_conversation` 支援 `interrupt`、`recover`、`close`。
-- `/plan` 以唯讀模式規劃新回合；`/status` 與 `/help` 僅查詢。可使用 execute_task_command，或經 send_conversation_message 交由同一後端解析。
+- `create_task`／`create_task_from_preset` 的 `body.codex_mode` 接受 direct（預設）、plan、goal；原生 Plan／Goal 需要 VPS Codex 持續對話。
+- `/plan` 切換並保留 Codex 原生規劃模式；`/goal` 支援目標、pause／resume／clear 或留空查詢；`/default` 選回原生 Default。使用 execute_task_command 或 send_conversation_message 共用 dispatch。詳見 [原生模式與實測](CODEX_NATIVE_MODES.md)。
 - `send_conversation_message` 重試同一則訊息須沿用 client_id。
 - 新建任務／專案／排程沒有重送去重；回應不明時先查詢清單，避免重複建立。
 - `approve_task` 是使用者驗收結果，`approve_project_direction` 是接受專案方向，

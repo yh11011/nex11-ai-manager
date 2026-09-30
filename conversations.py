@@ -16,6 +16,7 @@ import terminals
 import workspaces
 
 CODEX_VERSION = "0.159.2"
+CONTROLLER_PROTOCOL = 3
 HERE = Path(__file__).resolve().parent
 
 
@@ -45,7 +46,7 @@ def row(task_id):
 
 
 def set_state(task_id, **fields):
-    allowed = {"state", "runtime_state", "turn_id", "error", "interrupted", "controller_seen", "controller_protocol"}
+    allowed = {"state", "runtime_state", "turn_id", "error", "interrupted", "controller_seen", "controller_protocol", "native_mode", "goal_json"}
     if not fields or not fields.keys() <= allowed:
         raise ValueError("Invalid conversation update")
     with db.connect() as conn:
@@ -73,6 +74,7 @@ def detail(task_id):
                   attach_command=shlex.join(["tmux", "-S", str(path / "tmux.sock"), "attach", "-t", f"ai-task-{task_id}"]),
                   terminal_alive=terminal_alive(task_id), codex_version=CODEX_VERSION)
     result["tmux_session"], result["tmux_socket"] = terminals.identity(task_id)
+    result['goal'] = json.loads(result['goal_json']) if result['goal_json'] else None
     return result
 
 
@@ -179,6 +181,11 @@ def sweep():
                 launch(task_id)
             elif current["state"] == "open" and not active(task_id, "controller"):
                 launch(task_id)  # Reconnect; controller never reruns an accepted turn.
+            elif (current['state'] == 'open' and current['runtime_state'] == 'idle'
+                  and current['controller_protocol'] < CONTROLLER_PROTOCOL):
+                # Upgrade at an idle boundary without touching Codex or tmux.
+                command(['systemctl', '--user', 'stop', unit(task_id, 'controller')])
+                launch(task_id)
         except Exception as exc:
             set_state(task_id, error=str(exc)[-2000:])
 
@@ -296,7 +303,18 @@ class Controller:
             return
         name = event["method"]
         task_id = self.task_id
-        if name == "turn/started":
+        if name == 'thread/goal/updated':
+            self.save_goal(params['goal'])
+        elif name == 'thread/goal/cleared':
+            self.save_goal(None)
+        elif name == 'thread/settings/updated':
+            settings = params['threadSettings']
+            self.execution_model = settings['model']
+            mode = settings['collaborationMode']['mode']
+            set_state(task_id, native_mode='plan' if mode == 'plan' else 'direct')
+            db.record_conversation_mode(task_id, mode == 'plan')
+            db.event(task_id, 'native_settings', json.dumps(settings, ensure_ascii=False))
+        elif name == "turn/started":
             turn_id = params["turn"]["id"]
             if row(task_id)["state"] not in {"closing", "closed"}:
                 start_turn(task_id, turn_id)
@@ -317,8 +335,36 @@ class Controller:
         elif name == "turn/completed":
             turn = params["turn"]
             self.finished.append(turn)
-            set_state(task_id, runtime_state="finalizing")
+            if row(task_id)['turn_id'] in {None, turn['id']}:
+                set_state(task_id, runtime_state="finalizing")
             db.event(task_id, "result", json.dumps(turn, ensure_ascii=False)[:40000])
+
+    def save_goal(self, goal):
+        serialized = json.dumps(goal, ensure_ascii=False) if goal else None
+        current = row(self.task_id)
+        if current['goal_json'] != serialized:
+            set_state(self.task_id, goal_json=serialized)
+            db.event(self.task_id, 'native_goal', json.dumps(goal, ensure_ascii=False))
+        if current['state'] == 'open' and current['runtime_state'] == 'idle':
+            if goal and goal['status'] == 'active':
+                task_state(self.task_id, 'running')
+            elif current['goal_json']:
+                task_state(self.task_id, 'waiting_input')
+                release(self.task_id)
+
+    def mode_settings(self, mode):
+        if not self.execution_model:
+            raise RuntimeError('Cannot resolve the active Codex model for turn settings')
+        return {'mode': 'plan' if mode == 'plan' else 'default',
+                'settings': {'model': self.execution_model,
+                             'reasoning_effort': self.task.get('codex_effort'),
+                             'developer_instructions': None}}
+
+    def apply_mode(self, mode):
+        self.rpc.call('thread/settings/update', {'threadId': self.task['thread_codex'],
+                                               'collaborationMode': self.mode_settings(mode)})
+        set_state(self.task_id, native_mode=mode)
+        db.record_conversation_mode(self.task_id, mode == 'plan')
 
     def reconcile_history(self):
         try:
@@ -356,6 +402,24 @@ class Controller:
                     conn.execute("UPDATE conversation_messages SET state='submitted',turn_id=? WHERE id=?", (matches[0][0], msg["id"]))
                 else:
                     conn.execute("UPDATE conversation_messages SET state='uncertain' WHERE id=?", (msg["id"],))
+        # Native state commands have no userMessage marker. Compare persisted state,
+        # never replay an uncertain goal activation or mode switch.
+        import slash_commands
+        for msg in db.many("SELECT * FROM conversation_messages WHERE task_id=? AND state='uncertain'", (self.task_id,)):
+            if msg['command'] == 'goal' or (msg['client_id'] == 'initial' and self.task['codex_mode'] == 'goal'):
+                goal = self.rpc.call('thread/goal/get', {'threadId': self.task['thread_codex']})['goal']
+                argument = slash_commands.parse(msg['text'])[1] if msg['command'] else msg['text']
+                matched = ((argument.lower() == 'clear' and goal is None) or
+                           (goal and ((argument.lower() == 'pause' and goal['status'] == 'paused') or
+                                      (argument.lower() == 'resume' and goal['status'] == 'active') or
+                                      goal['objective'] == argument)))
+                if matched:
+                    with db.connect() as conn:
+                        conn.execute("UPDATE conversation_messages SET state='submitted' WHERE id=?", (msg['id'],))
+            elif msg['command'] in {'plan', 'default'} and not slash_commands.parse(msg['text'])[1]:
+                if row(self.task_id)['native_mode'] == ('plan' if msg['command'] == 'plan' else 'direct'):
+                    with db.connect() as conn:
+                        conn.execute("UPDATE conversation_messages SET state='submitted' WHERE id=?", (msg['id'],))
         active_turn = next((t for t in turns if t["status"] == "inProgress"), None)
         if active_turn:
             set_state(self.task_id, runtime_state="running", turn_id=active_turn["id"])
@@ -412,7 +476,7 @@ class Controller:
                 raise RuntimeError("Workspace hook could not be trusted")
         if self.task.get("codex_effort"):
             config["model_reasoning_effort"] = self.task["codex_effort"]
-        params = {"cwd": self.task["cwd"], "approvalPolicy": "never", "sandbox": "read-only" if self.task.get("plan_only") else "danger-full-access", "config": config}
+        params = {"cwd": self.task["cwd"], "approvalPolicy": "never", "sandbox": "danger-full-access", "config": config}
         if self.task.get("codex_model"):
             params["model"] = self.task["codex_model"]
         was_existing = bool(self.task.get("thread_codex"))
@@ -421,6 +485,10 @@ class Controller:
             params["excludeTurns"] = True
             response = self.rpc.call("thread/resume", params)
             self.execution_model = response.get("model") or self.execution_model
+            if response.get('collaborationMode'):
+                mode = response['collaborationMode']['mode']
+                set_state(task_id, native_mode='plan' if mode == 'plan' else 'direct')
+                db.record_conversation_mode(task_id, mode == 'plan')
         else:
             params["developerInstructions"] = "Use the same conversation for subsequent user updates. Do not repeat completed operations." + workspaces.instruction(self.task)
             response = self.rpc.call("thread/start", params)
@@ -437,7 +505,9 @@ class Controller:
             self.reconcile_history()
         else:
             set_state(task_id, runtime_state="idle", turn_id=None)
-        set_state(task_id, controller_protocol=2)
+            self.apply_mode('plan' if self.task['codex_mode'] == 'plan' else 'direct')
+        self.save_goal(self.rpc.call('thread/goal/get', {'threadId': self.task['thread_codex']})['goal'])
+        set_state(task_id, controller_protocol=CONTROLLER_PROTOCOL)
         # A new thread has no rollout until its initial turn starts.
         if was_existing:
             start_terminal(task_id, self.task["thread_codex"])
@@ -450,14 +520,19 @@ class Controller:
         msg = db.one("SELECT * FROM conversation_messages WHERE task_id=? AND state='queued' ORDER BY id LIMIT 1", (task_id,))
         if not msg:
             return
-        plan_only = bool(msg['plan_only'] if msg['plan_only'] is not None else self.task['plan_only'])
-        if msg['command'] and current['runtime_state'] == 'running':
+        import slash_commands
+        argument = slash_commands.parse(msg['text'])[1] if msg['command'] else msg['text']
+        goal_request = msg['command'] == 'goal' or (msg['client_id'] == 'initial' and self.task['codex_mode'] == 'goal')
+        goal_control = goal_request and msg['command'] == 'goal' and argument.lower() in {'', 'pause', 'resume', 'clear'}
+        mode = 'plan' if msg['command'] == 'plan' else 'direct' if msg['command'] == 'default' else current['native_mode']
+        plan_only = mode == 'plan'
+        if msg['command'] and current['runtime_state'] == 'running' and not goal_request:
             return  # Mode changes require a new turn; never steer a working turn into plan mode.
         with db.connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             if conn.execute("SELECT state FROM conversations WHERE task_id=?", (task_id,)).fetchone()["state"] != "open":
                 return
-            if not db.acquire_workspace(conn, task_id, self.task["cwd"]):
+            if not (goal_control and argument.lower() in {'', 'pause', 'clear'}) and not db.acquire_workspace(conn, task_id, self.task["cwd"]):
                 task_state_pending = True
             else:
                 task_state_pending = False
@@ -480,24 +555,57 @@ class Controller:
             with db.connect() as conn:
                 conn.execute("UPDATE tasks SET github_url=? WHERE id=?", (url, task_id))
             db.event(task_id, "backup", f"工作前備份：{count} 個檔案")
-        text = f"[AI Manager message {msg['client_id']}]\n{msg['text']}"
+        # Slash commands are TUI actions. Dispatch their underlying RPCs, never prompt rules.
+        if goal_request or (msg['command'] in {'plan', 'default'} and not argument):
+            try:
+                if goal_request:
+                    params = {'threadId': self.task['thread_codex']}
+                    action = argument.lower() if goal_control else 'set'
+                    if action == '':
+                        result = self.rpc.call('thread/goal/get', params)
+                    elif action == 'clear':
+                        result = self.rpc.call('thread/goal/clear', params)
+                    else:
+                        if action in {'set', 'resume'} and current['runtime_state'] == 'idle':
+                            self.apply_mode('direct')
+                        params['status'] = 'paused' if action == 'pause' else 'active'
+                        if action == 'set':
+                            params['objective'] = argument
+                        result = self.rpc.call('thread/goal/set', params)
+                    self.save_goal(result.get('goal'))
+                    db.event(task_id, 'command', json.dumps(result, ensure_ascii=False))
+                    if action in {'set', 'resume'}:
+                        # Codex starts the goal turn itself; do not also send turn/start.
+                        task_state(task_id, 'running')
+                        if row(task_id)['runtime_state'] == 'idle':
+                            set_state(task_id, runtime_state='running')
+                    elif action in {'pause', 'clear'} and not row(task_id)['turn_id']:
+                        set_state(task_id, runtime_state='idle')
+                        task_state(task_id, 'waiting_input')
+                else:
+                    self.apply_mode(mode)
+                with db.connect() as conn:
+                    conn.execute("UPDATE conversation_messages SET state='submitted',turn_id=? WHERE id=?",
+                                 (row(task_id)['turn_id'], msg['id']))
+                if row(task_id)['runtime_state'] == 'idle':
+                    release(task_id)
+                if goal_request and action in {'set', 'resume'}:
+                    start_terminal(task_id, self.task['thread_codex'])
+            except RpcError as exc:
+                with db.connect() as conn:
+                    conn.execute("UPDATE conversation_messages SET state='failed' WHERE id=?", (msg['id'],))
+                db.event(task_id, 'error', str(exc))
+                if current['runtime_state'] == 'idle':
+                    release(task_id)
+                    task_state(task_id, 'waiting_input', error=str(exc))
+            return
+        text = f"[AI Manager message {msg['client_id']}]\n{argument}"
         if msg["client_id"] == "initial":
             from runner import task_prompt, PROGRESS_INSTRUCTION
             text = f"[AI Manager message initial]\n" + task_prompt(task_id, msg["text"]) + PROGRESS_INSTRUCTION
-        if plan_only:
-            from slash_commands import PLAN_INSTRUCTION, parse
-            target = (parse(msg['text'])[1] or self.task['prompt']) if msg['command'] == 'plan' else msg['text']
-            text = f"[AI Manager message {msg['client_id']}]\n" + PLAN_INSTRUCTION + target
         params = {"threadId": self.task["thread_codex"], "input": [{"type": "text", "text": text}]}
         if current['runtime_state'] == 'idle':
-            if not self.execution_model:
-                raise RuntimeError('Cannot resolve the active Codex model for turn settings')
-            params.update(sandboxPolicy={'type': 'readOnly' if plan_only else 'dangerFullAccess'},
-                          approvalPolicy='never', collaborationMode={
-                              'mode': 'plan' if plan_only else 'default',
-                              'settings': {'model': self.execution_model,
-                                           'reasoning_effort': self.task.get('codex_effort'),
-                                           'developer_instructions': None}})
+            params.update(approvalPolicy='never', collaborationMode=self.mode_settings(mode))
         try:
             if current["runtime_state"] == "running":
                 params["expectedTurnId"] = current["turn_id"]
@@ -518,8 +626,9 @@ class Controller:
             with db.connect() as conn:
                 conn.execute("UPDATE conversation_messages SET state='submitted',turn_id=? WHERE id=?", (turn_id, msg["id"]))
             if current["runtime_state"] == "idle":
+                set_state(task_id, native_mode=mode)
                 db.record_conversation_mode(task_id, plan_only)
-                db.event(task_id, "command", "規劃模式（唯讀）" if plan_only else "執行模式")
+                db.event(task_id, "command", "Codex 原生 Plan" if plan_only else "Codex 原生 Default")
             start_turn(task_id, turn_id)
             if row(task_id)["state"] == "open":
                 start_terminal(task_id, self.task["thread_codex"])
@@ -529,21 +638,38 @@ class Controller:
             db.event(task_id, "error", str(exc))
             if current["runtime_state"] == "idle":
                 release(task_id)
+                task_state(task_id, 'waiting_input', error=str(exc))
         # Transport exceptions leave 'submitting'; reconnect resolves against history.
 
     def finalize(self, turn):
         task_id = self.task_id
         if row(task_id)["state"] == "closing":
             return
-        set_state(task_id, runtime_state="finalizing")
+        if row(task_id)['turn_id'] in {None, turn['id']}:
+            set_state(task_id, runtime_state="finalizing")
         # Completion may carry items even if their individual notifications were missed.
         for item in turn.get("items", []):
             self.notify({"method": "item/completed", "params": {
                 "threadId": self.task["thread_codex"], "turnId": turn["id"], "item": item}})
         task = db.one("SELECT * FROM tasks WHERE id=?", (task_id,))
-        plan_only = bool(task['plan_only'] or db.one(
+        plan_only = bool(db.one(
             'SELECT id FROM conversation_messages WHERE task_id=? AND turn_id=? AND plan_only=1', (task_id, turn['id'])))
+        plan_only = plan_only or bool(row(task_id)['turn_plan_only'])
         try:
+            goal = None
+            if task['codex_mode'] == 'goal' or row(task_id)['goal_json']:
+                goal = self.rpc.call('thread/goal/get', {'threadId': self.task['thread_codex']})['goal']
+                self.save_goal(goal)
+                # Drain already-started native continuation notifications before
+                # running review/backup or releasing the workspace reservation.
+                self.rpc.call('thread/read', {'threadId': self.task['thread_codex']})
+            current = row(task_id)
+            if current['turn_id'] and current['turn_id'] != turn['id']:
+                return
+            if goal and goal['status'] == 'active' and turn['status'] == 'completed':
+                set_state(task_id, runtime_state='idle', turn_id=None)
+                task_state(task_id, 'running')
+                return  # Continuation and stopping rules belong entirely to Codex.
             if not plan_only and turn["status"] == "completed" and task["review"]:
                 from runner import run_ai, task_prompt
                 review, _ = run_ai(task_id, "codex", task_prompt(task_id, task["prompt"], "Review actual files. Do not edit.\n" + task["output"]), task["cwd"], conversation_review=True)

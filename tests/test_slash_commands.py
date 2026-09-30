@@ -22,7 +22,7 @@ class SlashCommandTests(unittest.TestCase):
         self.controller.task['thread_codex'] = 'thread-1'
         self.controller.execution_model = 'test-model'
         self.controller.rpc = mock.Mock()
-        chat.set_state(self.task['id'], state='open', runtime_state='idle', controller_protocol=2)
+        chat.set_state(self.task['id'], state='open', runtime_state='idle', controller_protocol=3)
 
     def tearDown(self):
         db.DATA_DIR, db.DB_PATH = self.old
@@ -40,7 +40,7 @@ class SlashCommandTests(unittest.TestCase):
             self.assertIn('/plan', error.exception.detail)
 
     @mock.patch('conversations.start_terminal')
-    def test_completed_round_plan_followup_and_restore_work_mode(self, terminal):
+    def test_native_plan_persists_until_default_without_prompt_rules(self, terminal):
         c, task_id = self.controller, self.task['id']
         c.rpc.call.return_value = {'turn': {'id': 'first'}}
         c.dispatch()
@@ -55,9 +55,9 @@ class SlashCommandTests(unittest.TestCase):
         c.dispatch()
         method, params = c.rpc.call.call_args.args
         self.assertEqual(method, 'turn/start')
-        self.assertEqual(params['sandboxPolicy'], {'type': 'readOnly'})
+        self.assertNotIn('sandboxPolicy', params)
         self.assertEqual(params['collaborationMode']['mode'], 'plan')
-        self.assertIn('PLAN ONLY', params['input'][0]['text'])
+        self.assertNotIn('PLAN ONLY', params['input'][0]['text'])
         self.assertNotIn('/plan 重構登入流程', params['input'][0]['text'])
         self.assertEqual(chat.row(task_id)['turn_plan_only'], 1)
         with mock.patch('backup.snapshot') as backup, mock.patch('runner.run_ai') as review:
@@ -71,11 +71,15 @@ class SlashCommandTests(unittest.TestCase):
         c.rpc.call.return_value = {'turn': {'id': 'next'}}
         c.dispatch()
         params = c.rpc.call.call_args.args[1]
-        self.assertEqual(params['collaborationMode']['mode'], 'default')
-        self.assertEqual(params['sandboxPolicy']['type'], 'dangerFullAccess')
+        self.assertEqual(params['collaborationMode']['mode'], 'plan')
+        c.finalize({'id': 'next', 'status': 'completed', 'items': []})
+        chat.enqueue(task_id, '/default', 'switch-default')
+        c.dispatch()
+        self.assertEqual(c.rpc.call.call_args.args[0], 'thread/settings/update')
+        self.assertEqual(c.rpc.call.call_args.args[1]['collaborationMode']['mode'], 'default')
         self.assertEqual(chat.row(task_id)['turn_plan_only'], 0)
 
-    def test_active_round_plan_waits_and_bare_plan_reuses_goal(self):
+    def test_active_round_plan_waits_and_bare_plan_only_switches_mode(self):
         c, task_id = self.controller, self.task['id']
         with db.connect() as conn:
             conn.execute("UPDATE conversation_messages SET state='submitted'")
@@ -88,7 +92,8 @@ class SlashCommandTests(unittest.TestCase):
         c.rpc.call.return_value = {'turn': {'id': 'plan'}}
         with mock.patch('conversations.start_terminal'):
             c.dispatch()
-        self.assertIn('Investigate login', c.rpc.call.call_args.args[1]['input'][0]['text'])
+        self.assertEqual(c.rpc.call.call_args.args[0], 'thread/settings/update')
+        self.assertNotIn('input', c.rpc.call.call_args.args[1])
 
     def test_status_help_confirmation_and_availability(self):
         context = commands.task_context(self.task['id'])
@@ -118,4 +123,4 @@ class SlashCommandTests(unittest.TestCase):
                 db.create_task('Bad', prompt, 'vps', 'codex', self.tmp.name)
         self.assertEqual(len(db.many('SELECT * FROM tasks')), count)
         db.init()
-        self.assertEqual(chat.row(self.task['id'])['controller_protocol'], 2)
+        self.assertEqual(chat.row(self.task['id'])['controller_protocol'], 3)

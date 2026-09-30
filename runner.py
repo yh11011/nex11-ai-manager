@@ -137,9 +137,6 @@ def run_ai(task_id: str, provider: str, prompt: str, cwd: str, thread_id: str | 
     settings = db.one("SELECT codex_model,codex_effort,agy_model,agy_effort,plan_only FROM tasks WHERE id=?", (task_id,))
     command = cli_command(provider, cwd, thread_id,
                           settings[f"{provider}_model"], settings[f"{provider}_effort"], plan_only=bool(settings["plan_only"]))
-    if settings['plan_only']:
-        from slash_commands import PLAN_INSTRUCTION
-        prompt = PLAN_INSTRUCTION + prompt
     if not shutil.which(command[0]):
         raise RuntimeError(f"{command[0]} is not installed")
     append(task_id, "start", f"啟動 {provider}；工作目錄：{cwd}")
@@ -259,7 +256,7 @@ def task_prompt(task_id: str, base: str, extra: str = ""):
             "Before acting, inspect the actual state and avoid repeating completed external operations. "
             "Record what was verified and what remains unfinished in your final answer."
             + instruction(row)
-            + (" Do not modify files or perform external write operations." if row["plan_only"] else ""))
+            + (" Do not modify files or perform external write operations." if row["plan_only"] and row['codex_mode'] == 'direct' else ""))
 
 
 def execute(task_id: str, owner: str | None = None):

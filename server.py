@@ -10,6 +10,7 @@ import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 from threading import Lock
+from typing import Literal
 
 import httpx
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response
@@ -141,6 +142,7 @@ class TaskIn(BaseModel):
     agy_effort: str | None = Field(default=None, pattern="^(low|medium|high|max)$")
     cwd: str = Field(min_length=1, max_length=1000)
     interactive: bool | None = None
+    codex_mode: Literal['direct', 'plan', 'goal'] = Field(default='direct', description='Native Codex mode; Plan/Goal require VPS Codex persistent conversations')
     plan_only: bool = False
     discussion: bool = False
     review: bool = False
@@ -257,11 +259,13 @@ def create_task(body: TaskIn, _=Depends(owner)):
                           body.cwd, body.discussion, body.review, body.backup,
                           body.codex_model, body.codex_effort, body.agy_model, body.agy_effort,
                           plan_only=body.plan_only,
+                          codex_mode=body.codex_mode,
                           interactive=conversations.eligible(body.machine, body.provider, body.discussion, body.interactive))
 
 
 class QuickTaskIn(BaseModel):
     interactive: bool | None = None
+    codex_mode: Literal['direct', 'plan', 'goal'] = Field(default='direct', description='Native Codex mode; Plan/Goal require VPS Codex persistent conversations')
     plan_only: bool = False
     prompt: str = Field(min_length=1, max_length=60000)
     title: str | None = Field(default=None, max_length=180)
@@ -288,6 +292,7 @@ def create_task_from_preset(body: QuickTaskIn, _=Depends(owner)):
                           preset["codex_model"], preset["codex_effort"],
                           preset["agy_model"], preset["agy_effort"],
                           plan_only=body.plan_only,
+                          codex_mode=body.codex_mode,
                           interactive=conversations.eligible(preset["machine"], preset["provider"],
                                                             preset["provider"] == "both", body.interactive))
 

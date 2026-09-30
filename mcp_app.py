@@ -36,7 +36,7 @@ TOOLS = [
     ("codex_models", "list_codex_models", "列出 Codex 模型", "Read the available Codex model catalog and supported reasoning efforts.", False),
     ("codex_quota_history", "get_quota_history", "讀取用量歷史", "Read saved usage snapshots with bounded pagination, without a live quota query.", False),
     ("codex_quota", "get_current_quota", "查詢目前額度", "Query current Codex usage and save a usage snapshot; use get_quota_history for existing snapshots.", False),
-    ("create_task", "create_task", "建立任務", "Create and queue a task with explicit AI settings. May immediately execute code and configured backups. Only after user requests this work. Do not blindly retry.", True),
+    ("create_task", "create_task", "建立任務", "Create and queue a task with explicit AI settings and codex_mode: direct (default), plan, or goal. Native Plan/Goal require VPS Codex persistent conversations; Goal continuation belongs to Codex. May immediately execute code and configured backups. Only after user requests this work. Do not blindly retry.", True),
     ("create_task_from_preset", "create_task_from_preset", "使用預設建立任務", "Queue work using a selected or default preset and existing cwd. May immediately run AI. Only after user requests this work; do not blindly retry.", True),
     ("comment", "add_task_comment", "補充任務說明", "Send an instruction/comment to a task; interactive tasks queue it for AI. Only when requested. Do not blindly retry.", True),
     ("conversation_message", "send_conversation_message", "傳送對話訊息", "Queue user text for an interactive task. Reuse the same client_id when retrying the same message.", True),

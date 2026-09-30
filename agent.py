@@ -35,9 +35,6 @@ def run_one(task, provider, prompt, thread=None):
     cwd = task["cwd"]
     command = cli_command(provider, cwd, thread,
                           task.get(f"{provider}_model"), task.get(f"{provider}_effort"), plan_only=bool(task.get("plan_only")))
-    if task.get('plan_only'):
-        from slash_commands import PLAN_INSTRUCTION
-        prompt = PLAN_INSTRUCTION + prompt
     event(task_id, "start", f"啟動 {provider}；工作目錄：{cwd}")
     proc = subprocess.Popen(command, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                             stderr=subprocess.PIPE, text=True, bufsize=1)

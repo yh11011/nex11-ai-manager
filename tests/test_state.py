@@ -17,6 +17,24 @@ import server
 
 
 class TaskStateTests(unittest.TestCase):
+    def test_api_native_modes_and_preset_creation(self):
+        body = {'title': 'Native test', 'prompt': 'Inspect', 'machine': 'vps', 'provider': 'codex',
+                'cwd': self.temp.name, 'backup': False}
+        for mode in ('direct', 'plan', 'goal'):
+            response = self.client.post('/ai/api/tasks', json={**body, 'codex_mode': mode})
+            self.assertEqual(response.status_code, 200, response.text)
+            task = response.json()
+            self.assertEqual(task['codex_mode'], mode)
+            self.assertEqual(bool(task['plan_only']), mode == 'plan')
+            self.assertIsNotNone(db.one('SELECT task_id FROM conversations WHERE task_id=?', (task['id'],)))
+        self.assertEqual(self.client.post('/ai/api/tasks', json={**body, 'codex_mode': 'goal', 'interactive': False}).status_code, 400)
+        self.assertEqual(self.client.post('/ai/api/tasks', json={**body, 'codex_mode': 'fake'}).status_code, 422)
+        preset = db.save_ai_preset('Native preset', 'codex', 'vps', backup=False)
+        response = self.client.post('/ai/api/tasks/from-preset', json={'title': 'Preset goal', 'prompt': 'Verify',
+            'cwd': self.temp.name, 'preset_id': preset['id'], 'codex_mode': 'goal'})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()['codex_mode'], 'goal')
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.old_data = db.DATA_DIR
