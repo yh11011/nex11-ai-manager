@@ -256,14 +256,14 @@ def next_occurrence(expression, timezone, after):
         raise ValueError(f"Invalid cron or timezone: {exc}") from exc
 
 
-def create_schedule(title, prompt, expression, timezone, preset_id):
+def create_schedule(title, prompt, expression, timezone, preset_id, cwd):
     preset(preset_id)
     next_at = next_occurrence(expression, timezone, db.now())
     schedule_id = secrets.token_hex(8)
     with db.connect() as conn:
-        conn.execute("""INSERT INTO schedules(id,title,prompt,cron,timezone,preset_id,next_at,created_at,updated_at)
-                        VALUES(?,?,?,?,?,?,?,?,?)""",
-                     (schedule_id, title, prompt, expression, timezone, preset_id, next_at, db.now(), db.now()))
+        conn.execute("""INSERT INTO schedules(id,title,prompt,cron,timezone,preset_id,cwd,next_at,created_at,updated_at)
+                        VALUES(?,?,?,?,?,?,?,?,?,?)""",
+                     (schedule_id, title, prompt, expression, timezone, preset_id, cwd, next_at, db.now(), db.now()))
     return db.one("SELECT * FROM schedules WHERE id=?", (schedule_id,))
 
 
@@ -286,7 +286,7 @@ def tick_schedules():
             continue
         settings = preset(schedule["preset_id"])
         task = db.create_task(schedule["title"], schedule["prompt"], settings["machine"],
-                              settings["provider"], settings["cwd"], discussion=settings["provider"] == "both",
+                              settings["provider"], schedule["cwd"], discussion=settings["provider"] == "both",
                               review=bool(settings["review"]), backup=bool(settings["backup"]),
                               codex_model=settings["codex_model"], codex_effort=settings["codex_effort"],
                               agy_model=settings["agy_model"], agy_effort=settings["agy_effort"])

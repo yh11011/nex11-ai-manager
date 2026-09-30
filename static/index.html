@@ -99,12 +99,13 @@
                 <div class="form-section-head"><span class="step-number">01</span><div><h2>任務描述</h2><p>先寫清楚要完成的事，再決定是否調整模型。</p></div></div>
                 <div class="field"><label for="taskPrompt">任務描述 <span class="required-mark">必填</span></label><textarea id="taskPrompt" name="prompt" placeholder="描述目標、必要條件與希望交付的結果…" required></textarea></div>
                 <div class="field"><label for="taskTitle">標題 <span class="optional-mark">可選</span></label><input id="taskTitle" name="title" placeholder="留空時，使用描述的第一句作為標題" maxlength="180"></div>
+                <div class="field"><label for="cwd">這次任務的工作目錄 <span class="required-mark">必填</span></label><input id="cwd" name="cwd" placeholder="/home/ubuntu/project 或 C:\\Users\\..." required><p class="field-help">每次任務單獨指定；新專案可選現有的上層資料夾。</p></div>
                 <div id="quickPresetInfo" class="quick-preset-info" role="status"></div>
                 <div class="wizard-actions"><button id="quickPublish" type="button" class="primary">發布</button><button id="nextFromDescription" type="button" class="secondary">下一步 →</button></div>
               </section>
               <section id="stepAi" class="card section-card form-section wizard-panel" hidden>
                 <div class="form-section-head"><span class="step-number">02</span><div><h2>AI 設定</h2><p>套用既有預設，或為這項任務單獨選擇模型與推理強度。</p></div></div>
-                <div class="field"><label for="presetSelect">套用預設設定</label><div class="preset-select-row"><select id="presetSelect"><option value="">自行設定</option></select><button id="deletePreset" type="button" class="secondary" hidden>刪除預設</button></div><p class="field-help">套用後仍可修改，這些修改只影響目前任務，儲存預設後才會影響之後的快速發布。</p></div>
+                <div class="field"><label for="presetSelect">套用預設設定</label><div class="preset-select-row"><select id="presetSelect"><option value="">自行設定</option></select><button id="deletePreset" type="button" class="secondary" hidden>刪除預設</button></div><p class="field-help">預設不包含工作目錄。套用後仍可修改；儲存預設才會影響之後的快速發布。</p></div>
                 <div class="field"><label for="provider">執行 AI</label><select name="provider" id="provider"><option value="codex">Codex</option><option value="agy">Antigravity</option><option value="both">兩個 AI</option></select></div>
                 <div id="codexSettings" class="model-panel">
                   <h3>Codex</h3><p>留在預設值時，沿用執行機器上的 Codex 設定。</p><p id="codexCatalogStatus" class="catalog-status" role="status">查詢 VPS 可用模型中…</p>
@@ -123,15 +124,14 @@
                 <div class="wizard-actions"><button id="backToDescription" type="button" class="secondary">← 上一步</button><button id="nextFromAi" type="button" class="primary">下一步 →</button></div>
               </section>
               <section id="stepFinalize" class="card section-card form-section wizard-panel" hidden>
-                <div class="form-section-head"><span class="step-number">03</span><div><h2>執行與確認</h2><p>確認工作目錄與附加流程；可把這套設定儲存為預設。</p></div></div>
+                <div class="form-section-head"><span class="step-number">03</span><div><h2>執行與確認</h2><p>確認執行機器與附加流程；可把 AI 設定儲存為預設。</p></div></div>
                 <div class="field"><label for="machine">執行機器</label><select name="machine" id="machine"><option value="vps">VPS</option></select></div>
-                <div class="field"><label for="cwd">工作目錄 <span class="required-mark">必填</span></label><input id="cwd" name="cwd" placeholder="/home/ubuntu/project 或 C:\\Users\\..." required><p class="field-help">填寫已存在的資料夾；新專案可選現有的上層資料夾。</p></div>
                 <div class="check-list">
                   <label class="check"><input type="checkbox" name="review"><span>完成後交 Codex 審查</span></label>
                   <label class="check"><input type="checkbox" name="backup" checked><span>工作前後備份到私人 GitHub 儲存庫</span></label>
                 </div>
                 <div class="preset-editor">
-                  <h3>儲存這套設定</h3><p>下次在描述頁即可直接發布。預設包含 AI、模型、機器、工作目錄與附加流程。</p>
+                  <h3>儲存這套設定</h3><p>預設包含 AI、模型、機器與附加流程；每次任務仍需填寫工作目錄。</p>
                   <div class="field"><label for="presetName">預設名稱</label><input id="presetName" placeholder="例如：日常開發" maxlength="80"></div>
                   <label class="check"><input id="presetDefault" type="checkbox"><span>設為快速發布預設</span></label>
                   <div class="preset-actions"><button id="savePreset" type="button" class="secondary">儲存新預設</button><button id="updatePreset" type="button" class="secondary" hidden>更新目前預設</button></div>
@@ -190,6 +190,7 @@
               <div class="field"><label for="scheduleCron">Cron（分 時 日 月 週）</label><input id="scheduleCron" required placeholder="0 9 * * 1-5"></div>
               <div class="field"><label for="scheduleZone">時區</label><input id="scheduleZone" required value="Asia/Taipei"></div>
               <div class="field"><label for="schedulePreset">AI 預設</label><select id="schedulePreset" required></select></div>
+              <div class="field"><label for="scheduleCwd">這個排程的工作目錄</label><input id="scheduleCwd" required maxlength="1000" placeholder="已存在的資料夾"><p class="field-help">路徑須存在於預設選擇的執行機器。</p></div>
               <button class="primary" type="submit">儲存排程</button>
             </form></section>
             <section class="card section-card"><h2>排程清單</h2><div id="scheduleList"></div></section>
@@ -214,10 +215,7 @@
                 <div class="field"><label for="settingsAgyModel">Antigravity 模型</label><select id="settingsAgyModel"><option value="">CLI 預設</option><option value="gemini-3.8-flash-high">Gemini 3.8 Flash High</option><option value="gemini-3.8-flash-medium">Gemini 3.8 Flash Medium</option><option value="gemini-3.8-flash-low">Gemini 3.8 Flash Low</option><option value="gemini-3.1-pro-high">Gemini 3.1 Pro High</option><option value="gemini-3.1-pro-low">Gemini 3.1 Pro Low</option><option value="claude-sonnet-4-6">Claude Sonnet 4.6</option><option value="claude-opus-4-6-thinking">Claude Opus 4.6 Thinking</option><option value="custom">其他模型…</option></select><input id="settingsAgyCustom" maxlength="80" placeholder="模型 ID" hidden></div>
                 <div class="field"><label for="settingsAgyEffort">Antigravity 推理強度</label><select id="settingsAgyEffort"><option value="">CLI 預設</option><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option><option value="max">Max</option></select></div>
               </div>
-              <div class="field-grid">
-                <div class="field"><label for="settingsMachine">執行機器</label><select id="settingsMachine"><option value="vps">VPS</option></select></div>
-                <div class="field"><label for="settingsCwd">工作目錄</label><input id="settingsCwd" maxlength="1000" required placeholder="已存在的資料夾"></div>
-              </div>
+              <div class="field"><label for="settingsMachine">執行機器</label><select id="settingsMachine"><option value="vps">VPS</option></select></div>
               <div class="check-list">
                 <label class="check"><input id="settingsReview" type="checkbox"><span>完成後交 Codex 審查</span></label>
                 <label class="check"><input id="settingsBackup" type="checkbox" checked><span>工作前後備份到私人 GitHub 儲存庫</span></label>
@@ -350,7 +348,7 @@ function setWizardStep(step){
   if(!$('createView').hidden)window.scrollTo(0,0);
 }
 function focusField(id){
-  const step=['taskPrompt','taskTitle','stepDescription'].includes(id)?1:
+  const step=['taskPrompt','taskTitle','cwd','stepDescription'].includes(id)?1:
              ['provider','codexModel','codexModelCustom','codexEffort','agyModel','agyModelCustom','agyEffort','stepAi'].includes(id)?2:3;
   if(step!==wizardStep)setWizardStep(step);
   const field=id==='codexModel'&&$('codexModel').value==='custom'?'codexModelCustom':
@@ -393,8 +391,8 @@ function goToStep(step){
 function updateQuickPreset(){
   const preset=presets.find(item=>item.is_default);
   $('quickPresetInfo').textContent=preset?
-    '快速發布將使用「'+preset.name+'」 · '+preset.provider+' · '+preset.machine+' · '+preset.cwd:
-    '尚未設定快速發布預設。按「下一步」設定 AI、機器與工作目錄，儲存後即可一鍵發布。';
+    '快速發布將使用「'+preset.name+'」 · '+preset.provider+' · '+preset.machine+'；工作目錄以這次填寫的為準。':
+    '尚未設定快速發布預設。按「下一步」設定 AI 與機器，儲存後即可快速發布。';
 }
 function updateReview(){
   const form=$('taskForm'),prompt=$('taskPrompt').value.trim(),cwd=$('cwd').value.trim();
@@ -433,7 +431,6 @@ function applyPreset(preset){
   $('codexEffort').value=preset.codex_effort||'';
   $('agyEffort').value=preset.agy_effort||'';
   $('machine').value=preset.machine;
-  $('cwd').value=preset.cwd;
   $('taskForm').elements.review.checked=!!preset.review;
   $('taskForm').elements.backup.checked=!!preset.backup;
   $('presetName').value=preset.name;
@@ -460,7 +457,7 @@ async function loadPresets(){
   updateQuickPreset();
   updateReview();
 }
-function settingsPayload(){
+function taskSettingsPayload(){
   return {provider:$('provider').value,machine:$('machine').value,cwd:$('cwd').value.trim(),
     codex_model:selectedModel('codex'),codex_effort:$('codexSettings').hidden?null:$('codexEffort').value||null,
     agy_model:selectedModel('agy'),agy_effort:$('agySettings').hidden?null:$('agyEffort').value||null,
@@ -528,7 +525,6 @@ function fillSettingsPreset(preset){
   syncSettingsControls();
   $('settingsCodexEffort').value=preset?.codex_effort||'';
   $('settingsAgyEffort').value=preset?.agy_effort||'';
-  $('settingsCwd').value=preset?.cwd||'';
   $('settingsReview').checked=!!preset?.review;
   $('settingsBackup').checked=preset?!!preset.backup:true;
   $('settingsDefault').checked=!!preset?.is_default||!presets.length;
@@ -549,13 +545,13 @@ async function loadSettings(preferredId){
   $('settingsMachine').value=previous;
   fillSettingsPreset(presets.find(item=>item.id===select.value));
 }
-function settingsPayload(){
+function presetSettingsPayload(){
   return {name:$('settingsName').value.trim(),provider:$('settingsProvider').value,
     codex_model:$('settingsCodex').hidden?null:settingsModel('Codex'),
     codex_effort:$('settingsCodex').hidden?null:$('settingsCodexEffort').value||null,
     agy_model:$('settingsAgy').hidden?null:settingsModel('Agy'),
     agy_effort:$('settingsAgy').hidden?null:$('settingsAgyEffort').value||null,
-    machine:$('settingsMachine').value,cwd:$('settingsCwd').value.trim(),
+    machine:$('settingsMachine').value,
     review:$('settingsReview').checked,backup:$('settingsBackup').checked,
     is_default:$('settingsDefault').checked};
 }
@@ -565,8 +561,8 @@ for(const id of ['settingsCodexCustom','settingsAgyCustom'])$(id).addEventListen
 $('settingsMachine').addEventListener('change',renderSettingsCatalog);
 $('settingsForm').onsubmit=async event=>{
   event.preventDefault();
-  const payload=settingsPayload(),id=$('settingsPreset').value;
-  if(!payload.name||!payload.cwd||!payload.machine){$('settingsFeedback').textContent='請填寫名稱、機器與工作目錄。';return}
+  const payload=presetSettingsPayload(),id=$('settingsPreset').value;
+  if(!payload.name||!payload.machine){$('settingsFeedback').textContent='請填寫名稱並選擇機器。';return}
   for(const name of ['Codex','Agy'])if(!$('settings'+name).hidden&&$('settings'+name+'Model').value==='custom'&&!settingsModel(name)){
     $('settings'+name+'Custom').focus();$('settingsFeedback').textContent='請填寫模型 ID。';return;
   }
@@ -601,11 +597,12 @@ async function quickPublish(){
   if(!validateDescription())return;
   const preset=presets.find(item=>item.is_default);
   if(!preset){setWizardStep(2);createError('尚未設定快速發布預設。請完成設定並儲存預設。');return}
+  if(!$('cwd').value.trim()){markMissing($('cwd'),'請填寫這次任務的工作目錄。');return}
   const button=$('quickPublish');
   button.disabled=true;button.textContent='發布中…';createError('');
   try{
     const task=await api('/tasks/from-preset','POST',
-      {prompt:$('taskPrompt').value.trim(),title:$('taskTitle').value.trim()||null});
+      {prompt:$('taskPrompt').value.trim(),title:$('taskTitle').value.trim()||null,cwd:$('cwd').value.trim()});
     await finishCreatedTask(task);
   }catch(error){
     if(error.message==='Directory does not exist on VPS')focusField('cwd');
@@ -618,7 +615,7 @@ async function customPublish(){
   button.disabled=true;button.textContent='發布中…';createError('');
   try{
     const task=await api('/tasks','POST',
-      {title:taskTitle(),prompt:$('taskPrompt').value.trim(),...settingsPayload(),
+      {title:taskTitle(),prompt:$('taskPrompt').value.trim(),...taskSettingsPayload(),
        discussion:$('provider').value==='both'});
     await finishCreatedTask(task);
   }catch(error){
@@ -627,12 +624,14 @@ async function customPublish(){
   }finally{button.disabled=false;button.textContent='發布任務 →'}
 }
 async function savePreset(update=false){
-  if(!validateAi()||!validateDestination())return;
+  if(!validateAi())return;
+  if(!$('machine').value){markMissing($('machine'),'請選擇執行機器。');return}
   const name=$('presetName').value.trim();
   if(!name){markMissing($('presetName'),'請填寫預設名稱。');return}
   const selected=$('presetSelect').value;
   if(update&&!selected)return;
-  const payload={name,...settingsPayload(),is_default:$('presetDefault').checked||(!update&&!presets.length)};
+  const {cwd,...presetSettings}=taskSettingsPayload();
+  const payload={name,...presetSettings,is_default:$('presetDefault').checked||(!update&&!presets.length)};
   const button=$(update?'updatePreset':'savePreset');
   button.disabled=true;
   try{
@@ -785,7 +784,7 @@ async function loadSchedules(){
   for(const item of schedules){
     const row=document.createElement('div');row.className='review-row';
     const name=document.createElement('strong');name.textContent=item.title;
-    const info=document.createElement('span');info.textContent=`${item.cron} · ${item.timezone} · ${item.enabled?'下次 '+new Date(item.next_at*1000).toLocaleString():'已停用'}`;
+    const info=document.createElement('span');info.textContent=`${item.cron} · ${item.timezone} · ${item.cwd} · ${item.enabled?'下次 '+new Date(item.next_at*1000).toLocaleString():'已停用'}`;
     row.append(name,info);
     if(item.enabled){const button=document.createElement('button');button.className='secondary';button.type='button';button.textContent='停用';button.onclick=async()=>{try{await api('/schedules/'+item.id+'/disable','POST',{});await loadSchedules()}catch(error){msg(error)}};row.append(button)}
     const runs=document.createElement('details'),summary=document.createElement('summary'),list=document.createElement('div');summary.textContent='執行紀錄';
@@ -795,7 +794,7 @@ async function loadSchedules(){
   if(!schedules.length)$('scheduleList').textContent='還沒有定期任務。';
 }
 $('scheduleForm').onsubmit=async event=>{event.preventDefault();try{
-  await api('/schedules','POST',{title:$('scheduleTitle').value.trim(),prompt:$('schedulePrompt').value.trim(),cron:$('scheduleCron').value.trim(),timezone:$('scheduleZone').value.trim(),preset_id:$('schedulePreset').value});
+  await api('/schedules','POST',{title:$('scheduleTitle').value.trim(),prompt:$('schedulePrompt').value.trim(),cron:$('scheduleCron').value.trim(),timezone:$('scheduleZone').value.trim(),preset_id:$('schedulePreset').value,cwd:$('scheduleCwd').value.trim()});
   $('scheduleForm').reset();$('scheduleZone').value='Asia/Taipei';await loadSchedules();
 }catch(error){msg(error)}};
 async function refresh(){

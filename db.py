@@ -94,7 +94,7 @@ def init():
         );
         CREATE TABLE IF NOT EXISTS schedules (
           id TEXT PRIMARY KEY, title TEXT NOT NULL, prompt TEXT NOT NULL,
-          cron TEXT NOT NULL, timezone TEXT NOT NULL, preset_id TEXT NOT NULL,
+          cron TEXT NOT NULL, timezone TEXT NOT NULL, preset_id TEXT NOT NULL, cwd TEXT NOT NULL,
           enabled INTEGER NOT NULL DEFAULT 1, next_at INTEGER NOT NULL,
           created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
         );
@@ -107,6 +107,10 @@ def init():
         for name in ("codex_model", "codex_effort", "agy_model", "agy_effort", "plan_only"):
             if name not in columns:
                 db.execute(f"ALTER TABLE tasks ADD COLUMN {name} {'INTEGER NOT NULL DEFAULT 0' if name == 'plan_only' else 'TEXT'}")
+        if "cwd" not in {row["name"] for row in db.execute("PRAGMA table_info(schedules)")}:
+            db.execute("ALTER TABLE schedules ADD COLUMN cwd TEXT")
+            db.execute("""UPDATE schedules SET cwd=(SELECT cwd FROM ai_presets WHERE id=schedules.preset_id)
+                          WHERE cwd IS NULL""")
 
 
 def now():
@@ -147,10 +151,13 @@ def create_task(title, prompt, machine, provider, cwd, discussion=False, review=
 
 
 def list_ai_presets():
-    return many("SELECT * FROM ai_presets ORDER BY is_default DESC, name COLLATE NOCASE")
+    rows = many("SELECT * FROM ai_presets ORDER BY is_default DESC, name COLLATE NOCASE")
+    for row in rows:
+        row.pop("cwd", None)  # Retained in storage only to migrate older schedules.
+    return rows
 
 
-def save_ai_preset(name, provider, machine, cwd, codex_model=None, codex_effort=None,
+def save_ai_preset(name, provider, machine, codex_model=None, codex_effort=None,
                    agy_model=None, agy_effort=None, review=False, backup=True,
                    is_default=False, preset_id=None):
     preset_id = preset_id or secrets.token_hex(8)
@@ -160,18 +167,20 @@ def save_ai_preset(name, provider, machine, cwd, codex_model=None, codex_effort=
             db.execute("UPDATE ai_presets SET is_default=0 WHERE is_default=1")
         if db.execute("SELECT 1 FROM ai_presets WHERE id=?", (preset_id,)).fetchone():
             db.execute("""UPDATE ai_presets SET name=?,provider=?,codex_model=?,codex_effort=?,
-                          agy_model=?,agy_effort=?,machine=?,cwd=?,review=?,backup=?,
+                          agy_model=?,agy_effort=?,machine=?,review=?,backup=?,
                           is_default=?,updated_at=? WHERE id=?""",
                        (name, provider, codex_model, codex_effort, agy_model, agy_effort,
-                        machine, cwd, int(review), int(backup), int(is_default), ts, preset_id))
+                        machine, int(review), int(backup), int(is_default), ts, preset_id))
         else:
             db.execute("""INSERT INTO ai_presets(id,name,provider,codex_model,codex_effort,
                           agy_model,agy_effort,machine,cwd,review,backup,is_default,created_at,updated_at)
                           VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                        (preset_id, name, provider, codex_model, codex_effort,
-                        agy_model, agy_effort, machine, cwd, int(review), int(backup),
+                        agy_model, agy_effort, machine, "", int(review), int(backup),
                         int(is_default), ts, ts))
-    return one("SELECT * FROM ai_presets WHERE id=?", (preset_id,))
+    result = one("SELECT * FROM ai_presets WHERE id=?", (preset_id,))
+    result.pop("cwd", None)
+    return result
 
 
 def delete_ai_preset(preset_id):

@@ -102,26 +102,51 @@ class TaskStateTests(unittest.TestCase):
 
     def test_ai_preset_can_publish_description_with_saved_settings(self):
         with tempfile.TemporaryDirectory() as cwd:
-            settings = {"name": "日常開發", "provider": "codex", "machine": "vps", "cwd": cwd,
+            settings = {"name": "日常開發", "provider": "codex", "machine": "vps",
                         "codex_model": "gpt-6-sol", "codex_effort": "high",
                         "review": True, "backup": False, "is_default": True}
             created = self.client.post("/ai/api/presets", json=settings)
             self.assertEqual(created.status_code, 200)
             preset = created.json()
             self.assertEqual(self.client.get("/ai/api/presets").json()[0]["id"], preset["id"])
-            published = self.client.post("/ai/api/tasks/from-preset", json={"prompt": "檢查部署流程"})
+            self.assertNotIn("cwd", preset)
+            self.assertNotIn("cwd", self.client.get("/ai/api/presets").json()[0])
+            self.assertEqual(self.client.post("/ai/api/tasks/from-preset",
+                                              json={"prompt": "缺少工作目錄"}).status_code, 422)
+            published = self.client.post("/ai/api/tasks/from-preset", json={"prompt": "檢查部署流程", "cwd": cwd})
             self.assertEqual(published.status_code, 200)
             task = published.json()
             self.assertEqual(task["title"], "檢查部署流程")
             self.assertEqual((task["provider"], task["codex_model"], task["codex_effort"]),
                              ("codex", "gpt-6-sol", "high"))
             self.assertEqual((task["cwd"], task["review"], task["backup"]), (cwd, 1, 0))
+            with tempfile.TemporaryDirectory() as other_cwd:
+                another = self.client.post("/ai/api/tasks/from-preset",
+                                           json={"prompt": "另一個任務", "cwd": other_cwd})
+                self.assertEqual(another.status_code, 200)
+                self.assertEqual(another.json()["cwd"], other_cwd)
             settings["codex_effort"] = "medium"
             updated = self.client.put(f"/ai/api/presets/{preset['id']}", json=settings)
             self.assertEqual(updated.status_code, 200)
             self.assertEqual(updated.json()["codex_effort"], "medium")
             self.assertEqual(self.client.delete(f"/ai/api/presets/{preset['id']}").status_code, 200)
-            self.assertEqual(self.client.post("/ai/api/tasks/from-preset", json={"prompt": "再試一次"}).status_code, 409)
+            self.assertEqual(self.client.post("/ai/api/tasks/from-preset", json={"prompt": "再試一次", "cwd": cwd}).status_code, 409)
+
+    def test_existing_schedule_keeps_its_directory_after_migration(self):
+        preset = db.save_ai_preset("Legacy", "codex", "vps")
+        with db.connect() as conn:
+            conn.execute("UPDATE ai_presets SET cwd=? WHERE id=?", ("/legacy/project", preset["id"]))
+            conn.execute("DROP TABLE schedules")
+            conn.execute("""CREATE TABLE schedules (
+                id TEXT PRIMARY KEY, title TEXT NOT NULL, prompt TEXT NOT NULL,
+                cron TEXT NOT NULL, timezone TEXT NOT NULL, preset_id TEXT NOT NULL,
+                enabled INTEGER NOT NULL DEFAULT 1, next_at INTEGER NOT NULL,
+                created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)""")
+            conn.execute("""INSERT INTO schedules(id,title,prompt,cron,timezone,preset_id,next_at,created_at,updated_at)
+                            VALUES(?,?,?,?,?,?,?,?,?)""",
+                         ("old", "Daily", "Work", "0 9 * * *", "UTC", preset["id"], 1, 1, 1))
+        db.init()
+        self.assertEqual(db.one("SELECT cwd FROM schedules WHERE id='old'")["cwd"], "/legacy/project")
 
     def test_existing_task_table_gains_model_columns(self):
         db.DB_PATH.unlink()

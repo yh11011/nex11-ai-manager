@@ -134,7 +134,6 @@ class AiPresetIn(BaseModel):
     agy_model: str | None = Field(default=None, pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$")
     agy_effort: str | None = Field(default=None, pattern="^(low|medium|high|max)$")
     machine: str = Field(min_length=1, max_length=80)
-    cwd: str = Field(min_length=1, max_length=1000)
     review: bool = False
     backup: bool = True
     is_default: bool = False
@@ -145,9 +144,13 @@ def validate_ai_settings(codex_model, codex_effort):
         raise HTTPException(400, "GPT-6 Astra does not support none reasoning effort")
 
 
-def validate_destination(machine, cwd):
+def validate_machine(machine):
     if machine != "vps" and not db.one("SELECT name FROM machines WHERE name=? AND disabled=0", (machine,)):
         raise HTTPException(400, "Unknown machine")
+
+
+def validate_destination(machine, cwd):
+    validate_machine(machine)
     if machine == "vps" and not Path(cwd).is_dir():
         raise HTTPException(400, "Directory does not exist on VPS")
 
@@ -160,11 +163,11 @@ def ai_presets(_=Depends(owner)):
 @app.post("/ai/api/presets")
 def create_ai_preset(body: AiPresetIn, _=Depends(owner)):
     validate_ai_settings(body.codex_model, body.codex_effort)
-    validate_destination(body.machine, body.cwd)
+    validate_machine(body.machine)
     if not body.name.strip():
         raise HTTPException(400, "Preset name is required")
     try:
-        return db.save_ai_preset(body.name.strip(), body.provider, body.machine, body.cwd,
+        return db.save_ai_preset(body.name.strip(), body.provider, body.machine,
                                  body.codex_model, body.codex_effort, body.agy_model,
                                  body.agy_effort, body.review, body.backup, body.is_default)
     except sqlite3.IntegrityError:
@@ -176,11 +179,11 @@ def update_ai_preset(preset_id: str, body: AiPresetIn, _=Depends(owner)):
     if not db.one("SELECT id FROM ai_presets WHERE id=?", (preset_id,)):
         raise HTTPException(404, "Preset not found")
     validate_ai_settings(body.codex_model, body.codex_effort)
-    validate_destination(body.machine, body.cwd)
+    validate_machine(body.machine)
     if not body.name.strip():
         raise HTTPException(400, "Preset name is required")
     try:
-        return db.save_ai_preset(body.name.strip(), body.provider, body.machine, body.cwd,
+        return db.save_ai_preset(body.name.strip(), body.provider, body.machine,
                                  body.codex_model, body.codex_effort, body.agy_model,
                                  body.agy_effort, body.review, body.backup,
                                  body.is_default, preset_id)
@@ -215,6 +218,7 @@ class QuickTaskIn(BaseModel):
     prompt: str = Field(min_length=1, max_length=60000)
     title: str | None = Field(default=None, max_length=180)
     preset_id: str | None = None
+    cwd: str = Field(min_length=1, max_length=1000)
 
 
 @app.post("/ai/api/tasks/from-preset")
@@ -228,8 +232,8 @@ def create_task_from_preset(body: QuickTaskIn, _=Depends(owner)):
         raise HTTPException(400, "Task description is required")
     title = (body.title or "").strip() or " ".join(prompt.split())[:80]
     validate_ai_settings(preset["codex_model"], preset["codex_effort"])
-    validate_destination(preset["machine"], preset["cwd"])
-    return db.create_task(title, prompt, preset["machine"], preset["provider"], preset["cwd"],
+    validate_destination(preset["machine"], body.cwd)
+    return db.create_task(title, prompt, preset["machine"], preset["provider"], body.cwd,
                           preset["provider"] == "both", bool(preset["review"]), bool(preset["backup"]),
                           preset["codex_model"], preset["codex_effort"],
                           preset["agy_model"], preset["agy_effort"])
@@ -326,6 +330,7 @@ class ScheduleIn(BaseModel):
     cron: str = Field(min_length=9, max_length=100)
     timezone: str = Field(min_length=1, max_length=100)
     preset_id: str
+    cwd: str = Field(min_length=1, max_length=1000)
 
 
 @app.get("/ai/api/schedules")
@@ -339,9 +344,9 @@ def new_schedule(body: ScheduleIn, _=Depends(owner)):
         raise HTTPException(400, "Title and prompt are required")
     try:
         settings = workflows.preset(body.preset_id)
-        validate_destination(settings["machine"], settings["cwd"])
+        validate_destination(settings["machine"], body.cwd)
         return workflows.create_schedule(body.title.strip(), body.prompt.strip(), body.cron,
-                                         body.timezone, body.preset_id)
+                                         body.timezone, body.preset_id, body.cwd)
     except ValueError as exc:
         raise HTTPException(400, str(exc))
 

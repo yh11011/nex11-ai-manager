@@ -16,9 +16,9 @@ class WorkflowTests(unittest.TestCase):
         db.DATA_DIR = Path(self.temp.name)
         db.DB_PATH = db.DATA_DIR / "tasks.sqlite3"
         db.init()
-        self.simple = db.save_ai_preset("Simple", "codex", "vps", self.temp.name,
+        self.simple = db.save_ai_preset("Simple", "codex", "vps",
                                         codex_model="gpt-6-sol", backup=False)
-        self.difficult = db.save_ai_preset("Difficult", "agy", "vps", self.temp.name,
+        self.difficult = db.save_ai_preset("Difficult", "agy", "vps",
                                            agy_model="gemini-test", backup=False)
 
     def tearDown(self):
@@ -80,7 +80,7 @@ class WorkflowTests(unittest.TestCase):
 
     def test_schedule_skips_missed_tick_and_avoids_overlap(self):
         with mock.patch.object(db, "now", return_value=1000000):
-            s = workflows.create_schedule("Daily", "Do work", "* * * * *", "UTC", self.simple["id"])
+            s = workflows.create_schedule("Daily", "Do work", "* * * * *", "UTC", self.simple["id"], self.temp.name)
         with db.connect() as conn:
             conn.execute("UPDATE schedules SET next_at=? WHERE id=?", (1000000 - 120, s["id"]))
         with mock.patch.object(db, "now", return_value=1000000):
@@ -91,6 +91,8 @@ class WorkflowTests(unittest.TestCase):
         with mock.patch.object(db, "now", return_value=1000000):
             workflows.tick_schedules()
         self.assertEqual(len(db.many("SELECT * FROM schedule_runs")), 1)
+        self.assertEqual(db.one("SELECT cwd FROM tasks WHERE id=(SELECT task_id FROM schedule_runs LIMIT 1)")["cwd"],
+                         self.temp.name)
         with db.connect() as conn:
             conn.execute("UPDATE schedules SET next_at=? WHERE id=?", (1000000 + 60, s["id"]))
         with mock.patch.object(db, "now", return_value=1000000 + 60):
@@ -131,7 +133,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(client.post(f"/ai/api/projects/{project_id}/approve-direction").status_code, 409)
         schedule = client.post("/ai/api/schedules", json={
             "title": "Daily", "prompt": "Report", "cron": "0 9 * * *", "timezone": "Asia/Taipei",
-            "preset_id": self.simple["id"]})
+            "preset_id": self.simple["id"], "cwd": self.temp.name})
         self.assertEqual(schedule.status_code, 200)
         self.assertEqual(client.delete(f"/ai/api/presets/{self.simple['id']}").status_code, 409)
         self.assertEqual(client.get(f"/ai/api/schedules/{schedule.json()['id']}/runs").json(), [])

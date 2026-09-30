@@ -108,6 +108,7 @@ query failure. Task activity comes from the existing CLI JSON stream, not from
 app-server turn notifications.
 
 The Settings page manages reusable task presets: provider, model and reasoning
-effort, execution machine and directory, review, and backup. Mark one preset as
-the quick-publish default. Changes apply to newly created tasks; existing tasks
-retain their saved settings.
+effort, execution machine, review, and backup. Mark one preset as the
+quick-publish default. Enter a directory for each new task or schedule;
+project directories are chosen when the project is published. Changes to a
+preset apply to newly created tasks; existing tasks retain their saved settings.
