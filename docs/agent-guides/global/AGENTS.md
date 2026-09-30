@@ -40,3 +40,7 @@
 - 測試使用隔離資料與 mock 外部副作用。依風險選擇有意義的檢查；文件修改驗證路徑、內容與差異即可，不為低風險改字重跑整套產品測試。
 - 不提交密鑰、憑證、正式資料庫或私人執行資料。資料遷移及破壞性操作先確認影響與恢復方式；不得假借自動部署擴大授權。
 - 失敗時修復可處理的問題；仍受阻就交代已完成階段、原因與下一步，不宣稱完成。最後回報修改摘要、驗證結果、commit／推送狀態，以及網址或產物。
+
+## Cloudflare 工具
+
+- When interacting with Cloudflare, use the cf CLI unless the project has a Wrangler configuration file.
