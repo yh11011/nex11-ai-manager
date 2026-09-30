@@ -18,6 +18,7 @@ from pydantic import BaseModel, Field
 import db
 import quota
 import workflows
+import conversations
 
 app = FastAPI(title="AI Task Manager", docs_url=None, redoc_url=None)
 STATIC = Path(__file__).parent / "static"
@@ -121,6 +122,7 @@ class TaskIn(BaseModel):
     agy_model: str | None = Field(default=None, pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$")
     agy_effort: str | None = Field(default=None, pattern="^(low|medium|high|max)$")
     cwd: str = Field(min_length=1, max_length=1000)
+    interactive: bool | None = None
     discussion: bool = False
     review: bool = False
     backup: bool = True
@@ -232,10 +234,12 @@ def create_task(body: TaskIn, _=Depends(owner)):
     validate_destination(body.machine, body.cwd)
     return db.create_task(body.title, body.prompt, body.machine, body.provider,
                           body.cwd, body.discussion, body.review, body.backup,
-                          body.codex_model, body.codex_effort, body.agy_model, body.agy_effort)
+                          body.codex_model, body.codex_effort, body.agy_model, body.agy_effort,
+                          interactive=conversations.eligible(body.machine, body.provider, body.discussion, body.interactive))
 
 
 class QuickTaskIn(BaseModel):
+    interactive: bool | None = None
     prompt: str = Field(min_length=1, max_length=60000)
     title: str | None = Field(default=None, max_length=180)
     preset_id: str | None = None
@@ -257,7 +261,9 @@ def create_task_from_preset(body: QuickTaskIn, _=Depends(owner)):
     return db.create_task(title, prompt, preset["machine"], preset["provider"], body.cwd,
                           preset["provider"] == "both", bool(preset["review"]), bool(preset["backup"]),
                           preset["codex_model"], preset["codex_effort"],
-                          preset["agy_model"], preset["agy_effort"])
+                          preset["agy_model"], preset["agy_effort"],
+                          interactive=conversations.eligible(preset["machine"], preset["provider"],
+                                                            preset["provider"] == "both", body.interactive))
 
 
 class DraftIn(BaseModel):
@@ -401,6 +407,7 @@ def task(task_id: str, _=Depends(owner)):
     row = db.one("SELECT * FROM tasks WHERE id=?", (task_id,))
     if not row:
         raise HTTPException(404, "Task not found")
+    row["interactive"] = bool(db.one("SELECT task_id FROM conversations WHERE task_id=?", (task_id,)))
     return row
 
 
@@ -416,14 +423,54 @@ class Comment(BaseModel):
 @app.post("/ai/api/tasks/{task_id}/comments")
 def comment(task_id: str, body: Comment, _=Depends(owner)):
     try:
-        db.add_comment(task_id, body.text, "yh")
+        if db.one("SELECT task_id FROM conversations WHERE task_id=?", (task_id,)):
+            conversations.enqueue(task_id, body.text, secrets.token_hex(16))
+        else:
+            db.add_comment(task_id, body.text, "yh")
     except KeyError:
         raise HTTPException(404, "Task not found")
+    except ValueError as exc:
+        raise HTTPException(409, str(exc))
     return {"ok": True}
+
+
+class ConversationMessage(BaseModel):
+    text: str = Field(min_length=1, max_length=20000)
+    client_id: str = Field(min_length=1, max_length=100)
+
+
+@app.get("/ai/api/tasks/{task_id}/conversation")
+def conversation(task_id: str, _=Depends(owner)):
+    try:
+        return conversations.detail(task_id)
+    except KeyError:
+        raise HTTPException(404, "Conversation not found")
+
+
+@app.post("/ai/api/tasks/{task_id}/messages")
+def conversation_message(task_id: str, body: ConversationMessage, _=Depends(owner)):
+    try:
+        return conversations.enqueue(task_id, body.text, body.client_id)
+    except KeyError:
+        raise HTTPException(404, "Conversation not found")
+    except ValueError as exc:
+        raise HTTPException(409, str(exc))
+
+
+@app.post("/ai/api/tasks/{task_id}/conversation/{action}")
+def conversation_action(task_id: str, action: str, _=Depends(owner)):
+    try:
+        return conversations.control(task_id, action)
+    except KeyError:
+        raise HTTPException(404, "Conversation not found")
+    except ValueError as exc:
+        raise HTTPException(409, str(exc))
 
 
 @app.post("/ai/api/tasks/{task_id}/cancel")
 def cancel(task_id: str, _=Depends(owner)):
+    if db.one("SELECT task_id FROM conversations WHERE task_id=?", (task_id,)):
+        return conversations.control(task_id, "close")
     row = db.one("SELECT * FROM tasks WHERE id=?", (task_id,))
     if not row:
         raise HTTPException(404, "Task not found")
@@ -436,6 +483,11 @@ def cancel(task_id: str, _=Depends(owner)):
 
 @app.post("/ai/api/tasks/{task_id}/resume")
 def resume(task_id: str, _=Depends(owner)):
+    if db.one("SELECT task_id FROM conversations WHERE task_id=?", (task_id,)):
+        try:
+            return conversations.control(task_id, "recover")
+        except ValueError as exc:
+            raise HTTPException(409, str(exc))
     row = db.one("SELECT * FROM tasks WHERE id=?", (task_id,))
     if not row or row["status"] not in {"paused", "failed"}:
         raise HTTPException(409, "Task cannot be resumed")

@@ -119,10 +119,26 @@ class TaskStateTests(unittest.TestCase):
         other = TestClient(app)
         self.assertEqual(other.get("/ai/api/me", headers={"Authorization": f"Bearer {token}"}).status_code, 200)
 
+    def test_conversation_api_default_auth_queue_and_close(self):
+        with tempfile.TemporaryDirectory() as cwd:
+            response = self.client.post("/ai/api/tasks", json={"title": "Chat", "prompt": "Discuss", "machine": "vps",
+                "provider": "codex", "cwd": cwd, "backup": False})
+            self.assertEqual(response.status_code, 200)
+            task = response.json()
+            prefix = "/ai/api/tasks/" + task["id"]
+            self.assertTrue(self.client.get(prefix).json()["interactive"])
+            self.assertEqual(TestClient(app).get(prefix + "/conversation").status_code, 401)
+            first = self.client.post(prefix + "/messages", json={"text": "More", "client_id": "one"})
+            second = self.client.post(prefix + "/messages", json={"text": "More", "client_id": "one"})
+            self.assertEqual(first.json(), second.json())
+            self.assertEqual(self.client.post(prefix + "/conversation/close", json={}).json()["state"], "closing")
+            self.assertEqual(self.client.post(prefix + "/messages", json={"text": "Late", "client_id": "two"}).status_code, 409)
+            self.assertEqual(len(self.client.get(prefix + "/conversation").json()["messages"]), 2)
+
     def test_claim_version_and_completion(self):
         with tempfile.TemporaryDirectory() as cwd:
             task = self.client.post("/ai/api/tasks", json={"title": "T", "prompt": "Do T", "machine": "vps",
-                "provider": "codex", "cwd": cwd, "backup": False}).json()
+                "provider": "codex", "cwd": cwd, "backup": False, "interactive": False}).json()
             self.assertEqual(task["status"], "queued")
             claimed = db.claim("vps", f"runner:{task['id']}")
             self.assertEqual(claimed["status"], "running")

@@ -42,6 +42,32 @@ not terminate jobs. A machine reboot stops the current AI process; the
 scheduler detects an expired lease and resumes from persisted phase/thread
 after checking the actual workspace.
 
+## 持續對話與人工接手
+
+新建的 VPS 一般 Codex 任務預設使用持續對話；以 API 傳入 `interactive: false`
+可保留單次任務。既有任務、Windows、Antigravity、雙 AI、完整專案及排程維持原流程。
+AI 回覆後等待下一則訊息，由任務詳情的「關閉 tmux／結束對話」結束；
+「停止目前回合」只中止該回合，保留對話。
+
+執行中補充先寫入持久佇列，再透過 Codex `turn/steer` 加入活動回合；
+閒置時開啟下一回合。網頁顯示已入列、已提交或結果待確認；提交成功不代表模型已讀取。
+HTTP 重試使用相同 `client_id` 去重。連線結果不明時先核對歷史，不盲目重送。
+
+每個任務的 Codex server、tmux 終端與 controller 分別使用
+`ai-chat-server-<id>`、`ai-chat-terminal-<id>`、`ai-chat-controller-<id>` user-systemd 單元。
+Web 與 scheduler 重啟不會停止它們；主機重開或 Codex server 結束後須按「恢復對話」。
+任務詳情提供可複製的 `tmux -S … attach -t ai-task-…` SSH 指令，終端與網頁共用同一個對話。
+執行中關閉會要求確認，停止該任務的 server 與終端，保留紀錄並取消待送訊息。
+
+不同專案可並行；相同或互相包含的工作目錄透過共用資料庫鎖排隊，符號連結以實際路徑比較。
+終端與網頁都使用同一個 `UserPromptSubmit` hook；只在此任務的 server 啟用、信任本功能的 hook，
+不改全域 Codex 設定。等待回覆不持有目錄鎖，審查／備份完成後才釋放。
+Codex app-server 介面仍為實驗性，執行版本固定為 `0.159.2`；升級前須跑隔離相容性實測。
+
+驗證：`.venv/bin/python -m unittest discover -s tests -v`。
+已登入 Codex 的環境可執行 `.venv/bin/python tests/conversation_smoke.py --live`，
+此測試使用暫存資料、唯讀工作目錄與既有 CLI 額度，不啟用 GitHub 備份。
+
 ## Management CLI
 
 ```sh

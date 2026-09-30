@@ -1,0 +1,561 @@
+"""Durable Codex conversations. Web and terminal share one app-server thread."""
+from __future__ import annotations
+
+import json
+import os
+import re
+import shlex
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+from websockets.sync.client import unix_connect
+import db
+
+CODEX_VERSION = "0.159.2"
+HERE = Path(__file__).resolve().parent
+
+
+def eligible(machine, provider, discussion, requested=None):
+    supported = machine == "vps" and provider == "codex" and not discussion
+    if requested and not supported:
+        from fastapi import HTTPException
+        raise HTTPException(400, "Persistent conversations currently require VPS Codex")
+    return supported and requested is not False
+
+
+def location(task_id):
+    if not re.fullmatch(r"[0-9a-f]{16}", task_id):
+        raise ValueError("Invalid task ID")
+    # Short paths avoid the Unix socket length limit; isolate test data directories.
+    import hashlib
+    tag = hashlib.sha256(str(db.DB_PATH.resolve()).encode()).hexdigest()[:10]
+    root = Path(f"/run/user/{os.getuid()}/aim-{tag}")
+    return root / task_id
+
+
+def row(task_id):
+    result = db.one("SELECT * FROM conversations WHERE task_id=?", (task_id,))
+    if not result:
+        raise KeyError(task_id)
+    return result
+
+
+def set_state(task_id, **fields):
+    allowed = {"state", "runtime_state", "turn_id", "error", "interrupted", "controller_seen"}
+    if not fields or not fields.keys() <= allowed:
+        raise ValueError("Invalid conversation update")
+    with db.connect() as conn:
+        conn.execute("UPDATE conversations SET " + ",".join(f"{key}=?" for key in fields) + " WHERE task_id=?",
+                     (*fields.values(), task_id))
+
+
+def task_state(task_id, status, output=None, error=None):
+    with db.connect() as conn:
+        conn.execute("UPDATE tasks SET status=?,output=COALESCE(?,output),error=?,updated_at=?,version=version+1 WHERE id=?",
+                     (status, output, error, db.now(), task_id))
+
+
+def detail(task_id):
+    result = row(task_id)
+    path = location(task_id)
+    result.update(messages=db.many("SELECT * FROM conversation_messages WHERE task_id=? ORDER BY id", (task_id,)),
+                  attach_command=shlex.join(["tmux", "-S", str(path / "tmux.sock"), "attach", "-t", f"ai-task-{task_id}"]),
+                  terminal_alive=terminal_alive(task_id), codex_version=CODEX_VERSION)
+    return result
+
+
+def terminal_alive(task_id):
+    if not (location(task_id) / "tmux.sock").exists():
+        return False
+    try:
+        return subprocess.run(["tmux", "-S", str(location(task_id) / "tmux.sock"), "has-session", "-t", f"ai-task-{task_id}"],
+                              capture_output=True, timeout=3).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def enqueue(task_id, text, client_id):
+    text = text.strip()
+    if not text:
+        raise ValueError("Message cannot be empty")
+    with db.connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        existing = conn.execute("SELECT * FROM conversation_messages WHERE task_id=? AND client_id=?", (task_id, client_id)).fetchone()
+        if existing:
+            if existing["text"] != text:
+                raise ValueError("Message ID already used for different text")
+            return dict(existing)
+        conversation = conn.execute("SELECT state FROM conversations WHERE task_id=?", (task_id,)).fetchone()
+        if not conversation:
+            raise KeyError(task_id)
+        if conversation["state"] in {"closing", "closed"}:
+            raise ValueError("Conversation is closed")
+        cursor = conn.execute("INSERT INTO conversation_messages(task_id,client_id,text,created_at) VALUES (?,?,?,?)",
+                              (task_id, client_id, text, db.now()))
+        return dict(conn.execute("SELECT * FROM conversation_messages WHERE id=?", (cursor.lastrowid,)).fetchone())
+
+
+def control(task_id, action):
+    with db.connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        current = conn.execute("SELECT * FROM conversations WHERE task_id=?", (task_id,)).fetchone()
+        if not current:
+            raise KeyError(task_id)
+        if action == "close":
+            if current["state"] != "closed":
+                conn.execute("UPDATE conversations SET state='closing',interrupted=CASE WHEN runtime_state IN ('running','finalizing') THEN 1 ELSE interrupted END WHERE task_id=?", (task_id,))
+        elif action == "interrupt":
+            if current["state"] != "open" or current["runtime_state"] != "running":
+                raise ValueError("No active turn")
+            conn.execute("UPDATE conversations SET runtime_state='interrupt_requested' WHERE task_id=?", (task_id,))
+        elif action == "recover":
+            if current["state"] != "interrupted":
+                raise ValueError("Conversation does not need recovery")
+            conn.execute("UPDATE conversations SET state='opening',runtime_state=CASE WHEN runtime_state='finalize_failed' THEN 'finalizing' ELSE runtime_state END,error=NULL WHERE task_id=?", (task_id,))
+        else:
+            raise ValueError("Unknown conversation action")
+    return row(task_id)
+
+
+def command(args, check=True):
+    return subprocess.run(args, capture_output=True, text=True, timeout=20, check=check)
+
+
+def unit(task_id, component):
+    location(task_id)  # Validate before constructing unit names.
+    return f"ai-chat-{component}-{task_id}"
+
+
+def active(task_id, component):
+    return command(["systemctl", "--user", "is-active", unit(task_id, component)], False).stdout.strip() in {"active", "activating"}
+
+
+def launch_unit(task_id, component, argv, restart=False):
+    if active(task_id, component):
+        return
+    command(["systemd-run", "--user", "--collect", "--unit=" + unit(task_id, component),
+             "--setenv=AI_MANAGER_DATA=" + str(db.DATA_DIR),
+             "--setenv=PATH=" + os.environ.get("PATH", ""),
+             "--property=UMask=0077", "--property=Restart=" + ("on-failure" if restart else "no"),
+             "--property=RestartSec=3", *argv])
+
+
+def launch(task_id):
+    launch_unit(task_id, "controller", [sys.executable, str(HERE / "conversations.py"), "controller", task_id], restart=True)
+
+
+def sweep():
+    for current in db.many("SELECT * FROM conversations WHERE state!='closed'"):
+        task_id = current["task_id"]
+        try:
+            if current["state"] in {"opening", "closing"}:
+                launch(task_id)
+            elif current["state"] == "open" and not active(task_id, "controller"):
+                launch(task_id)  # Reconnect; controller never reruns an accepted turn.
+        except Exception as exc:
+            set_state(task_id, error=str(exc)[-2000:])
+
+
+class RpcError(RuntimeError):
+    pass
+
+
+class Rpc:
+    def __init__(self, path, notify):
+        self.ws = unix_connect(str(path), open_timeout=5)
+        self.serial = 0
+        self.notify = notify
+        self.call("initialize", {"clientInfo": {"name": "ai_manager", "version": "1"},
+                                 "capabilities": {"experimentalApi": True}})
+        self.ws.send(json.dumps({"method": "initialized"}))
+
+    def call(self, method, params):
+        self.serial += 1
+        expected = self.serial
+        self.ws.send(json.dumps({"id": expected, "method": method, "params": params}))
+        end = time.monotonic() + 30
+        while time.monotonic() < end:
+            event = json.loads(self.ws.recv(timeout=max(.1, end - time.monotonic())))
+            if event.get("id") == expected:
+                if "error" in event:
+                    raise RpcError(json.dumps(event["error"], ensure_ascii=False))
+                return event["result"]
+            self.handle(event)
+        raise TimeoutError(method)
+
+    def handle(self, event):
+        if "method" in event and "id" in event:
+            # No automatic approval of unrecognized server requests.
+            self.ws.send(json.dumps({"id": event["id"], "error": {"code": -32601, "message": "Use the terminal for this request"}}))
+        elif "method" in event:
+            self.notify(event)
+
+    def poll(self):
+        try:
+            self.handle(json.loads(self.ws.recv(timeout=.25)))
+        except TimeoutError:
+            pass
+
+
+def hook_config():
+    command_text = shlex.join([sys.executable, str(HERE / "conversation_hook.py")])
+    return '{UserPromptSubmit=[{hooks=[{type="command",command=' + json.dumps(command_text) + ',timeout=600}]}]}'
+
+
+def trust_config(rpc, cwd):
+    hooks = rpc.call("hooks/list", {"cwds": [cwd]})["data"][0]["hooks"]
+    expected = shlex.join([sys.executable, str(HERE / "conversation_hook.py")])
+    selected = [h for h in hooks if h.get("source") == "sessionFlags" and h.get("command") == expected]
+    if len(selected) != 1:
+        raise RuntimeError("Required workspace hook was not discovered")
+    return {"hooks.state": {h["key"]: {"trusted_hash": h["currentHash"]} for h in selected}}
+
+
+def release(task_id):
+    with db.connect() as conn:
+        conn.execute("DELETE FROM workspace_locks WHERE task_id=?", (task_id,))
+
+
+def start_terminal(task_id, thread_id):
+    path = location(task_id)
+    if terminal_alive(task_id):
+        return
+    launch_unit(task_id, "terminal", [sys.executable, str(HERE / "conversations.py"), "terminal", task_id])
+    for _ in range(40):
+        if terminal_alive(task_id):
+            return
+        time.sleep(.1)
+    raise RuntimeError("tmux terminal failed to start")
+
+
+def terminal_main(task_id):
+    path = location(task_id)
+    task = db.one("SELECT * FROM tasks WHERE id=?", (task_id,))
+    config_file = path / "tmux.conf"
+    config_file.write_text("set -g remain-on-exit on\nset -g history-limit 10000\n")
+    argv = ["codex", "resume", "--remote", "unix://" + str(path / "codex.sock"), task["thread_codex"], "--no-alt-screen"]
+    command(["tmux", "-f", str(config_file), "-S", str(path / "tmux.sock"), "new-session", "-d",
+             "-s", f"ai-task-{task_id}", "-c", task["cwd"], shlex.join(argv)])
+    while terminal_alive(task_id):
+        time.sleep(1)
+
+
+def stop_runtime(task_id):
+    for component in ("terminal", "server"):
+        command(["systemctl", "--user", "stop", unit(task_id, component)], False)
+
+
+class Controller:
+    def __init__(self, task_id):
+        self.task_id = task_id
+        self.task = db.one("SELECT * FROM tasks WHERE id=?", (task_id,))
+        self.rpc = None
+        self.finished = []
+        from runner import TaskProgress
+        self.reporter = TaskProgress(lambda message: db.event(task_id, "progress", message))
+
+    def notify(self, event):
+        params = event.get("params", {})
+        if params.get("threadId") != self.task.get("thread_codex"):
+            return
+        name = event["method"]
+        task_id = self.task_id
+        if name == "turn/started":
+            turn_id = params["turn"]["id"]
+            if row(task_id)["state"] not in {"closing", "closed"}:
+                set_state(task_id, runtime_state="running", turn_id=turn_id)
+                task_state(task_id, "running")
+        elif name == "item/completed":
+            item = params["item"]
+            role = "assistant" if item.get("type") == "agentMessage" else "user" if item.get("type") == "userMessage" else None
+            if role:
+                text = item.get("text", "") if role == "assistant" else "\n".join(x.get("text", "") for x in item.get("content", []) if x.get("type") == "text")
+                with db.connect() as conn:
+                    conn.execute("INSERT OR IGNORE INTO conversation_messages(task_id,client_id,role,text,state,turn_id,item_id,created_at) VALUES (?,?,?,?,?,?,?,?)",
+                                 (task_id, "codex:" + item["id"], role, text, "received", params.get("turnId"), item["id"], db.now()))
+                if role == "assistant":
+                    from runner import clean_output
+                    self.reporter.report(text)
+                    cleaned = clean_output(text)
+                    task_state(task_id, "running", cleaned)
+        elif name == "turn/completed":
+            turn = params["turn"]
+            self.finished.append(turn)
+            set_state(task_id, runtime_state="finalizing")
+            db.event(task_id, "result", json.dumps(turn, ensure_ascii=False)[:40000])
+
+    def reconcile_history(self):
+        try:
+            thread = self.rpc.call("thread/read", {"threadId": self.task["thread_codex"], "includeTurns": True})["thread"]
+        except RpcError:
+            thread = self.rpc.call("thread/resume", {"threadId": self.task["thread_codex"], "excludeTurns": False})["thread"]
+        # New CLI versions paginate turn history.
+        turns = thread.get("turns", [])
+        if not turns:
+            cursor = None
+            while True:
+                params = {"threadId": self.task["thread_codex"], "limit": 100, "itemsView": "full", "sortDirection": "asc"}
+                if cursor:
+                    params["cursor"] = cursor
+                try:
+                    page = self.rpc.call("thread/turns/list", params)
+                except RpcError:
+                    if not turns:
+                        raise
+                    break
+                turns += page["data"]
+                cursor = page.get("nextCursor")
+                if not cursor:
+                    break
+        for turn in turns:
+            for item in turn.get("items", []):
+                self.notify({"method": "item/completed", "params": {"threadId": thread["id"], "turnId": turn["id"], "item": item}})
+        # Resolve messages whose transport result was uncertain by exact user text.
+        user_items = [(t["id"], i) for t in turns for i in t.get("items", []) if i.get("type") == "userMessage"]
+        with db.connect() as conn:
+            for msg in conn.execute("SELECT * FROM conversation_messages WHERE task_id=? AND state='submitting'", (self.task_id,)).fetchall():
+                marker = f"[AI Manager message {msg['client_id']}]"
+                matches = [(tid, item) for tid, item in user_items if any(marker in x.get("text", "") for x in item.get("content", []))]
+                if matches:
+                    conn.execute("UPDATE conversation_messages SET state='submitted',turn_id=? WHERE id=?", (matches[0][0], msg["id"]))
+                else:
+                    conn.execute("UPDATE conversation_messages SET state='uncertain' WHERE id=?", (msg["id"],))
+        active_turn = next((t for t in turns if t["status"] == "inProgress"), None)
+        if active_turn:
+            set_state(self.task_id, runtime_state="running", turn_id=active_turn["id"])
+            task_state(self.task_id, "running")
+        elif row(self.task_id)["runtime_state"] in {"running", "finalizing", "interrupt_requested", "finalize_failed"}:
+            last = turns[-1] if turns else None
+            if last:
+                self.finished.append(last)
+            else:
+                set_state(self.task_id, runtime_state="idle", turn_id=None)
+                release(self.task_id)
+        else:
+            set_state(self.task_id, runtime_state="idle", turn_id=None)
+            task_state(self.task_id, "waiting_input")
+            release(self.task_id)
+
+    def open(self):
+        task_id = self.task_id
+        path = location(task_id)
+        path.mkdir(parents=True, exist_ok=True, mode=0o700)
+        if row(task_id)["state"] == "opening" and not active(task_id, "server"):
+            version = command(["codex", "--version"]).stdout.strip()
+            if not version.endswith(CODEX_VERSION):
+                raise RuntimeError(f"Codex version mismatch: expected {CODEX_VERSION}, got {version}")
+            launch_unit(task_id, "server", ["codex", "app-server", "--listen", "unix://" + str(path / "codex.sock"), "-c", "hooks=" + hook_config()])
+        if not active(task_id, "server"):
+            raise RuntimeError("Codex server stopped; recover conversation explicitly")
+        for _ in range(60):
+            try:
+                self.rpc = Rpc(path / "codex.sock", self.notify)
+                break
+            except (OSError, TimeoutError):
+                time.sleep(.25)
+        if not self.rpc:
+            raise RuntimeError("Codex server connection failed")
+        config = trust_config(self.rpc, self.task["cwd"])
+        hooks = self.rpc.call("hooks/list", {"cwds": [self.task["cwd"]]})["data"][0]["hooks"]
+        if any(h.get("source") == "sessionFlags" and h.get("trustStatus") != "trusted" for h in hooks):
+            self.rpc.ws.close()
+            command(["systemctl", "--user", "stop", unit(task_id, "server")])
+            state = config["hooks.state"]
+            state_toml = "{" + ",".join(json.dumps(k) + "={trusted_hash=" + json.dumps(v["trusted_hash"]) + "}" for k, v in state.items()) + "}"
+            launch_unit(task_id, "server", ["codex", "app-server", "--listen", "unix://" + str(path / "codex.sock"), "-c", "hooks=" + hook_config(), "-c", "hooks.state=" + state_toml])
+            for _ in range(60):
+                try:
+                    self.rpc = Rpc(path / "codex.sock", self.notify)
+                    break
+                except (OSError, TimeoutError):
+                    time.sleep(.25)
+            verified = self.rpc.call("hooks/list", {"cwds": [self.task["cwd"]]})["data"][0]["hooks"]
+            if not any(h.get("source") == "sessionFlags" and h.get("trustStatus") == "trusted" for h in verified):
+                raise RuntimeError("Workspace hook could not be trusted")
+        if self.task.get("codex_effort"):
+            config["model_reasoning_effort"] = self.task["codex_effort"]
+        params = {"cwd": self.task["cwd"], "approvalPolicy": "never", "sandbox": "read-only" if self.task.get("plan_only") else "danger-full-access", "config": config}
+        if self.task.get("codex_model"):
+            params["model"] = self.task["codex_model"]
+        was_existing = bool(self.task.get("thread_codex"))
+        if was_existing:
+            params["threadId"] = self.task["thread_codex"]
+            params["excludeTurns"] = True
+            self.rpc.call("thread/resume", params)
+        else:
+            params["developerInstructions"] = "Use the same conversation for subsequent user updates. Do not repeat completed operations."
+            thread = self.rpc.call("thread/start", params)["thread"]
+            self.task["thread_codex"] = thread["id"]
+            with db.connect() as conn:
+                conn.execute("UPDATE tasks SET thread_codex=? WHERE id=?", (thread["id"], task_id))
+        with db.connect() as conn:
+            conn.execute("UPDATE conversations SET state='open',error=NULL WHERE task_id=? AND state!='closing'", (task_id,))
+        if row(task_id)["state"] == "closing":
+            return
+        if was_existing:
+            self.reconcile_history()
+        else:
+            set_state(task_id, runtime_state="idle", turn_id=None)
+        # A new thread has no rollout until its initial turn starts.
+        if was_existing:
+            start_terminal(task_id, self.task["thread_codex"])
+
+    def dispatch(self):
+        task_id = self.task_id
+        current = row(task_id)
+        if current["state"] != "open" or current["runtime_state"] not in {"idle", "running"}:
+            return
+        msg = db.one("SELECT * FROM conversation_messages WHERE task_id=? AND state='queued' ORDER BY id LIMIT 1", (task_id,))
+        if not msg:
+            return
+        with db.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if conn.execute("SELECT state FROM conversations WHERE task_id=?", (task_id,)).fetchone()["state"] != "open":
+                return
+            if not db.acquire_workspace(conn, task_id, self.task["cwd"]):
+                task_state_pending = True
+            else:
+                task_state_pending = False
+                conn.execute("UPDATE conversation_messages SET state='submitting' WHERE id=? AND state='queued'", (msg["id"],))
+        if task_state_pending:
+            task_state(task_id, "queued")
+            return
+        # Initial backup is performed under the workspace lock before starting AI.
+        if msg["client_id"] == "initial" and self.task["backup"] and not self.task["github_url"]:
+            import backup
+            try:
+                url, skipped, count = backup.snapshot(task_id, self.task["cwd"], "before")
+            except Exception:
+                # No Codex request has been sent yet; this input can safely remain queued.
+                with db.connect() as conn:
+                    conn.execute("UPDATE conversation_messages SET state='queued' WHERE id=?", (msg["id"],))
+                release(task_id)
+                raise
+            self.task["github_url"] = url
+            with db.connect() as conn:
+                conn.execute("UPDATE tasks SET github_url=? WHERE id=?", (url, task_id))
+            db.event(task_id, "backup", f"工作前備份：{count} 個檔案")
+        text = f"[AI Manager message {msg['client_id']}]\n{msg['text']}"
+        if msg["client_id"] == "initial":
+            from runner import task_prompt, PROGRESS_INSTRUCTION
+            text = f"[AI Manager message initial]\n" + task_prompt(task_id, msg["text"]) + PROGRESS_INSTRUCTION
+        params = {"threadId": self.task["thread_codex"], "input": [{"type": "text", "text": text}]}
+        try:
+            if current["runtime_state"] == "running":
+                params["expectedTurnId"] = current["turn_id"]
+                try:
+                    result = self.rpc.call("turn/steer", params)
+                    turn_id = result["turnId"]
+                except RpcError:
+                    # Only a confirmed end-of-turn allows fallback; don't hide other failures.
+                    state = self.rpc.call("thread/read", {"threadId": self.task["thread_codex"]})["thread"]["status"]["type"]
+                    if state != "idle":
+                        raise
+                    with db.connect() as conn:
+                        conn.execute("UPDATE conversation_messages SET state='queued' WHERE id=?", (msg["id"],))
+                    return
+            else:
+                result = self.rpc.call("turn/start", params)
+                turn_id = result["turn"]["id"]
+            with db.connect() as conn:
+                conn.execute("UPDATE conversation_messages SET state='submitted',turn_id=? WHERE id=?", (turn_id, msg["id"]))
+            set_state(task_id, runtime_state="running", turn_id=turn_id)
+            task_state(task_id, "running")
+            if row(task_id)["state"] == "open":
+                start_terminal(task_id, self.task["thread_codex"])
+        except RpcError as exc:
+            with db.connect() as conn:
+                conn.execute("UPDATE conversation_messages SET state='failed' WHERE id=?", (msg["id"],))
+            db.event(task_id, "error", str(exc))
+            if current["runtime_state"] == "idle":
+                release(task_id)
+        # Transport exceptions leave 'submitting'; reconnect resolves against history.
+
+    def finalize(self, turn):
+        task_id = self.task_id
+        if row(task_id)["state"] == "closing":
+            return
+        set_state(task_id, runtime_state="finalizing")
+        task = db.one("SELECT * FROM tasks WHERE id=?", (task_id,))
+        try:
+            if turn["status"] == "completed" and task["review"]:
+                from runner import run_ai, task_prompt
+                review, _ = run_ai(task_id, "codex", task_prompt(task_id, task["prompt"], "Review actual files. Do not edit.\n" + task["output"]), task["cwd"], conversation_review=True)
+                with db.connect() as conn:
+                    conn.execute("INSERT OR IGNORE INTO conversation_messages(task_id,client_id,role,text,state,turn_id,created_at) VALUES (?,?,?,?,?,?,?)",
+                                 (task_id, "review:" + turn["id"], "assistant", "Codex 審查：\n" + review, "received", turn["id"], db.now()))
+            if task["backup"]:
+                import backup
+                backup.snapshot(task_id, task["cwd"], "after")
+            error = json.dumps(turn.get("error"), ensure_ascii=False) if turn.get("error") else None
+            task_state(task_id, "waiting_input", error=error)
+            set_state(task_id, runtime_state="idle", turn_id=None, error=error)
+            db.event(task_id, "finished", "本回合完成，等待下一則訊息" if turn["status"] == "completed" else "本回合已中止或失敗，對話仍保留")
+            release(task_id)
+        except Exception as exc:
+            set_state(task_id, runtime_state="finalize_failed", error=str(exc))
+            task_state(task_id, "paused", error=str(exc))
+            # Hold the lock until recovery or close; don't mark this round complete.
+            raise
+
+    def close(self):
+        task_id = self.task_id
+        current = row(task_id)
+        if self.rpc and current["turn_id"]:
+            try:
+                self.rpc.call("turn/interrupt", {"threadId": self.task["thread_codex"], "turnId": current["turn_id"]})
+            except Exception:
+                pass
+        stop_runtime(task_id)
+        if active(task_id, "terminal") or active(task_id, "server"):
+            raise RuntimeError("Runtime has not stopped; close remains pending")
+        release(task_id)
+        with db.connect() as conn:
+            conn.execute("UPDATE conversation_messages SET state='canceled' WHERE task_id=? AND state IN ('queued','submitting')", (task_id,))
+        set_state(task_id, state="closed", runtime_state="stopped", turn_id=None)
+        task_state(task_id, "canceled" if current["interrupted"] else "delivered")
+        db.event(task_id, "closed", "使用者關閉 tmux／結束對話")
+
+    def run(self):
+        task_id = self.task_id
+        try:
+            if row(task_id)["state"] == "closing":
+                self.close()
+                return
+            self.open()
+            while True:
+                current = row(task_id)
+                if current["state"] == "closing":
+                    self.close()
+                    return
+                set_state(task_id, controller_seen=db.now())
+                if current["runtime_state"] == "interrupt_requested":
+                    try:
+                        self.rpc.call("turn/interrupt", {"threadId": self.task["thread_codex"], "turnId": current["turn_id"]})
+                    except RpcError:
+                        self.reconcile_history()
+                while self.finished:
+                    self.finalize(self.finished.pop(0))
+                self.dispatch()
+                self.rpc.poll()
+        except Exception as exc:
+            if row(task_id)["state"] == "closing":
+                self.close()
+                return
+            set_state(task_id, state="interrupted", error=str(exc)[-3000:])
+            task_state(task_id, "paused", error=str(exc)[-3000:])
+            db.event(task_id, "error", "對話控制中斷：" + str(exc))
+            # Keep terminal and server alive for manual intervention. No automatic replay.
+        finally:
+            if self.rpc:
+                self.rpc.ws.close()
+
+
+if __name__ == "__main__":
+    db.init()
+    if sys.argv[1] == "terminal":
+        terminal_main(sys.argv[2])
+    elif sys.argv[1] == "controller":
+        Controller(sys.argv[2]).run()

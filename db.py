@@ -33,6 +33,23 @@ def connect():
 def init():
     with connect() as db:
         db.executescript("""
+        CREATE TABLE IF NOT EXISTS conversations (
+          task_id TEXT PRIMARY KEY, state TEXT NOT NULL DEFAULT 'opening',
+          turn_id TEXT, runtime_state TEXT NOT NULL DEFAULT 'starting',
+          interrupted INTEGER NOT NULL DEFAULT 0, error TEXT,
+          controller_seen INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE TABLE IF NOT EXISTS conversation_messages (
+          id INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT NOT NULL,
+          client_id TEXT NOT NULL, role TEXT NOT NULL DEFAULT 'user',
+          text TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'queued',
+          turn_id TEXT, item_id TEXT, created_at INTEGER NOT NULL,
+          UNIQUE(task_id,client_id)
+        );
+        CREATE TABLE IF NOT EXISTS workspace_locks (
+          task_id TEXT PRIMARY KEY, cwd TEXT NOT NULL, turn_id TEXT,
+          acquired_at INTEGER NOT NULL
+        );
         CREATE TABLE IF NOT EXISTS quota_history (
           id INTEGER PRIMARY KEY AUTOINCREMENT, checked_at INTEGER NOT NULL,
           available INTEGER NOT NULL, source TEXT NOT NULL,
@@ -141,7 +158,7 @@ def event(task_id, kind, message):
 
 def create_task(title, prompt, machine, provider, cwd, discussion=False, review=False, backup=True,
                 codex_model=None, codex_effort=None, agy_model=None, agy_effort=None,
-                plan_only=False):
+                plan_only=False, interactive=False):
     task_id = secrets.token_hex(8)
     ts = now()
     with connect() as db:
@@ -152,6 +169,10 @@ def create_task(title, prompt, machine, provider, cwd, discussion=False, review=
                     codex_model, codex_effort, agy_model, agy_effort, int(plan_only), ts, ts))
         db.execute("INSERT INTO events(task_id,kind,message,created_at) VALUES(?,?,?,?)",
                    (task_id, "created", "任務已排隊", ts))
+        if interactive:
+            db.execute("INSERT INTO conversations(task_id) VALUES (?)", (task_id,))
+            db.execute("INSERT INTO conversation_messages(task_id,client_id,text,created_at) VALUES (?,?,?,?)",
+                       (task_id, "initial", prompt, ts))
     return one("SELECT * FROM tasks WHERE id=?", (task_id,))
 
 
@@ -210,10 +231,16 @@ def update(task_id, expected_version, **fields):
 def claim(machine, owner, lease_seconds=90):
     ts = now()
     with connect() as db:
-        row = db.execute("""SELECT * FROM tasks WHERE machine=? AND
+        db.execute("BEGIN IMMEDIATE")
+        candidates = db.execute("""SELECT * FROM tasks WHERE machine=? AND NOT EXISTS (SELECT 1 FROM conversations c WHERE c.task_id=tasks.id) AND
             ((status='queued') OR (status='upload_pending' AND resume_at<=?)
               OR (status='waiting_quota' AND resume_at<=?))
-            ORDER BY created_at LIMIT 1""", (machine, ts, ts)).fetchone()
+            ORDER BY created_at""", (machine, ts, ts)).fetchall()
+        row = None
+        for candidate in candidates:
+            if machine != "vps" or acquire_workspace(db, candidate["id"], candidate["cwd"]):
+                row = candidate
+                break
         if not row:
             return None
         result = db.execute("""UPDATE tasks SET status='running',lease_owner=?,lease_until=?,
@@ -242,6 +269,7 @@ def finish(task_id, owner, status, output="", error=None, resume_at=None, phase=
             (status, output, error, resume_at, phase, now(), task_id, owner))
         if result.rowcount != 1:
             raise ValueError("Task lease was lost")
+        db.execute("DELETE FROM workspace_locks WHERE task_id=?", (task_id,))
 
 
 def stale():
@@ -273,3 +301,22 @@ def quota_history(limit=50, before=None):
     items = [dict(json.loads(row["result_json"]), id=row["id"], source=row["source"])
              for row in rows[:limit]]
     return {"items": items, "next_before": items[-1]["id"] if len(rows) > limit else None}
+
+
+def overlap(left, right):
+    a, b = Path(left).resolve(), Path(right).resolve()
+    return a == b or a in b.parents or b in a.parents
+
+
+def acquire_workspace(conn, task_id, cwd, turn_id=None):
+    for lock in conn.execute("SELECT * FROM workspace_locks WHERE task_id!=?", (task_id,)):
+        if overlap(cwd, lock["cwd"]):
+            return False
+    # Also cover jobs started before this migration.
+    for task in conn.execute("SELECT id,cwd FROM tasks WHERE machine='vps' AND status='running' AND id!=? AND NOT EXISTS (SELECT 1 FROM conversations c WHERE c.task_id=tasks.id)", (task_id,)):
+        if overlap(cwd, task["cwd"]):
+            return False
+    conn.execute("INSERT INTO workspace_locks(task_id,cwd,turn_id,acquired_at) VALUES (?,?,?,?) "
+                 "ON CONFLICT(task_id) DO UPDATE SET turn_id=COALESCE(excluded.turn_id,workspace_locks.turn_id)",
+                 (task_id, str(Path(cwd).resolve()), turn_id, now()))
+    return True

@@ -9,6 +9,7 @@ import time
 import db
 import quota
 import workflows
+import conversations
 
 
 def unit_active(task_id):
@@ -19,14 +20,22 @@ def unit_active(task_id):
 
 def reconcile():
     for task in db.stale():
+        if db.one("SELECT task_id FROM conversations WHERE task_id=?", (task["id"],)):
+            continue
         if task["machine"] == "vps" and unit_active(task["id"]):
             continue
         try:
             db.update(task["id"], task["version"], status="queued", lease_owner=None,
                       lease_until=None, error="執行程序中斷；恢復前將重新檢查工作狀態")
+            conversations.release(task["id"])
             db.event(task["id"], "recovered", "偵測到執行程序中斷，已重新排隊")
         except ValueError:
             pass
+
+    for lock in db.many("SELECT l.task_id FROM workspace_locks l JOIN tasks t ON t.id=l.task_id "
+                        "WHERE t.status!='running' AND NOT EXISTS (SELECT 1 FROM conversations c WHERE c.task_id=t.id)"):
+        if not unit_active(lock["task_id"]):
+            conversations.release(lock["task_id"])
 
 
 def launch(task):
@@ -42,12 +51,10 @@ def launch(task):
 
 
 def tick():
+    conversations.sweep()
     reconcile()
     workflows.advance_projects()
     workflows.tick_schedules()
-    running = db.one("SELECT id FROM tasks WHERE machine='vps' AND status='running' LIMIT 1")
-    if running:
-        return
     due = db.one("SELECT * FROM tasks WHERE machine='vps' AND status='waiting_quota' AND resume_at<=? ORDER BY created_at LIMIT 1", (db.now(),))
     if due:
         try:

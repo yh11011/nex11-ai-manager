@@ -115,7 +115,7 @@ def cli_command(provider: str, cwd: str, thread_id: str | None,
     return command
 
 
-def run_ai(task_id: str, provider: str, prompt: str, cwd: str, thread_id: str | None = None):
+def run_ai(task_id: str, provider: str, prompt: str, cwd: str, thread_id: str | None = None, *, conversation_review=False):
     settings = db.one("SELECT codex_model,codex_effort,agy_model,agy_effort FROM tasks WHERE id=?", (task_id,))
     command = cli_command(provider, cwd, thread_id,
                           settings[f"{provider}_model"], settings[f"{provider}_effort"])
@@ -162,7 +162,7 @@ def run_ai(task_id: str, provider: str, prompt: str, cwd: str, thread_id: str | 
                     if provider == "codex":
                         if item.get("type") == "thread.started":
                             thread_id = item.get("thread_id") or thread_id
-                            if thread_id:
+                            if thread_id and not conversation_review:
                                 updated(task_id, thread_codex=thread_id)
                         if item.get("type") == "item.completed" and item.get("item", {}).get("type") == "agent_message":
                             text_parts.append(item["item"].get("text", ""))
@@ -184,7 +184,12 @@ def run_ai(task_id: str, provider: str, prompt: str, cwd: str, thread_id: str | 
                 except (json.JSONDecodeError, KeyError, TypeError):
                     append(task_id, "raw", line.rstrip())
         if time.time() - last_heartbeat > 15:
-            if not db.heartbeat(task_id, f"runner:{task_id}"):
+            if conversation_review:
+                state = db.one("SELECT state FROM conversations WHERE task_id=?", (task_id,))
+                alive = state is not None and state["state"] == "open"
+            else:
+                alive = db.heartbeat(task_id, f"runner:{task_id}")
+            if not alive:
                 proc.terminate()
                 raise RuntimeError("Task canceled or lease lost")
             last_heartbeat = time.time()
@@ -322,6 +327,9 @@ def execute(task_id: str, owner: str | None = None):
                 db.finish(task_id, owner, "paused", error=message)
             except ValueError:
                 pass
+    finally:
+        with db.connect() as conn:
+            conn.execute("DELETE FROM workspace_locks WHERE task_id=?", (task_id,))
 
 
 if __name__ == "__main__":
