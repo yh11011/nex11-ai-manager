@@ -24,6 +24,9 @@ class TaskStateTests(unittest.TestCase):
         db.DATA_DIR = Path(self.temp.name)
         db.DB_PATH = db.DATA_DIR / "tasks.sqlite3"
         db.init()
+        self.title_mock = mock.patch('task_titles.generate_title', side_effect=lambda prompt: '檢查部署流程')
+        self.title_mock.start()
+        self.addCleanup(self.title_mock.stop)
         self.client = TestClient(app)
         token = jwt.encode({"sub": "1", "username": "yh"}, os.environ["JWT_SECRET_KEY"], algorithm="HS256")
         self.client.cookies.set("ai_session", token)
@@ -134,6 +137,25 @@ class TaskStateTests(unittest.TestCase):
             self.assertEqual(self.client.post(prefix + "/conversation/close", json={}).json()["state"], "closing")
             self.assertEqual(self.client.post(prefix + "/messages", json={"text": "Late", "client_id": "two"}).status_code, 409)
             self.assertEqual(len(self.client.get(prefix + "/conversation").json()["messages"]), 2)
+
+    def test_optional_title_consistent_across_creation_routes(self):
+        with tempfile.TemporaryDirectory() as cwd, mock.patch('task_titles.generate_title', return_value='修正後續對話回傳') as generate:
+            settings = {'prompt': '請修正第一輪完成後新訊息未顯示的問題', 'machine': 'vps',
+                        'provider': 'codex', 'cwd': cwd, 'backup': False}
+            for title in (None, '', '   '):
+                payload = dict(settings)
+                if title is not None:
+                    payload['title'] = title
+                response = self.client.post('/ai/api/tasks', json=payload)
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertEqual(response.json()['title'], '修正後續對話回傳')
+                self.assertTrue(self.client.get('/ai/api/tasks/' + response.json()['id']).json()['interactive'])
+            manual = self.client.post('/ai/api/tasks', json={**settings, 'title': '自訂標題', 'interactive': False}).json()
+            self.assertEqual(manual['title'], '自訂標題')
+            preset = db.save_ai_preset('default', 'codex', 'vps', backup=False, is_default=True)
+            quick = self.client.post('/ai/api/tasks/from-preset', json={'prompt': settings['prompt'], 'cwd': cwd}).json()
+            self.assertEqual(quick['title'], '修正後續對話回傳')
+            self.assertEqual(generate.call_count, 4)
 
     def test_claim_version_and_completion(self):
         with tempfile.TemporaryDirectory() as cwd:

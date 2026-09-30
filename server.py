@@ -130,7 +130,7 @@ def me(_=Depends(owner)):
 
 
 class TaskIn(BaseModel):
-    title: str = Field(min_length=1, max_length=180)
+    title: str | None = Field(default=None, max_length=180)
     prompt: str = Field(min_length=1, max_length=60000)
     machine: str = Field(min_length=1, max_length=80)
     provider: str = Field(pattern="^(codex|agy|both)$")
@@ -272,7 +272,7 @@ def create_task_from_preset(body: QuickTaskIn, _=Depends(owner)):
     prompt = body.prompt.strip()
     if not prompt:
         raise HTTPException(400, "Task description is required")
-    title = (body.title or "").strip() or " ".join(prompt.split())[:80]
+    title = body.title
     validate_ai_settings(preset["codex_model"], preset["codex_effort"])
     validate_destination(preset["machine"], body.cwd)
     return db.create_task(title, prompt, preset["machine"], preset["provider"], body.cwd,

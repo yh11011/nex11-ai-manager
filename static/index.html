@@ -26,6 +26,8 @@
     @media(max-width:650px){#app.ready{display:block}.sidebar{border-right:0;border-bottom:1px solid var(--border);padding:14px 16px;gap:12px}.brand{padding:0}.side-nav{display:flex;gap:5px;overflow:auto}.nav-button{width:auto;padding:8px 10px;white-space:nowrap}.side-section{border-top:1px solid var(--border);padding-top:10px}.side-heading{margin-bottom:5px}.task-list{display:flex;max-height:none;overflow:auto}.task{min-width:180px;max-width:230px}.sidebar-bottom{display:block}.quota-box{padding:10px 2px 0}.topbar{height:58px;padding:0 17px}.topbar-label{display:none}.workspace{padding:27px 16px 55px}.page-head,.detail-title-row{display:block}.page-head>.primary,.detail-title-row>.secondary{margin-top:18px}.field-grid{grid-template-columns:1fr}.section-card{padding:20px}.inline-form{display:block}.inline-form button{margin-top:9px;width:100%}.login-card{padding:27px}.login-card .brand{margin-bottom:38px}}
     @media(max-width:650px){.create-error:not([hidden]){position:fixed;bottom:14px;left:14px;right:14px;z-index:20;background:var(--surface);box-shadow:0 8px 25px rgba(0,0,0,.13);margin:0}}
     @media(max-width:650px){.wizard-steps{overflow:auto;white-space:nowrap}.wizard-steps button{flex:none}.wizard-actions button{flex:1}.preset-select-row{display:block}.preset-select-row button{margin-top:8px;width:100%}}
+      .category-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}.title-card{display:block;width:100%;padding:12px;border:1px solid var(--border);border-radius:10px;background:var(--soft);color:var(--text);text-align:left;margin:8px 0;overflow-wrap:anywhere}.category-grid h3{margin-top:8px}.category-grid details summary{cursor:pointer}@media(max-width:650px){.category-grid{grid-template-columns:1fr}}
+    .stats-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(125px,1fr));gap:12px;margin-bottom:20px}.stat{padding:16px}.stat strong{display:block;font-size:1.8rem}.dashboard-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px}.dashboard-grid .wide{grid-column:1/-1}.console-task{border-bottom:1px solid var(--border);padding:14px 0;overflow-wrap:anywhere}.console-task:last-child{border-bottom:0}.console-task button{font-weight:650;text-align:left}.overview-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px}.overview-grid dt{color:var(--muted);font-size:.78rem}.overview-grid dd{margin:0;overflow-wrap:anywhere;font-size:.88rem}.flow{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:16px}.flow span{background:var(--soft);padding:5px 10px;border-radius:8px;font-size:.82rem}.flow span:not(:first-child)::before{content:"→ ";color:var(--muted)}.flow .current{border:1px solid var(--focus);font-weight:700}@media(max-width:650px){.dashboard-grid{grid-template-columns:1fr}}
   </style>
 </head>
 <body>
@@ -64,7 +66,8 @@
     <main class="main">
       <div class="topbar"><span class="topbar-label">工作空間 <span aria-hidden="true">/</span> <span id="viewLabel">任務總覽</span></span><div class="topbar-actions"><button id="themeToggle" class="secondary icon-button" type="button" aria-label="切換色彩主題" title="切換色彩主題"></button><button id="topCreate" class="primary" type="button">＋ 新增任務</button></div></div>
       <div class="workspace">
-        <section id="detailView" class="view">
+        <section id="dashboardView" class="view"><div class="page-head"><div><div class="eyebrow">AI WORK CONSOLE</div><h1>工作控制台</h1><p id="dashboardFreshness">正在取得工作狀態</p></div></div><div id="dashboardStats" class="stats-grid"></div><div class="dashboard-grid"><section class="card section-card wide"><h2>任務總覽</h2><div id="taskCategories" class="category-grid"></div><details><summary>完整任務列表與狀態</summary><div id="activeTasks"></div></details></section><section class="card section-card"><h2>執行機器</h2><div id="machineSummary"></div></section><section class="card section-card"><h2>專案與排程</h2><div id="workflowSummary"></div><button id="dashboardProjects" class="text-button" type="button">管理專案 ↗</button><br><button id="dashboardSchedules" class="text-button" type="button">管理排程 ↗</button></section></div></section>
+        <section id="detailView" class="view" hidden>
           <div id="emptyState" class="card empty-state">
             <div><div class="empty-icon" aria-hidden="true">✦</div><h2>從一個任務開始</h2><p>建立任務，或從左側清單選擇任務，查看進度與成果。</p><button id="emptyCreate" class="primary" type="button">建立第一個任務</button></div>
           </div>
@@ -75,10 +78,11 @@
               <div id="detailMeta" class="detail-meta"></div><div id="github"></div>
             </div>
             <div class="content-grid">
+              <section class="card section-card"><h2>Overview · 執行設定</h2><dl id="taskOverview" class="overview-grid"></dl><p id="taskHealth" class="muted"></p></section>
               <section class="card section-card content-block"><h2>任務要求</h2><div class="rule"></div><p id="detailPrompt" class="prompt-text"></p></section>
-              <section id="conversationPanel" class="card section-card content-block wide" hidden><h2>對話</h2><p id="conversationState" class="muted"></p><div id="conversationMessages" class="event-list"></div><details><summary>SSH 人工接手</summary><p>網頁與終端共用同一個對話，可同時操作。</p><pre id="attachCommand"></pre><button id="copyAttach" type="button">複製接手指令</button></details></section>
-              <section class="card section-card content-block"><h2>成果</h2><p class="muted">任務完成後的回覆與錯誤訊息</p><pre id="output"></pre></section>
-              <section class="card section-card content-block wide"><h2>執行紀錄</h2><p class="muted">計畫、實作、驗證、部署，以及各階段的重要進展</p><div id="events" class="event-list" aria-live="polite"></div><details><summary>技術紀錄</summary><div id="technicalEvents" class="event-list"></div></details></section>
+              <section id="conversationPanel" class="card section-card content-block wide" hidden><h2>對話</h2><p id="conversationState" class="muted"></p><button id="latestConversation" class="text-button" type="button">查看最新回覆 ↓</button><div id="conversationMessages" class="event-list" tabindex="0" aria-label="任務對話" aria-live="polite"></div><details><summary>SSH 人工接手</summary><p>網頁與終端共用同一個對話，可同時操作。</p><pre id="attachCommand"></pre><button id="copyAttach" type="button">複製接手指令</button></details></section>
+              <section class="card section-card content-block"><h2>成果</h2><p class="muted">任務完成後的回覆與錯誤訊息</p><pre id="output"></pre><div id="taskErrorPanel" hidden><h3>錯誤</h3><pre id="taskError"></pre></div></section>
+              <section class="card section-card content-block wide"><h2>執行紀錄</h2><p class="muted">計畫、實作、驗證、部署，以及各階段的重要進展</p><div id="taskFlow" class="flow" aria-label="任務流程"></div><div id="events" class="event-list" aria-live="polite"></div><details><summary>技術紀錄</summary><div id="technicalEvents" class="event-list"></div></details></section>
               <section class="card section-card content-block wide">
                 <h2 id="messageTitle">補充要求</h2><p id="messageHelp" class="muted">對目前任務提供後續指示。</p>
                 <form id="commentForm"><label for="comment">訊息</label><textarea id="comment" class="comment-area" placeholder="輸入補充內容…"></textarea><div class="form-actions"><button class="primary">送出更新</button></div></form>
@@ -257,16 +261,17 @@
   </div>
 <script>
 
-let selected=null,lastEvent=0;
+let selected=null,lastEvent=0,detailGeneration=0,refreshing=false;
+let observedEvents=[];
 const $=id=>document.getElementById(id);
 const statusLabels={waiting_input:'等待回覆',queued:'等待中',claimed:'已領取',running:'執行中',waiting_review:'待確認',delivered:'已交付',failed:'失敗',canceled:'已取消',paused:'已暫停'};
 function setView(view){
-  for(const [name,id] of Object.entries({tasks:'detailView',new:'newTaskView',create:'createView',projects:'projectsView',schedules:'schedulesView',usage:'usageView',settings:'settingsView',devices:'devices'}))$(id).hidden=name!==view;
+  for(const [name,id] of Object.entries({tasks:'dashboardView',detail:'detailView',new:'newTaskView',create:'createView',projects:'projectsView',schedules:'schedulesView',usage:'usageView',settings:'settingsView',devices:'devices'}))$(id).hidden=name!==view;
   for(const [name,id] of Object.entries({tasks:'navTasks',new:'navCreate',schedules:'navSchedules',usage:'navUsage',settings:'navSettings',devices:'navDevices'})){
-    $(id).classList.toggle('active',name===view||(name==='new'&&['create','projects'].includes(view)));
-    $(id).setAttribute('aria-current',name===view||(name==='new'&&['create','projects'].includes(view))?'page':'false');
+    $(id).classList.toggle('active',name===view||(name==='tasks'&&view==='detail')||(name==='new'&&['create','projects'].includes(view)));
+    $(id).setAttribute('aria-current',name===view||(name==='tasks'&&view==='detail')||(name==='new'&&['create','projects'].includes(view))?'page':'false');
   }
-  $('viewLabel').textContent={tasks:'任務總覽',new:'新增任務',create:'建立任務',projects:'完整專案',schedules:'定期任務',usage:'用量紀錄',settings:'設定',devices:'裝置與 CLI'}[view];
+  $('viewLabel').textContent={tasks:'工作控制台',detail:'任務詳情',new:'新增任務',create:'建立任務',projects:'完整專案',schedules:'定期任務',usage:'用量紀錄',settings:'設定',devices:'裝置與 CLI'}[view];
   history.replaceState(null,'','#'+view);
   $('error').textContent='';
   window.scrollTo(0,0);
@@ -346,10 +351,6 @@ for(const id of ['cwd','projectCwd','scheduleCwd']){
 $('machine').addEventListener('change',()=>loadWorkspace('cwd',$('machine').value).catch(msg));
 $('projectMachine').addEventListener('change',()=>loadWorkspace('projectCwd',$('projectMachine').value).catch(msg));
 $('schedulePreset').addEventListener('change',()=>loadWorkspace('scheduleCwd',presets.find(p=>p.id===$('schedulePreset').value)?.machine||'vps').catch(msg));
-function taskTitle(){
-  const prompt=$('taskPrompt').value.trim();
-  return $('taskTitle').value.trim()||preview(prompt,80);
-}
 function selectedModel(provider){
   if($(provider+'Settings').hidden)return null;
   const value=$(provider+'Model').value;
@@ -453,7 +454,7 @@ function updateQuickPreset(){
 }
 function updateReview(){
   const form=$('taskForm'),prompt=$('taskPrompt').value.trim(),cwd=$('cwd').value.trim();
-  $('reviewTitle').textContent=taskTitle()||'未填寫';
+  $('reviewTitle').textContent=$('taskTitle').value.trim()||'發布時由 AI 產生';
   $('reviewPrompt').textContent=prompt?preview(prompt):'未填寫';
   $('reviewProvider').textContent=$('provider').selectedOptions[0]?.textContent||'未選擇';
   $('reviewMachine').textContent=$('machine').selectedOptions[0]?.textContent||'未選擇';
@@ -680,7 +681,7 @@ async function customPublish(){
   button.disabled=true;button.textContent='發布中…';createError('');
   try{
     const task=await api('/tasks','POST',
-      {title:taskTitle(),prompt:$('taskPrompt').value.trim(),...taskSettingsPayload(),
+      {title:$('taskTitle').value.trim()||null,prompt:$('taskPrompt').value.trim(),...taskSettingsPayload(),
        discussion:$('provider').value==='both'});
     await finishCreatedTask(task);
   }catch(error){
@@ -864,9 +865,76 @@ $('scheduleForm').onsubmit=async event=>{event.preventDefault();try{
   await api('/schedules','POST',{title:$('scheduleTitle').value.trim(),prompt:$('schedulePrompt').value.trim(),cron:$('scheduleCron').value.trim(),timezone:$('scheduleZone').value.trim(),preset_id:$('schedulePreset').value,cwd:$('scheduleCwd').value.trim()});
   $('scheduleForm').reset();$('scheduleZone').value='Asia/Taipei';await loadSchedules();
 }catch(error){msg(error)}};
+const dateText=value=>value?new Date(value*1000).toLocaleString():'—';
+function taskHealth(t){
+  if(t.status==='running'&&t.lease_until&&t.lease_until<Date.now()/1000)return '租約已過期，等待系統復原；請檢查執行機器';
+  if(t.status==='waiting_review')return '需要人工確認交付';
+  if(t.status==='waiting_input')return '等待使用者回覆';
+  if(t.status==='failed'||t.status==='paused')return '需要檢查錯誤或接續任務';
+  return `${statusLabels[t.status]||t.status} · 階段 ${t.phase||'—'}`;
+}
+function githubLink(url){
+  if(!url||!url.startsWith('https://github.com/'))return null;
+  const a=document.createElement('a');a.href=url;a.target='_blank';a.rel='noopener noreferrer';a.textContent='GitHub 備份 ↗';return a;
+}
+function renderDashboard(tasks,machines,projects,schedules){
+  $('dashboardStats').replaceChildren();
+  for(const [label,states] of [['Running',['running','claimed']],['Queued',['queued']],['Needs Review',['waiting_review']],['Failed',['failed']],['Completed',['delivered','waiting_input']],['Paused',['paused']],['Canceled',['canceled']]]){
+    const card=document.createElement('div');card.className='card stat';const name=document.createElement('span'),count=document.createElement('strong');name.textContent=label;count.textContent=tasks.filter(t=>states.includes(t.status)&&(label!=='Completed'||!t.error)).length;card.append(name,count);$('dashboardStats').append(card);
+  }
+  const render=(id,items)=>{
+    $(id).replaceChildren();
+    for(const t of items){
+      const row=document.createElement('article');row.className='console-task';const button=document.createElement('button');button.className='text-button';button.textContent=t.title;button.onclick=()=>show(t.id);
+      const state=document.createElement('div');state.textContent=taskHealth(t);
+      const info=document.createElement('div');info.className='muted';info.textContent=`${t.machine} · ${t.provider} · ${t.provider==='agy'?t.agy_model||'CLI 預設':t.codex_model||'CLI 預設'} / ${t.provider==='agy'?t.agy_effort||'CLI 預設':t.codex_effort||'CLI 預設'} · attempts ${t.attempts}\n${t.cwd} · 建立 ${dateText(t.created_at)} · 更新 ${dateText(t.updated_at)}`;
+      row.append(button,state,info);const link=githubLink(t.github_url);if(link)row.append(link);$(id).append(row);
+    }
+    if(!items.length)$(id).textContent='目前沒有任務';
+  };
+  render('activeTasks',tasks);
+  const categorySignature=JSON.stringify([tasks.map(t=>[t.id,t.title,t.status,Boolean(t.error)]),projects.map(p=>[p.id,p.title,p.status])]);
+  if($('taskCategories').dataset.signature!==categorySignature){
+    $('taskCategories').dataset.signature=categorySignature;$('taskCategories').replaceChildren();
+    for(const [label,items,isProject] of [
+      ['正在執行',tasks.filter(t=>['running','claimed'].includes(t.status)),false],
+      ['我的草稿',projects.filter(p=>p.status==='draft'),true],
+      ['已完成／已交付',tasks.filter(t=>t.status==='delivered'||(t.status==='waiting_input'&&!t.error)),false]]){
+      const section=document.createElement('section'),heading=document.createElement('h3');heading.textContent=`${label} · ${items.length}`;section.append(heading);
+      const add=(parent,item)=>{const b=document.createElement('button');b.type='button';b.className='title-card';b.textContent=item.title;b.onclick=()=>{if(isProject){selectedProject=item.id;setView('projects')}else show(item.id)};parent.append(b)};
+      for(const item of items.slice(0,6))add(section,item);
+      if(!items.length){const p=document.createElement('p');p.className='muted';p.textContent='目前沒有';section.append(p)}
+      if(items.length>6){const details=document.createElement('details'),summary=document.createElement('summary');summary.textContent=`查看其餘 ${items.length-6} 筆`;details.append(summary);for(const item of items.slice(6))add(details,item);section.append(details)}
+      $('taskCategories').append(section);
+    }
+  }
+  $('machineSummary').replaceChildren();for(const m of machines){const p=document.createElement('p');p.className='muted';p.textContent=`${m.name} · ${m.disabled?'已停用':m.name==='vps'?'本機（API 可用）':m.last_seen&&Date.now()/1000-m.last_seen<=60?'最近有心跳':'未連線／心跳逾時'} · 最後回報 ${dateText(m.last_seen)} · 執行中 ${tasks.filter(t=>t.machine===m.name&&t.status==='running').length}`;$('machineSummary').append(p)}
+  $('workflowSummary').textContent=`專案 ${projects.length}（最近 200 筆） · 需要處理 ${projects.filter(p=>['awaiting_direction','needs_attention'].includes(p.status)).length} · 排程 ${schedules.length} · 啟用 ${schedules.filter(s=>s.enabled).length}`;
+  const next=schedules.filter(s=>s.enabled&&s.next_at).sort((a,b)=>a.next_at-b.next_at)[0];if(next)$('workflowSummary').textContent+=` · 下次：${next.title} ${dateText(next.next_at)}`;
+  $('dashboardFreshness').textContent='每 5 秒更新 · 最近 200 筆任務 · 最後更新 '+new Date().toLocaleTimeString();
+}
+function renderOverview(t){
+  $('taskOverview').replaceChildren();
+  for(const [label,value] of [['Attempts',t.attempts],['建立時間',dateText(t.created_at)],['更新時間',dateText(t.updated_at)],['工作目錄',t.cwd],['執行機器',t.machine],['僅計畫模式',t.plan_only?'開啟':'關閉'],['討論模式',t.discussion?'開啟':'關閉'],['AI 審查',t.review?'開啟':'關閉'],['GitHub 備份',t.backup?(t.github_url?'已有備份連結':'已啟用，尚無備份連結'):'關閉'],['租約到期',dateText(t.lease_until)],['預定接續',dateText(t.resume_at)]]){const box=document.createElement('div'),dt=document.createElement('dt'),dd=document.createElement('dd');dt.textContent=label;dd.textContent=value;box.append(dt,dd);$('taskOverview').append(box)}
+  $('taskHealth').textContent=taskHealth(t);
+}
+function renderFlow(t){
+  $('taskFlow').replaceChildren();
+  const labels=[];
+  for(const e of observedEvents){
+    const label=e.kind==='created'?'Queued':e.kind==='start'?'Started / AI running':e.kind==='backup'?'GitHub backup':e.kind==='progress'?e.message.split('：')[0]:e.kind==='finished'?(t.interactive?'回合完成':'Done'):e.kind==='approved'?'Done':null;
+    if(label&&labels.at(-1)!==label)labels.push(label);
+  }
+  for(const label of labels.slice(-12)){const span=document.createElement('span');span.textContent=label;$('taskFlow').append(span)}
+  const actual=document.createElement('span');actual.className='current';actual.textContent=`目前：${statusLabels[t.status]||t.status} / ${t.phase}`;$('taskFlow').append(actual);
+}
+$('dashboardProjects').onclick=()=>setView('projects');
+$('dashboardSchedules').onclick=()=>setView('schedules');
 async function refresh(){
+  if(refreshing)return;refreshing=true;
   try{
-    const [tasks,machines]=await Promise.all([api('/tasks'),api('/machines')]);
+    const [tasks,machines,projects,schedules]=await Promise.all([api('/tasks'),api('/machines'),api('/projects'),api('/schedules')]);
+    renderDashboard(tasks,machines,projects,schedules);
     $('tasks').replaceChildren();
     $('taskCount').textContent=tasks.length;
     if(!tasks.length){const p=document.createElement('p');p.className='muted';p.style.padding='0 10px';p.textContent='還沒有任務';$('tasks').append(p)}
@@ -887,9 +955,9 @@ async function refresh(){
     if(machine.value!==value){renderCodexCatalog();loadWorkspace('cwd',machine.value).catch(msg)}
     updateReview();
     if(selected)await show(selected,false);
-  }catch(e){msg(e)}
+  }catch(e){msg(e)}finally{refreshing=false}
 }
-const eventLabels={start:'執行開始',progress:'階段進度',finished:'任務交付',error:'執行錯誤',result:'回合結果',diagnostic:'診斷訊息',raw:'原始訊息',comment:'補充要求',heartbeat:'連線維持',environment:'執行環境',approved:'確認交付',canceled:'已取消',resume:'要求接續'};
+const eventLabels={created:'Queued · 已排隊',backup:'GitHub 備份',closed:'對話已關閉',start:'執行開始',progress:'階段進度',finished:'回合／任務完成',error:'執行錯誤',result:'回合結果',diagnostic:'診斷訊息',raw:'原始訊息',comment:'補充要求',heartbeat:'連線維持',environment:'執行環境',approved:'確認交付',canceled:'已取消',resume:'要求接續'};
 function renderEvent(event){
   const row=document.createElement('div');row.className='event-row';
   const head=document.createElement('div');head.className='event-row-head';
@@ -908,10 +976,11 @@ function renderEvent(event){
 }
 let conversationTask=false,pendingMessage=null;
 async function show(id,reset=true){
+  const generation=++detailGeneration;
   try{
-    if(reset){selected=id;lastEvent=0;$('events').replaceChildren();$('technicalEvents').replaceChildren();delete $('events').dataset.empty;setView('tasks');for(const b of $('tasks').children)b.classList.toggle('active',b.dataset.id===id)}
+    if(reset){selected=id;lastEvent=0;observedEvents=[];$('events').replaceChildren();$('technicalEvents').replaceChildren();delete $('events').dataset.empty;setView('detail');for(const b of $('tasks').children)b.classList.toggle('active',b.dataset.id===id)}
     const t=await api('/tasks/'+id);
-    if(selected!==id)return;
+    if(selected!==id||generation!==detailGeneration)return;
     $('emptyState').hidden=true;$('detailContent').hidden=false;
     $('detailTitle').textContent=t.title;
     $('detailMeta').replaceChildren();
@@ -927,12 +996,14 @@ async function show(id,reset=true){
       const a=document.createElement('a');a.href=t.github_url;a.target='_blank';a.rel='noopener noreferrer';a.className='github-link';a.textContent='查看私人 GitHub 備份 ↗';$('github').append(a);
     }
     $('detailPrompt').textContent=t.prompt;
-    $('output').textContent=t.output||t.error||'等待成果';
+    $('output').textContent=t.output||'尚無成果';
+    $('taskErrorPanel').hidden=!t.error;$('taskError').textContent=t.error||'';
+    renderOverview(t);
     conversationTask=Boolean(t.interactive);$('conversationPanel').hidden=!conversationTask;
     $('messageTitle').textContent=conversationTask?'繼續對話':'補充要求';$('messageHelp').textContent=conversationTask?'執行中送出的補充會立即加入佇列，提交給正在工作的 AI；回覆後可繼續溝通。':'對目前任務提供後續指示。';
     $('actions').replaceChildren();
     if(conversationTask){
-      const c=await api('/tasks/'+id+'/conversation');if(selected!==id)return;
+      const c=await api('/tasks/'+id+'/conversation');if(selected!==id||generation!==detailGeneration)return;
       const states={opening:'啟動中',open:'對話開啟',closing:'關閉中',closed:'已關閉',interrupted:'對話控制中斷'};
       const runtime={starting:'準備中',idle:'等待你的回覆',running:'AI 執行中',finalizing:'審查／備份中',finalize_failed:'回合整理失敗',interrupt_requested:'正在停止回合',stopped:'已停止'};
       $('conversationState').textContent=`${states[c.state]||c.state} · ${runtime[c.runtime_state]||c.runtime_state} · tmux ${c.terminal_alive?'已開啟':'未開啟'}${c.error?' · '+c.error:''}`;
@@ -940,12 +1011,16 @@ async function show(id,reset=true){
       $('comment').disabled=['closing','closed'].includes(c.state);$('commentForm').querySelector('button').disabled=$('comment').disabled;
       const messages=$('conversationMessages'),signature=JSON.stringify(c.messages);
       if(messages.dataset.signature!==signature){
+        const previousScroll=messages.scrollTop;
+        const followLatest=reset||messages.dataset.followLatest==='true'||messages.scrollHeight-messages.scrollTop-messages.clientHeight<60;
         messages.dataset.signature=signature;messages.replaceChildren();
         const delivery={queued:'已入列',submitting:'提交中',submitted:'已提交給 Codex',received:'對話紀錄',failed:'提交失敗',uncertain:'提交結果待確認',canceled:'已取消'};
         for(const m of c.messages){
-          if(m.client_id.startsWith('codex:')&&m.role==='user'&&m.text.includes('[AI Manager message '))continue;
-          const card=document.createElement('article'),label=document.createElement('strong'),body=document.createElement('pre');card.className='event';label.textContent=`${m.role==='user'?'你':'Codex'} · ${delivery[m.state]||m.state}${m.turn_id?' · 回合 '+m.turn_id.slice(-8):''}`;body.textContent=m.text;card.append(label,body);messages.append(card);
+          if((m.client_id||'').startsWith('codex:')&&m.role==='user'&&m.text.includes('[AI Manager message '))continue;
+          const card=document.createElement('article'),label=document.createElement('strong'),body=document.createElement('pre');card.className='event';label.textContent=`${dateText(m.created_at)} · ${m.role==='user'?'你':'Codex'} · ${delivery[m.state]||m.state}${m.turn_id?' · 回合 '+m.turn_id.slice(-8):''}`;body.textContent=m.text;card.append(label,body);messages.append(card);
         }
+        messages.scrollTop=followLatest?messages.scrollHeight:previousScroll;
+        delete messages.dataset.followLatest;
       }
       const action=(label,name,danger=false)=>{const b=document.createElement('button');b.textContent=label;b.className=danger?'danger':'primary';b.onclick=async()=>{if(name==='close'&&['running','finalizing','interrupt_requested'].includes(c.runtime_state)&&!confirm('關閉 tmux 將中止目前工作，尚未執行的訊息會取消。確定結束對話？'))return;try{await api('/tasks/'+id+'/conversation/'+name,'POST',{});await show(id,false);await refresh()}catch(e){msg(e)}};$('actions').append(b)};
       if(c.state==='open'&&c.runtime_state==='running')action('停止目前回合','interrupt');
@@ -965,19 +1040,21 @@ async function show(id,reset=true){
       b.onclick=()=>api('/tasks/'+id+'/resume','POST',{}).then(refresh).catch(msg);$('actions').append(b);
     }
     const items=await api('/tasks/'+id+'/events?after='+lastEvent);
-    if(selected!==id)return;
+    if(selected!==id||generation!==detailGeneration)return;
     for(const e of items){
       if(e.id<=lastEvent)continue;
-      const technical=['heartbeat','environment','raw','result','start','backup_excluded'].includes(e.kind)||
+      const technical=['heartbeat','environment','raw','result','backup_excluded'].includes(e.kind)||
         (e.kind==='progress'&&!/^(計畫|實作|驗證|部署)：/.test(e.message));
       if(!technical&&$('events').dataset.empty){$('events').replaceChildren();delete $('events').dataset.empty}
-      $(technical?'technicalEvents':'events').append(renderEvent(e));lastEvent=e.id;
+      $(technical?'technicalEvents':'events').append(renderEvent(e));lastEvent=e.id;observedEvents.push(e);
     }
+    renderFlow(t);
     if(!$('events').children.length){$('events').textContent='尚無階段進度';$('events').dataset.empty='true'}
   }catch(e){msg(e)}
 }
 $('loginForm').onsubmit=async e=>{e.preventDefault();try{await api('/login','POST',{username:$('username').value,password:$('password').value});$('login').style.display='none';$('app').classList.add('ready');$('password').value='';refresh().then(loadPresets).then(()=>{if(!$('projectsView').hidden)return loadProjects();if(!$('schedulesView').hidden)return loadSchedules();if(!$('settingsView').hidden)return loadSettings()}).catch(msg);quota();loadCodexCatalog()}catch(x){alert(x)}};
-$('commentForm').onsubmit=async e=>{e.preventDefault();if(!selected)return;const id=selected,text=$('comment').value;if(!text.trim())return;try{if(conversationTask){if(!pendingMessage||pendingMessage.task!==id||pendingMessage.text!==text)pendingMessage={task:id,text,client_id:crypto.randomUUID()};await api('/tasks/'+id+'/messages','POST',{text,client_id:pendingMessage.client_id});pendingMessage=null}else{await api('/tasks/'+id+'/comments','POST',{text})}if(selected===id&&$('comment').value===text)$('comment').value='';await show(id,false)}catch(x){msg(x)}};
+$('commentForm').onsubmit=async e=>{e.preventDefault();if(!selected)return;const id=selected,text=$('comment').value;if(!text.trim())return;try{if(conversationTask){if(!pendingMessage||pendingMessage.task!==id||pendingMessage.text!==text)pendingMessage={task:id,text,client_id:crypto.randomUUID()};await api('/tasks/'+id+'/messages','POST',{text,client_id:pendingMessage.client_id});pendingMessage=null}else{await api('/tasks/'+id+'/comments','POST',{text})}if(selected===id&&$('comment').value===text)$('comment').value='';$('conversationMessages').dataset.followLatest='true';await show(id,false)}catch(x){msg(x)}};
+$('latestConversation').onclick=()=>{$('conversationMessages').scrollTop=$('conversationMessages').scrollHeight};
 $('copyAttach').onclick=()=>navigator.clipboard.writeText($('attachCommand').textContent).then(()=>msg('接手指令已複製')).catch(msg);
 $('approveDevice').onclick=async()=>{try{await api('/device/'+$('deviceCode').value.trim()+'/approve','POST',{});$('deviceCode').value='';msg('CLI 已核准')}catch(e){msg(e)}};
 $('addMachine').onclick=async()=>{try{const m=await api('/machines','POST',{name:$('machineName').value.trim()});$('machineToken').textContent=`機器：${m.name}\nToken：${m.token}\n請立即複製，之後不再顯示。`;$('machineToken').hidden=false;refresh()}catch(e){msg(e)}};

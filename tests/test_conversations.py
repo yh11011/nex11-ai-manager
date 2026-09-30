@@ -144,6 +144,50 @@ class ConversationTests(unittest.TestCase):
         self.assertEqual(db.one('SELECT state FROM conversation_messages WHERE task_id=?', (task['id'],))['state'], 'canceled')
         self.assertEqual(chat.control(task['id'], 'close')['state'], 'closed')
 
+    @mock.patch('conversations.start_terminal')
+    def test_completed_followup_results_and_third_round(self, terminal):
+        task = self.task()
+        controller = self.controller(task)
+        for number in (1, 2, 3):
+            turn_id = f'round-{number}'
+            if number > 1:
+                chat.enqueue(task['id'], f'Follow up {number}', f'follow-{number}')
+            controller.rpc.call.return_value = {'turn': {'id': turn_id}}
+            controller.dispatch()
+            self.assertEqual(chat.row(task['id'])['runtime_state'], 'running')
+            # Final completion provides the item even when item/completed was lost.
+            turn = {'id': turn_id, 'status': 'completed', 'items': [
+                {'id': f'answer-{number}', 'type': 'agentMessage', 'text': f'Answer {number}'}]}
+            controller.finalize(turn)
+            params = {'threadId': 'thread-1', 'turnId': turn_id, 'item': {
+                'id': f'progress-{number}', 'type': 'agentMessage', 'text': '[進度:驗證] 完成'}}
+            controller.notify({'method': 'item/completed', 'params': params})
+            self.assertEqual(db.one('SELECT output FROM tasks WHERE id=?', (task['id'],))['output'], f'Answer {number}')
+            self.assertEqual(chat.row(task['id'])['runtime_state'], 'idle')
+            self.assertEqual(db.one('SELECT status FROM tasks WHERE id=?', (task['id'],))['status'], 'waiting_input')
+            with mock.patch('conversations.terminal_alive', return_value=True):
+                history = chat.detail(task['id'])['messages']
+            self.assertEqual(len([m for m in history if m['text'] == f'Answer {number}']), 1)
+
+    def test_final_backup_is_recorded_and_failure_keeps_recovery_lock(self):
+        task = self.task()
+        controller = self.controller(task)
+        with db.connect() as conn:
+            conn.execute('UPDATE tasks SET backup=1 WHERE id=?', (task['id'],))
+            db.acquire_workspace(conn, task['id'], task['cwd'])
+        with mock.patch('backup.snapshot', return_value=('https://github.com/example/backup', [], 3)):
+            controller.finalize({'id': 'round-1', 'status': 'completed'})
+        self.assertEqual(db.one('SELECT github_url FROM tasks')['github_url'], 'https://github.com/example/backup')
+        self.assertEqual(db.one("SELECT kind FROM events WHERE kind='backup'")['kind'], 'backup')
+        with db.connect() as conn:
+            db.acquire_workspace(conn, task['id'], task['cwd'])
+        with mock.patch('backup.snapshot', side_effect=RuntimeError('backup failed')):
+            with self.assertRaisesRegex(RuntimeError, 'backup failed'):
+                controller.finalize({'id': 'round-2', 'status': 'completed'})
+        self.assertEqual(chat.row(task['id'])['runtime_state'], 'finalize_failed')
+        self.assertEqual(db.one('SELECT status FROM tasks')['status'], 'paused')
+        self.assertIsNotNone(db.one('SELECT * FROM workspace_locks'))
+
     def test_round_completion_keeps_conversation_open(self):
         task = self.task()
         controller = self.controller(task)

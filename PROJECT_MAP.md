@@ -4,11 +4,12 @@
 
 | 功能 | 第一站 | 需要時再看 | 驗證入口 |
 | --- | --- | --- | --- |
-| 管理畫面與互動 | `static/index.html` | `server.py` | 瀏覽器主要流程 |
+| 管理畫面、Dashboard 與任務 Timeline | `static/index.html` | `server.py`、`docs/UI_CONTROL_CONSOLE.md` | tests/frontend_smoke.cjs、瀏覽器主要流程 |
 | 工作專案選單 | `static/index.html` | `server.py` 的 `/workspaces`、`AI_MANAGER_PROJECT_ROOT` | tests/test_state.py、頁面選單互動 |
 | 設定頁與任務預設 | `static/index.html` | `server.py`、`db.py` | 預設 API 測試與頁面互動 |
 | 登入、裝置認證及 API | `server.py` | `db.py`、`tests/test_state.py` | tests/test_state.py |
 | ChatGPT MCP 與 OAuth | `mcp_app.py`、`oauth.py` | `server.py`、`db.py`、`docs/CHATGPT_MCP.md`、`deploy/nginx-ai-mcp.locations.conf` | tests/test_mcp.py |
+| 任務自動標題 | `task_titles.py` | `db.py` 的 create_task、`server.py` | tests/test_task_titles.py、tests/test_state.py |
 | 任務狀態、租約與復原 | `db.py` | `scheduler.py`、`tests/test_state.py` | tests/test_state.py |
 | 專案流程與定期任務 | `workflows.py` | `server.py`、`scheduler.py`、`tests/test_workflows.py` | tests/test_workflows.py |
 | 階段進度與重要進展 | `runner.py` 的 `TaskProgress` | `agent.py`、`static/index.html` | tests/test_runner.py、頁面紀錄分流 |
@@ -29,6 +30,8 @@
 ## 最近更新
 
 每輪修改後核對並新增一筆，最多 20 筆，最新在前；純討論與唯讀查詢不新增。
+
+- 2026-09-30：首頁增量改為工作控制台與三類標題方塊，補足詳細資訊和事件流程；修正對話最新回覆顯示與空進度覆蓋成果，新增統一 AI 標題及回歸入口。
 
 - 2026-09-30：修正 OAuth 授權頁 CSP，允許經註冊驗證的 callback origin，避免登入成功後跳回 ChatGPT 被瀏覽器擋下；新增表單重送與 CSP 回歸驗證，路徑無變動。
 

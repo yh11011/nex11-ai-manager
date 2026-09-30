@@ -31,6 +31,9 @@ class McpTests(unittest.TestCase):
         db.DATA_DIR = Path(self.temp.name)
         db.DB_PATH = db.DATA_DIR / "tasks.sqlite3"
         db.init()
+        title_mock = mock.patch('task_titles.generate_title', return_value='測試持續對話')
+        title_mock.start()
+        self.addCleanup(title_mock.stop)
         oauth._rates.clear()
         manager = mcp_app.create_mcp(server)
 

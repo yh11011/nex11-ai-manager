@@ -57,6 +57,13 @@ def task_state(task_id, status, output=None, error=None):
                      (status, output, error, db.now(), task_id))
 
 
+def start_turn(task_id, turn_id):
+    if row(task_id)["turn_id"] != turn_id:
+        db.event(task_id, "start", "AI 開始回合 " + turn_id)
+    set_state(task_id, runtime_state="running", turn_id=turn_id)
+    task_state(task_id, "running")
+
+
 def detail(task_id):
     result = row(task_id)
     path = location(task_id)
@@ -265,8 +272,7 @@ class Controller:
         if name == "turn/started":
             turn_id = params["turn"]["id"]
             if row(task_id)["state"] not in {"closing", "closed"}:
-                set_state(task_id, runtime_state="running", turn_id=turn_id)
-                task_state(task_id, "running")
+                start_turn(task_id, turn_id)
         elif name == "item/completed":
             item = params["item"]
             role = "assistant" if item.get("type") == "agentMessage" else "user" if item.get("type") == "userMessage" else None
@@ -279,7 +285,8 @@ class Controller:
                     from runner import clean_output
                     self.reporter.report(text)
                     cleaned = clean_output(text)
-                    task_state(task_id, "running", cleaned)
+                    # Progress-only commentary must not erase the last actual result.
+                    db.record_task_output(task_id, cleaned)
         elif name == "turn/completed":
             turn = params["turn"]
             self.finished.append(turn)
@@ -461,8 +468,7 @@ class Controller:
                 turn_id = result["turn"]["id"]
             with db.connect() as conn:
                 conn.execute("UPDATE conversation_messages SET state='submitted',turn_id=? WHERE id=?", (turn_id, msg["id"]))
-            set_state(task_id, runtime_state="running", turn_id=turn_id)
-            task_state(task_id, "running")
+            start_turn(task_id, turn_id)
             if row(task_id)["state"] == "open":
                 start_terminal(task_id, self.task["thread_codex"])
         except RpcError as exc:
@@ -478,6 +484,10 @@ class Controller:
         if row(task_id)["state"] == "closing":
             return
         set_state(task_id, runtime_state="finalizing")
+        # Completion may carry items even if their individual notifications were missed.
+        for item in turn.get("items", []):
+            self.notify({"method": "item/completed", "params": {
+                "threadId": self.task["thread_codex"], "turnId": turn["id"], "item": item}})
         task = db.one("SELECT * FROM tasks WHERE id=?", (task_id,))
         try:
             if turn["status"] == "completed" and task["review"]:
@@ -488,7 +498,9 @@ class Controller:
                                  (task_id, "review:" + turn["id"], "assistant", "Codex 審查：\n" + review, "received", turn["id"], db.now()))
             if task["backup"]:
                 import backup
-                backup.snapshot(task_id, task["cwd"], "after")
+                url, skipped, count = backup.snapshot(task_id, task["cwd"], "after")
+                db.record_task_backup(task_id, url)
+                db.event(task_id, "backup", f"回合完成後備份：{count} 個檔案")
             error = json.dumps(turn.get("error"), ensure_ascii=False) if turn.get("error") else None
             task_state(task_id, "waiting_input", error=error)
             set_state(task_id, runtime_state="idle", turn_id=None, error=error)

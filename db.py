@@ -179,6 +179,10 @@ def event(task_id, kind, message):
 def create_task(title, prompt, machine, provider, cwd, discussion=False, review=False, backup=True,
                 codex_model=None, codex_effort=None, agy_model=None, agy_effort=None,
                 plan_only=False, interactive=False):
+    title = (title or '').strip()
+    if not title:
+        from task_titles import generate_title
+        title = generate_title(prompt)
     task_id = secrets.token_hex(8)
     ts = now()
     with connect() as db:
@@ -194,6 +198,20 @@ def create_task(title, prompt, machine, provider, cwd, discussion=False, review=
             db.execute("INSERT INTO conversation_messages(task_id,client_id,text,created_at) VALUES (?,?,?,?)",
                        (task_id, "initial", prompt, ts))
     return one("SELECT * FROM tasks WHERE id=?", (task_id,))
+
+
+def record_task_output(task_id, output):
+    """Persist substantive conversation output without changing lifecycle state."""
+    if output:
+        with connect() as conn:
+            conn.execute("UPDATE tasks SET output=?,updated_at=?,version=version+1 WHERE id=?",
+                         (output, now(), task_id))
+
+
+def record_task_backup(task_id, url):
+    with connect() as conn:
+        conn.execute("UPDATE tasks SET github_url=?,updated_at=?,version=version+1 WHERE id=?",
+                     (url, now(), task_id))
 
 
 def list_ai_presets():

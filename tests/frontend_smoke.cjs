@@ -1,0 +1,80 @@
+// Optional browser regression: NODE_PATH=<installed playwright node_modules> node tests/frontend_smoke.cjs
+// All API requests are mocked; no production writes or credentials.
+const {chromium}=require('playwright');
+const fs=require('fs');
+function expect(locator){
+ const check=async(test,options={})=>{const deadline=Date.now()+(options.timeout||5000);while(Date.now()<deadline){if(await test())return;await new Promise(r=>setTimeout(r,100))}throw Error('Assertion failed: '+locator)};
+ return {toBeVisible:()=>check(()=>locator.isVisible()),toHaveText:(text,opts)=>check(async()=>await locator.textContent()===text,opts),toContainText:(text,opts)=>check(async()=>(await locator.textContent()).includes(text),opts),not:{toContainText:(text)=>check(async()=>!(await locator.textContent()).includes(text))}};
+} 
+(async()=>{
+ const browser=await chromium.launch({headless:true});
+ const page=await browser.newPage({viewport:{width:1440,height:1000}});
+ const errors=[];page.on('pageerror',e=>errors.push(e.message));
+ const now=Math.floor(Date.now()/1000);
+ let task={id:'a123',title:'修正後續對話回傳',status:'waiting_input',phase:'work',machine:'vps',provider:'codex',cwd:'/tmp/demo',attempts:1,created_at:now-1000,updated_at:now,output:'首輪結果',error:null,interactive:true,backup:true,codex_model:'gpt-6-sol',codex_effort:'high',github_url:'https://github.com/example/demo',prompt:'修正後續對話',review:false};
+ const tasks=[task,{...task,id:'b123',title:'正在改善控制台',status:'running',interactive:false},{...task,id:'c123',title:'準備新增功能',status:'queued'},{...task,id:'d123',title:'驗證部署失敗',status:'failed',error:'失敗原因',output:'部分成果'}];
+ let messages=Array.from({length:20},(_,i)=>({id:i,client_id:'message-'+i,role:i%2?'assistant':'user',text:'既有對話內容\n'.repeat(7),state:'received',created_at:now-i,turn_id:'first'}));
+ let round=1,events=[{id:1,kind:'created',message:'任務已排隊',created_at:now-1000},{id:2,kind:'start',message:'AI 開始',created_at:now-999},{id:3,kind:'progress',message:'驗證：測試成功',created_at:now-1},{id:4,kind:'finished',message:'本回合完成',created_at:now}];
+ const draft={id:'project1',title:'整理股票代理文件',idea:'整理文件',status:'draft',jobs:[],plan:'',review_round:0};
+ await page.route('**/ai/api/**',async route=>{
+   const req=route.request(),path=new URL(req.url()).pathname.replace('/ai/api','');let value=[];
+   if(path==='/me')value={username:'yh'};
+   else if(path==='/tasks')value=tasks;
+   else if(path==='/machines')value=[{name:'vps',last_seen:now},{name:'windows',last_seen:now-1000,disabled:false}];
+   else if(path==='/projects')value=[draft];
+   else if(path==='/projects/project1')value=draft;
+   else if(path==='/schedules')value=[{title:'每日研究',enabled:true,next_at:now+3600}];
+   else if(path==='/codex/models')value={available:false,models:[]};
+   else if(path==='/quota')value={available:false,error:'test'};
+   else if(path==='/tasks/a123')value=task;
+   else if(path==='/tasks/a123/events'){const after=Number(new URL(req.url()).searchParams.get('after'));value=events.filter(e=>e.id>after)}
+   else if(path==='/tasks/a123/conversation')value={state:'open',runtime_state:task.status==='running'?'running':'idle',messages,attach_command:'tmux attach',terminal_alive:true};
+   else if(path==='/tasks/a123/messages'){
+      const data=req.postDataJSON();round++;task.status='running';messages.push({id:messages.length,client_id:data.client_id,role:'user',text:data.text,state:'submitted',created_at:now});value={state:'submitted'};
+      setTimeout(()=>{task.status='waiting_input';task.output='後續結果 '+round;messages.push({id:messages.length,client_id:'answer-'+round,role:'assistant',text:task.output,state:'received',created_at:now});events.push({id:events.length+1,kind:'finished',message:task.output,created_at:now})},300);
+   }
+   else if(path==='/tasks/d123')value=tasks[3];
+   else if(path==='/tasks/d123/events')value=[];
+   await route.fulfill({json:value});
+ });
+ await page.route('https://aim.test/ai/',r=>r.fulfill({contentType:'text/html',body:fs.readFileSync(require('path').resolve(__dirname,'../static/index.html'),'utf8')}));
+ await page.goto('https://aim.test/ai/');
+ await expect(page.locator('#taskCategories')).toContainText('正在改善控制台');
+ await expect(page.locator('#taskCategories')).toContainText('整理股票代理文件');
+ await expect(page.locator('#taskCategories')).toContainText('修正後續對話回傳');
+ await expect(page.locator('#taskCategories')).not.toContainText('/tmp/demo');
+ await page.screenshot({path:'/tmp/ai-manager-dashboard-desktop.png',fullPage:true});
+ await page.locator('#taskCategories button').filter({hasText:'修正後續對話回傳'}).click();
+ await expect(page.locator('#conversationPanel')).toBeVisible();
+ await expect(page.locator('#taskOverview')).toContainText('Attempts');
+ await expect(page.locator('#taskFlow')).toContainText('Started');
+ await expect(page.locator('#output')).toHaveText('首輪結果');
+ await page.locator('#conversationMessages').evaluate(el=>el.scrollTop=90);
+ messages.push({id:messages.length,client_id:'background',role:'assistant',text:'背景訊息',state:'received',created_at:now});
+ await page.evaluate(()=>show('a123',false));
+ const preserved=await page.locator('#conversationMessages').evaluate(el=>Math.abs(el.scrollTop-90)<3);
+ if(!preserved)throw Error('reading position lost on new message');
+ for(const n of [2,3]){
+   await page.locator('#comment').fill('追加訊息 '+n);
+   await page.locator('#commentForm button').click();
+   await expect(page.locator('#conversationMessages')).toContainText('後續結果 '+n,{timeout:12000});
+   await expect(page.locator('#output')).toHaveText('後續結果 '+n);
+   const atBottom=await page.locator('#conversationMessages').evaluate(el=>el.scrollHeight-el.scrollTop-el.clientHeight<3);
+   if(!atBottom)throw Error('new reply not brought into view');
+ }
+ await page.screenshot({path:'/tmp/ai-manager-conversation-desktop.png',fullPage:true});
+ await page.locator('#navTasks').click();
+ await expect(page.locator('#dashboardView')).toBeVisible();
+ await page.locator('#taskCategories button').filter({hasText:'整理股票代理文件'}).click();
+ await expect(page.locator('#projectDraftEditor')).toBeVisible();
+ await page.locator('#navTasks').click();
+ await page.evaluate(()=>show('d123'));
+ await expect(page.locator('#output')).toHaveText('部分成果');
+ await expect(page.locator('#taskError')).toHaveText('失敗原因');
+ await page.setViewportSize({width:390,height:844});await page.locator('#navTasks').click();
+ await page.screenshot({path:'/tmp/ai-manager-dashboard-mobile.png',fullPage:true});
+ if(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth))throw Error('mobile horizontal overflow');
+ if(errors.length)throw Error(errors.join('\n'));
+ console.log('PASS: desktop/mobile dashboard, draft navigation, timeline, separate output/error, first result → two followups → live polling and visible latest replies; no JS exceptions');
+ await browser.close();
+})().catch(e=>{console.error(e);process.exit(1)});

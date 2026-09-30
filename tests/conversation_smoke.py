@@ -47,6 +47,15 @@ def main():
             pump_until(lambda: chat.row(task['id'])['runtime_state'] == 'idle')
             assert db.one("SELECT id FROM conversation_messages WHERE task_id=? AND role='assistant' AND text LIKE '%PROBE_STEER%'",
                           (task['id'],)), chat.row(task['id'])
+            for number in (2, 3):
+                marker = f'PROBE_FOLLOWUP_{number}'
+                chat.enqueue(task['id'], f'Reply {marker} only. No tools.', f'followup-{number}')
+                controller.dispatch()
+                assert chat.row(task['id'])['runtime_state'] == 'running'
+                pump_until(lambda: chat.row(task['id'])['runtime_state'] == 'idle')
+                assert db.one("SELECT id FROM conversation_messages WHERE task_id=? AND role='assistant' AND text LIKE ?",
+                              (task['id'], '%' + marker + '%')), chat.detail(task['id'])
+                assert marker in db.one('SELECT output FROM tasks WHERE id=?', (task['id'],))['output']
             thread_id = controller.task['thread_codex']
             controller.rpc.ws.close()
             controller = chat.Controller(task['id'])
