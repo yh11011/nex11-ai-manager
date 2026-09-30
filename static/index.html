@@ -81,6 +81,7 @@
             <div class="content-grid">
               <section class="card section-card"><h2>Overview · 執行設定</h2><dl id="taskOverview" class="overview-grid"></dl><p id="taskHealth" class="muted"></p></section>
               <section class="card section-card content-block"><h2>任務要求</h2><div class="rule"></div><p id="detailPrompt" class="prompt-text"></p></section>
+              <section id="runtimePanel" class="card section-card content-block wide" hidden><h2>執行位置與 SSH 接手</h2><p id="runtimeState" class="muted"></p><p id="workspaceState" class="muted"></p><pre id="runtimeAttach"></pre><button id="copyRuntimeAttach" type="button">複製接手指令</button><p class="muted">持續對話可直接輸入；一般任務可觀察輸出，以 Ctrl-b d 離開。一般任務完成後預設保留終端 24 小時；持續對話保留至使用者關閉。</p></section>
               <section id="conversationPanel" class="card section-card content-block wide" hidden><h2>對話</h2><p id="conversationState" class="muted"></p><button id="latestConversation" class="text-button" type="button">查看最新回覆 ↓</button><div id="conversationMessages" class="event-list" tabindex="0" aria-label="任務對話" aria-live="polite"></div><details><summary>SSH 人工接手</summary><p>網頁與終端共用同一個對話，可同時操作。</p><pre id="attachCommand"></pre><button id="copyAttach" type="button">複製接手指令</button></details></section>
               <section class="card section-card content-block"><h2>成果</h2><p class="muted">任務完成後的回覆與錯誤訊息</p><pre id="output"></pre><div id="taskErrorPanel" hidden><h3>錯誤</h3><pre id="taskError"></pre></div></section>
               <section class="card section-card content-block wide"><h2>執行紀錄</h2><p class="muted">計畫、實作、驗證、部署，以及各階段的重要進展</p><div id="taskFlow" class="flow" aria-label="任務流程"></div><div id="events" class="event-list" aria-live="polite"></div><details><summary>技術紀錄</summary><div id="technicalEvents" class="event-list"></div></details></section>
@@ -992,6 +993,7 @@ async function show(id,reset=true){
     if(t.provider!=='agy'||t.review)meta.push(['Codex 模型',t.codex_model||'CLI 預設'],['Codex 推理',t.codex_effort||'CLI 預設']);
     if(t.provider!=='codex')meta.push(['Antigravity 模型',t.agy_model||'CLI 預設'],['Antigravity 推理',t.agy_effort||'CLI 預設']);
     meta.push(['路徑',t.cwd],['ID',t.id]);
+    if(t.tmux_session)meta.push(['tmux',t.tmux_session]);
     for(const [label,value] of meta){
       const pill=document.createElement('span');pill.className='meta-pill'+(label==='狀態'?' status':'');pill.textContent=label+' · '+value;$('detailMeta').append(pill);
     }
@@ -1000,6 +1002,12 @@ async function show(id,reset=true){
       const a=document.createElement('a');a.href=t.github_url;a.target='_blank';a.rel='noopener noreferrer';a.className='github-link';a.textContent='查看私人 GitHub 備份 ↗';$('github').append(a);
     }
     $('detailPrompt').textContent=t.prompt;
+    $('runtimePanel').hidden=t.machine!=='vps';
+    $('runtimeState').textContent=`tmux ${t.tmux_session||'尚未建立'} · ${t.pane?(t.pane.pane_dead?'程序已結束':'終端運行中'):'終端未開啟'} · worker PID ${t.worker_pid||'—'} · AI PID ${t.ai_pid||'—'} · ${t.worker_unit||'worker 尚未啟動'} · lease ${t.lease_owner||'—'} · 並行上限 ${t.max_concurrency||'—'}${t.controller_seen?' · 控制器回報 '+dateText(t.controller_seen):''}${t.queue_reason?' · '+t.queue_reason:''}`;
+    $('workspaceState').textContent=t.execution_cwd?`隔離目錄：${t.execution_cwd} · 分支：${t.workspace_branch} · 基準：${t.workspace_base}。成果留在任務分支，審查後整合；未複製來源未提交檔案。`:'工作目錄：'+t.cwd;
+    $('runtimeAttach').textContent=t.attach_command||'任務啟動後提供接手指令';
+    $('copyRuntimeAttach').disabled=!t.attach_command;
+    $('copyRuntimeAttach').onclick=async()=>{try{await navigator.clipboard.writeText(t.attach_command);msg('已複製接手指令')}catch(e){msg(e)}};
     $('output').textContent=t.output||'尚無成果';
     $('taskErrorPanel').hidden=!t.error;$('taskError').textContent=t.error||'';
     renderOverview(t);

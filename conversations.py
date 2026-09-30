@@ -12,6 +12,8 @@ from pathlib import Path
 
 from websockets.sync.client import unix_connect
 import db
+import terminals
+import workspaces
 
 CODEX_VERSION = "0.159.2"
 HERE = Path(__file__).resolve().parent
@@ -70,17 +72,12 @@ def detail(task_id):
     result.update(messages=db.many("SELECT * FROM conversation_messages WHERE task_id=? ORDER BY id", (task_id,)),
                   attach_command=shlex.join(["tmux", "-S", str(path / "tmux.sock"), "attach", "-t", f"ai-task-{task_id}"]),
                   terminal_alive=terminal_alive(task_id), codex_version=CODEX_VERSION)
+    result["tmux_session"], result["tmux_socket"] = terminals.identity(task_id)
     return result
 
 
 def terminal_alive(task_id):
-    if not (location(task_id) / "tmux.sock").exists():
-        return False
-    try:
-        return subprocess.run(["tmux", "-S", str(location(task_id) / "tmux.sock"), "has-session", "-t", f"ai-task-{task_id}"],
-                              capture_output=True, timeout=3).returncode == 0
-    except (OSError, subprocess.TimeoutExpired):
-        return False
+    return terminals.running(task_id)
 
 
 def enqueue(task_id, text, client_id, *, command=None, plan_only=None):
@@ -149,6 +146,7 @@ def launch_unit(task_id, component, argv, restart=False):
     command(["systemd-run", "--user", "--collect", "--unit=" + unit(task_id, component),
              "--setenv=AI_MANAGER_DATA=" + str(db.DATA_DIR),
              "--setenv=PATH=" + os.environ.get("PATH", ""),
+             "--setenv=AI_MANAGER_MAX_CONCURRENCY=" + str(db.max_concurrency()),
              "--property=UMask=0077", "--property=Restart=" + ("on-failure" if restart else "no"),
              "--property=RestartSec=3", *argv])
 
@@ -162,6 +160,22 @@ def sweep():
         task_id = current["task_id"]
         try:
             if current["state"] in {"opening", "closing"}:
+                if current["state"] == "opening" and not active(task_id, "controller"):
+                    task = db.one("SELECT * FROM tasks WHERE id=?", (task_id,))
+                    if not task["thread_codex"]:
+                        maximum = max(1, int(os.environ.get("AI_MANAGER_MAX_CONVERSATIONS", "8")))
+                        occupied = db.one("SELECT COUNT(*) AS n FROM conversations c WHERE c.task_id!=? AND c.state!='closed' AND (EXISTS (SELECT 1 FROM tasks t WHERE t.id=c.task_id AND t.thread_codex IS NOT NULL) OR EXISTS (SELECT 1 FROM workspace_locks l WHERE l.task_id=c.task_id))", (task_id,))["n"]
+                        if occupied >= maximum:
+                            with db.connect() as conn:
+                                conn.execute("UPDATE tasks SET queue_reason=? WHERE id=?", (f"對話執行單位上限 {maximum} 已滿；請關閉閒置對話", task_id))
+                            continue
+                        if db.available_slots():
+                            workspaces.prepare(task_id)
+                        task = db.one("SELECT * FROM tasks WHERE id=?", (task_id,))
+                        with db.connect() as conn:
+                            conn.execute("BEGIN IMMEDIATE")
+                            if not db.acquire_workspace(conn, task_id, task["execution_cwd"] or task["cwd"]):
+                                continue
                 launch(task_id)
             elif current["state"] == "open" and not active(task_id, "controller"):
                 launch(task_id)  # Reconnect; controller never reruns an accepted turn.
@@ -247,8 +261,13 @@ def terminal_main(task_id):
     config_file = path / "tmux.conf"
     config_file.write_text("set -g remain-on-exit on\nset -g history-limit 10000\n")
     argv = ["codex", "resume", "--remote", "unix://" + str(path / "codex.sock"), task["thread_codex"], "--no-alt-screen"]
-    command(["tmux", "-f", str(config_file), "-S", str(path / "tmux.sock"), "new-session", "-d",
-             "-s", f"ai-task-{task_id}", "-c", task["cwd"], shlex.join(argv)])
+    terminals.record(task_id)
+    cwd = task["execution_cwd"] or task["cwd"]
+    if terminals.pane(task_id):
+        terminals.tmux(task_id, "respawn-pane", "-t", "=" + terminals.identity(task_id)[0] + ":0.0", "-c", cwd, shlex.join(argv))
+    else:
+        command(["tmux", "-f", str(config_file), "-S", str(path / "tmux.sock"), "new-session", "-d",
+                 "-s", f"ai-task-{task_id}", "-c", cwd, shlex.join(argv)])
     while terminal_alive(task_id):
         time.sleep(1)
 
@@ -256,12 +275,14 @@ def terminal_main(task_id):
 def stop_runtime(task_id):
     for component in ("terminal", "server"):
         command(["systemctl", "--user", "stop", unit(task_id, component)], False)
+    terminals.tmux(task_id, "kill-session", "-t", "=" + terminals.identity(task_id)[0], check=False)
 
 
 class Controller:
     def __init__(self, task_id):
         self.task_id = task_id
         self.task = db.one("SELECT * FROM tasks WHERE id=?", (task_id,))
+        self.task["cwd"] = self.task["execution_cwd"] or self.task["cwd"]
         self.rpc = None
         self.execution_model = self.task.get("codex_model")
         self.finished = []
@@ -355,6 +376,8 @@ class Controller:
         task_id = self.task_id
         path = location(task_id)
         path.mkdir(parents=True, exist_ok=True, mode=0o700)
+        with db.connect() as conn:
+            conn.execute("UPDATE tasks SET worker_pid=? WHERE id=?", (os.getpid(), task_id))
         if row(task_id)["state"] == "opening" and not active(task_id, "server"):
             version = command(["codex", "--version"]).stdout.strip()
             if not version.endswith(CODEX_VERSION):
@@ -399,7 +422,7 @@ class Controller:
             response = self.rpc.call("thread/resume", params)
             self.execution_model = response.get("model") or self.execution_model
         else:
-            params["developerInstructions"] = "Use the same conversation for subsequent user updates. Do not repeat completed operations."
+            params["developerInstructions"] = "Use the same conversation for subsequent user updates. Do not repeat completed operations." + workspaces.instruction(self.task)
             response = self.rpc.call("thread/start", params)
             self.execution_model = response.get("model") or self.execution_model
             thread = response["thread"]
@@ -592,6 +615,8 @@ class Controller:
             db.event(task_id, "error", "對話控制中斷：" + str(exc))
             # Keep terminal and server alive for manual intervention. No automatic replay.
         finally:
+            with db.connect() as conn:
+                conn.execute("UPDATE tasks SET worker_pid=NULL WHERE id=? AND worker_pid=?", (task_id, os.getpid()))
             if self.rpc:
                 self.rpc.ws.close()
 

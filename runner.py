@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import json
+import os
+import signal
 import queue
 import re
 import shutil
@@ -76,6 +78,18 @@ def clean_output(text):
 
 def append(task_id: str, kind: str, message: str):
     db.event(task_id, kind, message)
+    print(f"[{kind}] {message}", flush=True)
+
+
+def stop_ai(pid):
+    if not pid:
+        return
+    try:
+        os.killpg(pid, signal.SIGTERM)
+        time.sleep(.2)
+        os.killpg(pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
 
 
 def updated(task_id: str, **fields):
@@ -130,93 +144,111 @@ def run_ai(task_id: str, provider: str, prompt: str, cwd: str, thread_id: str | 
         raise RuntimeError(f"{command[0]} is not installed")
     append(task_id, "start", f"啟動 {provider}；工作目錄：{cwd}")
     proc = subprocess.Popen(command, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                            stderr=subprocess.PIPE, text=True, bufsize=1)
-    prompt += PROGRESS_INSTRUCTION
-    reporter = TaskProgress(lambda message: append(task_id, "progress", message))
-    payload = prompt if provider == "codex" else json.dumps(
-        {"event": "user", "message": {"content": prompt}}, ensure_ascii=False) + "\n"
-    proc.stdin.write(payload)
-    proc.stdin.close()
-    lines: queue.Queue[tuple[str, str]] = queue.Queue()
+                            stderr=subprocess.PIPE, text=True, bufsize=1, start_new_session=True)
+    try:
+        with db.connect() as conn:
+            conn.execute("UPDATE tasks SET ai_pid=? WHERE id=?", (proc.pid, task_id))
+        prompt += PROGRESS_INSTRUCTION
+        reporter = TaskProgress(lambda message: append(task_id, "progress", message))
+        payload = prompt if provider == "codex" else json.dumps(
+            {"event": "user", "message": {"content": prompt}}, ensure_ascii=False) + "\n"
+        proc.stdin.write(payload)
+        proc.stdin.close()
+        lines: queue.Queue[tuple[str, str]] = queue.Queue()
 
-    def read_pipe(pipe, name):
-        for line in pipe:
-            lines.put((name, line))
-        lines.put((name, ""))
+        def read_pipe(pipe, name):
+            for line in pipe:
+                lines.put((name, line))
+            lines.put((name, ""))
 
-    threading.Thread(target=read_pipe, args=(proc.stdout, "stdout"), daemon=True).start()
-    threading.Thread(target=read_pipe, args=(proc.stderr, "stderr"), daemon=True).start()
-    closed = set()
-    text_parts = []
-    errors = []
-    failed = False
-    last_heartbeat = 0
-    while len(closed) < 2 or proc.poll() is None:
-        try:
-            stream, line = lines.get(timeout=1)
-        except queue.Empty:
-            stream, line = None, None
-        if line == "":
-            closed.add(stream)
-        elif line:
-            if stream == "stderr":
-                errors.append(line)
-                append(task_id, "diagnostic", line.rstrip())
-            else:
-                try:
-                    item = json.loads(line)
-                    reporter.consume(item, provider)
-                    if provider == "codex":
-                        if item.get("type") == "thread.started":
-                            thread_id = item.get("thread_id") or thread_id
-                            if thread_id and not conversation_review:
-                                updated(task_id, thread_codex=thread_id)
-                        if item.get("type") == "item.completed" and item.get("item", {}).get("type") == "agent_message":
-                            text_parts.append(item["item"].get("text", ""))
-                        if item.get("type") == "turn.failed":
-                            failed = True
-                            errors.append(json.dumps(item.get("error", item), ensure_ascii=False))
-                    else:
-                        thread_id = item.get("conversation_id") or item.get("result", {}).get("conversation_id") or thread_id
-                        if thread_id:
-                            updated(task_id, thread_agy=thread_id)
-                        if item.get("event") == "result":
-                            result = item["result"]
-                            text_parts.append(result.get("response", ""))
-                            if result.get("status") != "SUCCESS":
+        threading.Thread(target=read_pipe, args=(proc.stdout, "stdout"), daemon=True).start()
+        threading.Thread(target=read_pipe, args=(proc.stderr, "stderr"), daemon=True).start()
+        closed = set()
+        text_parts = []
+        errors = []
+        failed = False
+        last_heartbeat = 0
+        while len(closed) < 2 or proc.poll() is None:
+            try:
+                stream, line = lines.get(timeout=1)
+            except queue.Empty:
+                stream, line = None, None
+            if line == "":
+                closed.add(stream)
+            elif line:
+                print(line.rstrip(), flush=True)
+                if stream == "stderr":
+                    errors.append(line)
+                    append(task_id, "diagnostic", line.rstrip())
+                else:
+                    try:
+                        item = json.loads(line)
+                        reporter.consume(item, provider)
+                        if provider == "codex":
+                            if item.get("type") == "thread.started":
+                                thread_id = item.get("thread_id") or thread_id
+                                if thread_id and not conversation_review:
+                                    updated(task_id, thread_codex=thread_id)
+                            if item.get("type") == "item.completed" and item.get("item", {}).get("type") == "agent_message":
+                                text_parts.append(item["item"].get("text", ""))
+                            if item.get("type") == "turn.failed":
                                 failed = True
-                                errors.append(result.get("error") or result.get("status", "Unknown error"))
-                    if item.get("type") in {"turn.completed", "turn.failed"} or item.get("event") == "result":
-                        append(task_id, "result", json.dumps(item, ensure_ascii=False)[:40000])
-                except (json.JSONDecodeError, KeyError, TypeError):
-                    append(task_id, "raw", line.rstrip())
-        if time.time() - last_heartbeat > 15:
-            if conversation_review:
-                state = db.one("SELECT state FROM conversations WHERE task_id=?", (task_id,))
-                alive = state is not None and state["state"] == "open"
-            else:
-                alive = db.heartbeat(task_id, f"runner:{task_id}")
-            if not alive:
-                proc.terminate()
-                raise RuntimeError("Task canceled or lease lost")
-            last_heartbeat = time.time()
-            row = db.one("SELECT status,version FROM tasks WHERE id=?", (task_id,))
+                                errors.append(json.dumps(item.get("error", item), ensure_ascii=False))
+                        else:
+                            thread_id = item.get("conversation_id") or item.get("result", {}).get("conversation_id") or thread_id
+                            if thread_id:
+                                updated(task_id, thread_agy=thread_id)
+                            if item.get("event") == "result":
+                                result = item["result"]
+                                text_parts.append(result.get("response", ""))
+                                if result.get("status") != "SUCCESS":
+                                    failed = True
+                                    errors.append(result.get("error") or result.get("status", "Unknown error"))
+                        if item.get("type") in {"turn.completed", "turn.failed"} or item.get("event") == "result":
+                            append(task_id, "result", json.dumps(item, ensure_ascii=False)[:40000])
+                    except (json.JSONDecodeError, KeyError, TypeError):
+                        append(task_id, "raw", line.rstrip())
+            if time.time() - last_heartbeat > 15:
+                if conversation_review:
+                    state = db.one("SELECT state FROM conversations WHERE task_id=?", (task_id,))
+                    alive = state is not None and state["state"] == "open"
+                else:
+                    alive = db.heartbeat(task_id, f"runner:{task_id}")
+                if not alive:
+                    stop_ai(proc.pid)
+                    proc.wait(timeout=5)
+                    raise RuntimeError("Task canceled or lease lost")
+                last_heartbeat = time.time()
+            row = db.one("SELECT status FROM tasks WHERE id=?", (task_id,))
             if row["status"] == "canceled":
-                proc.terminate()
+                stop_ai(proc.pid)
+                proc.wait(timeout=5)
                 raise RuntimeError("Task canceled")
-    code = proc.wait()
-    proc.stdout.close()
-    proc.stderr.close()
-    output = "\n".join(part for part in text_parts if part)
-    error = "".join(errors)[-12000:]
-    if code != 0 or failed:
-        raise RuntimeError(error or f"{provider} exited with code {code}")
-    return clean_output(output), thread_id
+        code = proc.wait()
+        proc.stdout.close()
+        proc.stderr.close()
+        with db.connect() as conn:
+            conn.execute("UPDATE tasks SET ai_pid=NULL WHERE id=? AND ai_pid=?", (task_id, proc.pid))
+        output = "\n".join(part for part in text_parts if part)
+        error = "".join(errors)[-12000:]
+        if code != 0 or failed:
+            raise RuntimeError(error or f"{provider} exited with code {code}")
+        return clean_output(output), thread_id
+    finally:
+        if proc.poll() is None:
+            stop_ai(proc.pid)
+            proc.wait(timeout=5)
+        for pipe in (proc.stdin, proc.stdout, proc.stderr):
+            if not pipe.closed:
+                pipe.close()
+        with db.connect() as conn:
+            conn.execute("UPDATE tasks SET ai_pid=NULL WHERE id=? AND ai_pid=?", (task_id, proc.pid))
 
 
 def task_prompt(task_id: str, base: str, extra: str = ""):
-    row = db.one("SELECT cwd,plan_only FROM tasks WHERE id=?", (task_id,))
-    shared = environment.manifest(row["cwd"])
+    row = db.one("SELECT * FROM tasks WHERE id=?", (task_id,))
+    shared = environment.manifest(row["execution_cwd"] or row["cwd"])
+    from workspaces import instruction
     rule_paths = ", ".join(rule["path"] for rule in shared["rules"]) or "none"
     skill_names = ", ".join(skill["name"] for skill in shared["skills"]) or "none"
     comments = db.many("SELECT message FROM events WHERE task_id=? AND kind='comment' ORDER BY id", (task_id,))
@@ -226,6 +258,7 @@ def task_prompt(task_id: str, base: str, extra: str = ""):
             f"Shared project skills: {skill_names}\n{extra}\n"
             "Before acting, inspect the actual state and avoid repeating completed external operations. "
             "Record what was verified and what remains unfinished in your final answer."
+            + instruction(row)
             + (" Do not modify files or perform external write operations." if row["plan_only"] else ""))
 
 
@@ -234,10 +267,12 @@ def execute(task_id: str, owner: str | None = None):
     task = db.one("SELECT * FROM tasks WHERE id=?", (task_id,))
     if not task or task["status"] != "running":
         return
-    cwd = task["cwd"]
+    cwd = task["execution_cwd"] or task["cwd"]
     if not Path(cwd).is_dir():
         db.finish(task_id, owner, "failed", error=f"Directory missing: {cwd}")
         return
+    with db.connect() as conn:
+        conn.execute("UPDATE tasks SET worker_pid=?,runtime_finished_at=NULL WHERE id=?", (os.getpid(), task_id))
     try:
         phase = task["phase"]
         if phase == "work":
@@ -319,6 +354,7 @@ def execute(task_id: str, owner: str | None = None):
         db.finish(task_id, owner, status, task["output"], phase="done")
         append(task_id, "finished", f"任務已交付：{status}")
     except Exception as exc:
+        stop_ai(db.one("SELECT ai_pid FROM tasks WHERE id=?", (task_id,))["ai_pid"])
         message = str(exc)
         append(task_id, "error", message)
         if any(word in message.lower() for word in QUOTA_WORDS):
@@ -336,8 +372,41 @@ def execute(task_id: str, owner: str | None = None):
                 pass
     finally:
         with db.connect() as conn:
+            conn.execute("UPDATE tasks SET worker_pid=NULL,ai_pid=NULL,runtime_finished_at=?,lease_owner=CASE WHEN status='canceled' THEN NULL ELSE lease_owner END,lease_until=CASE WHEN status='canceled' THEN NULL ELSE lease_until END WHERE id=?", (db.now(), task_id))
             conn.execute("DELETE FROM workspace_locks WHERE task_id=?", (task_id,))
 
 
 if __name__ == "__main__":
-    execute(sys.argv[1])
+    db.init()
+    if sys.argv[1] == "--pane":
+        task_id = sys.argv[2]
+        log_dir = db.DATA_DIR / "terminals"
+        log_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        class Tee:
+            def __init__(self, stream, log):
+                self.stream, self.log = stream, log
+            def write(self, value):
+                self.stream.write(value)
+                self.log.write(value)
+            def flush(self):
+                self.stream.flush()
+                self.log.flush()
+        with (log_dir / f"{task_id}.log").open("a", buffering=1) as log:
+            sys.stdout = Tee(sys.stdout, log)
+            print(f"Task {task_id}: runner PID {os.getpid()}", flush=True)
+            execute(task_id)
+            print("Task execution ended; output retained for SSH inspection.", flush=True)
+    else:
+        from terminals import batch, running
+        task_id = sys.argv[1]
+        try:
+            batch(task_id)
+        except Exception as exc:
+            append(task_id, "launch_error", str(exc))
+            if not running(task_id):
+                try:
+                    task = db.one("SELECT * FROM tasks WHERE id=?", (task_id,))
+                    db.finish(task_id, f"runner:{task_id}", "paused", task["output"], error=str(exc))
+                except ValueError:
+                    pass
+            raise

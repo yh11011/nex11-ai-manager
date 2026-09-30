@@ -20,7 +20,7 @@ def main():
             current = conn.execute("SELECT * FROM conversations WHERE task_id=?", (task["id"],)).fetchone()
             if current["state"] not in {"open", "interrupted"}:
                 break
-            if current["runtime_state"] not in {"finalizing", "finalize_failed"} and db.acquire_workspace(conn, task["id"], task["cwd"], event.get("turn_id")):
+            if current["runtime_state"] not in {"finalizing", "finalize_failed"} and db.acquire_workspace(conn, task["id"], task["execution_cwd"] or task["cwd"], event.get("turn_id")):
                 return
         time.sleep(.5)
     print(json.dumps({"decision": "block", "reason": "Workspace is busy or conversation is closing. Submit again when available."}))

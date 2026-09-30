@@ -15,7 +15,8 @@
 | 專案流程與定期任務 | `workflows.py` | `server.py`、`scheduler.py`、`tests/test_workflows.py` | tests/test_workflows.py |
 | 階段進度與重要進展 | `runner.py` 的 `TaskProgress` | `agent.py`、`static/index.html` | tests/test_runner.py、頁面紀錄分流 |
 | Codex 持續對話、訊息佇列與 tmux | `conversations.py` | `conversation_hook.py`、`db.py`、`server.py`、`scheduler.py` | tests/test_conversations.py、tests/conversation_smoke.py --live |
-| VPS CLI 執行 | `runner.py` | `scheduler.py`、`tests/test_runner.py` | tests/test_runner.py |
+| VPS CLI 執行、tmux 並行與 SSH 診斷 | `runner.py`、`terminals.py` | `scheduler.py`、`db.py`、`static/index.html` | tests/test_runner.py、tests/test_parallel.py、tests/parallel_smoke.py --live |
+| 同專案並行隔離與任務分支 | `workspaces.py` | `db.py`、`conversations.py`、`backup.py` | tests/test_parallel.py、tests/parallel_smoke.py --live |
 | Windows 代理 | `agent.py` | `deploy/install-windows.ps1`、`tests/test_runner.py` | tests/test_runner.py |
 | 工作備份 | `backup.py` | `tests/test_backup.py` | tests/test_backup.py |
 | 配額、用量歷史與模型 | `quota.py` | `server.py`、`db.py`、`static/index.html` | tests/test_quota.py、tests/test_state.py |
@@ -31,6 +32,8 @@
 ## 最近更新
 
 每輪修改後核對並新增一筆，最多 20 筆，最新在前；純討論與唯讀查詢不新增。
+
+- 2026-09-30：一般 VPS 任務改在獨立 tmux 執行，補 session／PID／SSH 診斷、原子並行上限、Git worktree 隔離與保留清理；新增 terminals.py、workspaces.py 及真實 systemd／tmux 隔離驗證入口。
 
 - 2026-09-30：新增可擴充 Slash Command registry、前端選單與後端／MCP dispatch；/plan 使用原生規劃回合與唯讀權限，補收 plan 結果及回合 metadata，保留既有專案流程。
 

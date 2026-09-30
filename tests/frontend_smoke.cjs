@@ -12,6 +12,7 @@ function expect(locator){
  const errors=[];page.on('pageerror',e=>errors.push(e.message));
  const now=Math.floor(Date.now()/1000);
  let task={id:'a123',title:'修正後續對話回傳',status:'waiting_input',phase:'work',machine:'vps',provider:'codex',cwd:'/tmp/demo',attempts:1,created_at:now-1000,updated_at:now,output:'首輪結果',error:null,interactive:true,backup:true,codex_model:'gpt-6-sol',codex_effort:'high',github_url:'https://github.com/example/demo',prompt:'修正後續對話',review:false};
+ Object.assign(task,{tmux_session:'ai-task-a123',attach_command:'tmux -S /tmp/demo.sock attach -t ai-task-a123',worker_pid:12345,ai_pid:12346,controller_seen:now,max_concurrency:4,pane:{pane_dead:false}});
  const tasks=[task,{...task,id:'b123',title:'正在改善控制台',status:'running',interactive:false},{...task,id:'c123',title:'準備新增功能',status:'queued'},{...task,id:'d123',title:'驗證部署失敗',status:'failed',error:'失敗原因',output:'部分成果'}];
  let messages=Array.from({length:20},(_,i)=>({id:i,client_id:'message-'+i,role:i%2?'assistant':'user',text:'既有對話內容\n'.repeat(7),state:'received',created_at:now-i,turn_id:'first'}));
  let round=1,events=[{id:1,kind:'created',message:'任務已排隊',created_at:now-1000},{id:2,kind:'start',message:'AI 開始',created_at:now-999},{id:3,kind:'progress',message:'驗證：測試成功',created_at:now-1},{id:4,kind:'finished',message:'本回合完成',created_at:now}];
@@ -67,6 +68,10 @@ function expect(locator){
  await page.locator('#navTasks').click();
  await page.locator('#taskCategories button').filter({hasText:'修正後續對話回傳'}).click();
  await expect(page.locator('#conversationPanel')).toBeVisible();
+ await expect(page.locator('#runtimePanel')).toBeVisible();
+ await expect(page.locator('#runtimeState')).toContainText('ai-task-a123');
+ await expect(page.locator('#runtimeState')).toContainText('worker PID 12345');
+ await expect(page.locator('#runtimeAttach')).toContainText('tmux -S /tmp/demo.sock attach -t ai-task-a123');
  await expect(page.locator('#taskOverview')).toContainText('Attempts');
  await expect(page.locator('#taskFlow')).toContainText('Started');
  await expect(page.locator('#output')).toHaveText('首輪結果');

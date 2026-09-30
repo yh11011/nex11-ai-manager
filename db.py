@@ -6,6 +6,8 @@ import os
 import secrets
 import sqlite3
 import time
+import subprocess
+from functools import lru_cache
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -149,6 +151,13 @@ def init():
         for name in ("codex_model", "codex_effort", "agy_model", "agy_effort", "plan_only"):
             if name not in columns:
                 db.execute(f"ALTER TABLE tasks ADD COLUMN {name} {'INTEGER NOT NULL DEFAULT 0' if name == 'plan_only' else 'TEXT'}")
+        for name, definition in (("execution_cwd", "TEXT"), ("workspace_branch", "TEXT"),
+                                 ("workspace_base", "TEXT"), ("queue_reason", "TEXT"),
+                                 ("tmux_session", "TEXT"), ("tmux_socket", "TEXT"),
+                                 ("worker_pid", "INTEGER"), ("ai_pid", "INTEGER"),
+                                 ("runtime_finished_at", "INTEGER")):
+            if name not in columns:
+                db.execute(f"ALTER TABLE tasks ADD COLUMN {name} {definition}")
         message_columns = {row["name"] for row in db.execute("PRAGMA table_info(conversation_messages)")}
         for name, definition in (("command", "TEXT"), ("plan_only", "INTEGER")):
             if name not in message_columns:
@@ -299,7 +308,7 @@ def claim(machine, owner, lease_seconds=90):
             ORDER BY created_at""", (machine, ts, ts)).fetchall()
         row = None
         for candidate in candidates:
-            if machine != "vps" or acquire_workspace(db, candidate["id"], candidate["cwd"]):
+            if machine != "vps" or acquire_workspace(db, candidate["id"], candidate["execution_cwd"] or candidate["cwd"]):
                 row = candidate
                 break
         if not row:
@@ -369,15 +378,43 @@ def overlap(left, right):
     return a == b or a in b.parents or b in a.parents
 
 
+@lru_cache(maxsize=512)
+def workspace_path(cwd):
+    """Sibling subdirectories share one checkout's index and HEAD too."""
+    try:
+        result = subprocess.run(["git", "-C", cwd, "rev-parse", "--show-toplevel"], capture_output=True, text=True, timeout=3)
+        if result.returncode == 0:
+            return str(Path(result.stdout.strip()).resolve())
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    return str(Path(cwd).resolve())
+
+
+def max_concurrency():
+    return max(1, int(os.environ.get("AI_MANAGER_MAX_CONCURRENCY", "4")))
+
+
+def available_slots():
+    occupied = one("SELECT COUNT(*) AS n FROM (SELECT task_id FROM workspace_locks UNION SELECT id FROM tasks WHERE machine='vps' AND status='running')")["n"]
+    return max(0, max_concurrency() - occupied)
+
+
 def acquire_workspace(conn, task_id, cwd, turn_id=None):
+    cwd = workspace_path(str(cwd))
+    occupied = {r[0] for r in conn.execute("SELECT task_id FROM workspace_locks UNION SELECT id FROM tasks WHERE machine='vps' AND status='running'")}
+    if task_id not in occupied and len(occupied) >= max_concurrency():
+        conn.execute("UPDATE tasks SET queue_reason=? WHERE id=?", (f"並行上限 {max_concurrency()} 已滿", task_id))
+        return False
     for lock in conn.execute("SELECT * FROM workspace_locks WHERE task_id!=?", (task_id,)):
-        if overlap(cwd, lock["cwd"]):
+        if overlap(cwd, workspace_path(lock["cwd"])):
+            conn.execute("UPDATE tasks SET queue_reason=? WHERE id=?", ("工作目錄使用中；等待安全隔離或釋放", task_id))
             return False
     # Also cover jobs started before this migration.
-    for task in conn.execute("SELECT id,cwd FROM tasks WHERE machine='vps' AND status='running' AND id!=? AND NOT EXISTS (SELECT 1 FROM conversations c WHERE c.task_id=tasks.id)", (task_id,)):
-        if overlap(cwd, task["cwd"]):
+    for task in conn.execute("SELECT id,COALESCE(execution_cwd,cwd) AS cwd FROM tasks WHERE machine='vps' AND status='running' AND id!=? AND NOT EXISTS (SELECT 1 FROM conversations c WHERE c.task_id=tasks.id)", (task_id,)):
+        if overlap(cwd, workspace_path(task["cwd"])):
             return False
     conn.execute("INSERT INTO workspace_locks(task_id,cwd,turn_id,acquired_at) VALUES (?,?,?,?) "
                  "ON CONFLICT(task_id) DO UPDATE SET turn_id=COALESCE(excluded.turn_id,workspace_locks.turn_id)",
                  (task_id, str(Path(cwd).resolve()), turn_id, now()))
+    conn.execute("UPDATE tasks SET queue_reason=NULL WHERE id=?", (task_id,))
     return True

@@ -435,7 +435,8 @@ def task(task_id: str, _=Depends(owner)):
     if not row:
         raise HTTPException(404, "Task not found")
     row["interactive"] = bool(db.one("SELECT task_id FROM conversations WHERE task_id=?", (task_id,)))
-    return row
+    import terminals
+    return terminals.detail(row)
 
 
 @app.get("/ai/api/tasks/{task_id}/events")
@@ -540,6 +541,10 @@ def resume(task_id: str, _=Depends(owner)):
     row = db.one("SELECT * FROM tasks WHERE id=?", (task_id,))
     if not row or row["status"] not in {"paused", "failed"}:
         raise HTTPException(409, "Task cannot be resumed")
+    if row["machine"] == "vps":
+        import terminals
+        if terminals.running(task_id):
+            raise HTTPException(409, "Previous tmux worker is still exiting; retry shortly")
     updated = db.update(task_id, row["version"], status="queued", error=None)
     db.event(task_id, "resume", "使用者要求接續任務")
     return updated

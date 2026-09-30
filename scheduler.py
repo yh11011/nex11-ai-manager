@@ -10,19 +10,29 @@ import db
 import quota
 import workflows
 import conversations
+import terminals
+import workspaces
+
+
+def unit_name(task_id, attempts):
+    return f"ai-job-{task_id}-{attempts}.service"
 
 
 def unit_active(task_id):
-    result = subprocess.run(["systemctl", "--user", "is-active", f"ai-job-{task_id}.service"],
+    row = db.one("SELECT attempts FROM tasks WHERE id=?", (task_id,))
+    names = [f"ai-job-{task_id}.service"]  # Include workers launched before this change.
+    if row:
+        names.append(unit_name(task_id, row["attempts"]))
+    result = subprocess.run(["systemctl", "--user", "is-active", *names],
                             capture_output=True, text=True, timeout=8)
-    return result.stdout.strip() in {"active", "activating"}
+    return any(state in {"active", "activating"} for state in result.stdout.splitlines())
 
 
 def reconcile():
     for task in db.stale():
         if db.one("SELECT task_id FROM conversations WHERE task_id=?", (task["id"],)):
             continue
-        if task["machine"] == "vps" and unit_active(task["id"]):
+        if task["machine"] == "vps" and (unit_active(task["id"]) or terminals.running(task["id"])):
             continue
         try:
             db.update(task["id"], task["version"], status="queued", lease_owner=None,
@@ -34,25 +44,31 @@ def reconcile():
 
     for lock in db.many("SELECT l.task_id FROM workspace_locks l JOIN tasks t ON t.id=l.task_id "
                         "WHERE t.status!='running' AND NOT EXISTS (SELECT 1 FROM conversations c WHERE c.task_id=t.id)"):
-        if not unit_active(lock["task_id"]):
+        if not unit_active(lock["task_id"]) and not terminals.running(lock["task_id"]):
             conversations.release(lock["task_id"])
 
 
 def launch(task):
     here = os.path.dirname(os.path.abspath(__file__))
-    command = ["systemd-run", "--user", "--collect", f"--unit=ai-job-{task['id']}",
+    command = ["systemd-run", "--user", "--collect", "--unit=" + unit_name(task["id"], task["attempts"]),
                f"--setenv=AI_MANAGER_DATA={db.DATA_DIR}",
-               "--setenv=PATH=/home/ubuntu/.npm-global/bin:/home/ubuntu/.local/bin:/usr/local/bin:/usr/bin:/bin",
+               "--setenv=PATH=" + os.environ.get("PATH", ""),
                "--property=Restart=no", sys.executable, os.path.join(here, "runner.py"), task["id"]]
+    command[3:3] = ["--property=KillMode=process", "--property=UMask=0077",
+                     f"--setenv=AI_MANAGER_MAX_CONCURRENCY={db.max_concurrency()}"]
     result = subprocess.run(command, capture_output=True, text=True, timeout=15)
     if result.returncode != 0:
         db.event(task["id"], "launch_error", result.stderr[-3000:])
-        db.finish(task["id"], f"runner:{task['id']}", "paused", error=result.stderr[-3000:])
+        try:
+            db.finish(task["id"], f"runner:{task['id']}", "paused", error=result.stderr[-3000:])
+        except ValueError:
+            pass
 
 
 def tick():
-    conversations.sweep()
     reconcile()
+    terminals.cleanup()
+    conversations.sweep()
     workflows.advance_projects()
     workflows.tick_schedules()
     due = db.one("SELECT * FROM tasks WHERE machine='vps' AND status='waiting_quota' AND resume_at<=? ORDER BY created_at LIMIT 1", (db.now(),))
@@ -61,22 +77,38 @@ def tick():
             reset = quota.next_reset(quota.read())
             if reset:
                 db.update(due["id"], due["version"], resume_at=reset)
-                return
         except Exception as exc:
             db.update(due["id"], due["version"], resume_at=db.now() + 300)
             db.event(due["id"], "quota_probe", f"額度查詢暫時失敗：{exc}")
-            return
-    task = db.claim("vps", "pending")
-    if not task:
-        return
-    with db.connect() as conn:
-        conn.execute("UPDATE tasks SET lease_owner=? WHERE id=? AND lease_owner='pending'",
-                     (f"runner:{task['id']}", task["id"]))
-    launch(task)
+    for _ in range(db.max_concurrency()):
+        task = None
+        if not db.available_slots():
+            # Persist why due jobs are waiting without creating needless worktrees.
+            with db.connect() as conn:
+                conn.execute("UPDATE tasks SET queue_reason=? WHERE machine='vps' AND status='queued'", (f"並行上限 {db.max_concurrency()} 已滿",))
+            break
+        for candidate in db.many("SELECT id FROM tasks WHERE machine='vps' AND (status='queued' OR (status IN ('waiting_quota','upload_pending') AND resume_at<=?)) AND NOT EXISTS (SELECT 1 FROM conversations c WHERE c.task_id=tasks.id) ORDER BY created_at,id", (db.now(),)):
+            try:
+                workspaces.prepare(candidate["id"])
+            except Exception as exc:
+                with db.connect() as conn:
+                    conn.execute("UPDATE tasks SET queue_reason=? WHERE id=?", (str(exc)[-1500:], candidate["id"]))
+            task = db.claim("vps", "pending")
+            if task:
+                break
+        if not task:
+            break
+        with db.connect() as conn:
+            conn.execute("UPDATE tasks SET lease_owner=? WHERE id=? AND lease_owner='pending'",
+                         (f"runner:{task['id']}", task["id"]))
+        launch(task)
 
 
 def main():
     db.init()
+    for current in db.many("SELECT task_id FROM conversations WHERE state!='closed'"):
+        if terminals.pane(current["task_id"]):
+            terminals.record(current["task_id"])
     while True:
         try:
             tick()

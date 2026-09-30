@@ -198,6 +198,13 @@ class TaskStateTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 db.update(task["id"], task["version"], status="delivered")
             self.assertTrue(db.heartbeat(task["id"], f"runner:{task['id']}"))
+            with mock.patch('terminals.pane', return_value={'pane_pid': 123, 'pane_dead': False, 'exit_code': None}):
+                runtime = self.client.get(f"/ai/api/tasks/{task['id']}").json()
+            self.assertEqual(runtime['tmux_session'], 'ai-task-' + task['id'])
+            self.assertIn('tmux -S', runtime['attach_command'])
+            self.assertIn('ai-task-' + task['id'], runtime['attach_command'])
+            self.assertEqual(runtime['pane']['pane_pid'], 123)
+            self.assertEqual(runtime['worker_unit'], f"ai-job-{task['id']}-1.service")
             db.finish(task["id"], f"runner:{task['id']}", "delivered", "Result")
             self.assertEqual(self.client.get(f"/ai/api/tasks/{task['id']}").json()["output"], "Result")
 

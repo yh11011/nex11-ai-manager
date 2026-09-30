@@ -46,7 +46,7 @@ sudo systemctl enable --now ai-manager-web ai-manager-scheduler
 Add Nginx `/ai/` routing to `127.0.0.1:8170` on the existing `nex11.me`
 origin. Only the `yh` auth account with `sub=1` may use the UI or management API.
 The web process and scheduler are separate services. VPS jobs run in separate
-user-systemd units (`ai-job-<id>.service`), so restarting the web service does
+user-systemd units (`ai-job-<id>-<attempt>.service`), so restarting the web service does
 not terminate jobs. A machine reboot stops the current AI process; the
 scheduler detects an expired lease and resumes from persisted phase/thread
 after checking the actual workspace.
@@ -68,12 +68,49 @@ Web 與 scheduler 重啟不會停止它們；主機重開或 Codex server 結束
 任務詳情提供可複製的 `tmux -S … attach -t ai-task-…` SSH 指令，終端與網頁共用同一個對話。
 執行中關閉會要求確認，停止該任務的 server 與終端，保留紀錄並取消待送訊息。
 
-不同專案可並行；相同或互相包含的工作目錄透過共用資料庫鎖排隊，符號連結以實際路徑比較。
+所有 VPS 執行共用原子並行上限：`AI_MANAGER_MAX_CONCURRENCY` 預設 **4**，
+包含一般任務、網頁對話回合、SSH 終端回合與審查／備份。設定在 scheduler 與 web 的
+systemd 環境（模板在 `deploy/`）；調整後重啟兩個入口，既有對話 server 的 hook 環境
+須在對話關閉後重新建立才會更新。降低上限不會終止已執行的任務。
+另以 `AI_MANAGER_MAX_CONVERSATIONS`（scheduler，預設 **8**）限制持續對話執行單位，
+包含閒置與中斷待恢復對話；滿額時須先關閉閒置對話，避免無限制建立 app-server。
+
+一般任務現在也在獨立 tmux 執行：`ai-task-<完整 16 字元 task id>`。
+採一任務一 session，而非共用 session 的 window，讓 SSH attach、取消與清理互不影響。
+每個 task 使用獨立 socket，路徑帶資料庫 namespace，測試不會接上正式 task。
+請複製任務詳情提供的完整 `tmux -S <socket> attach -t ai-task-<id>` 指令；
+`tmux ls` 預設 socket 不會列出這些任務，改用 `tmux -S <socket> list-sessions`。
+API `/tasks/{id}` 與畫面提供 session、socket、worker/AI PID、pane 狀態、租約、
+並行上限與排隊原因。一般任務的 pane 執行 runner 與 CLI，輸出保留 50,000 行，
+另存 `AI_MANAGER_DATA/terminals/<id>.log`；可觀察並透過任務取消或 SSH 診斷。
+它不是互動式 AI 輸入介面；需繼續輸入對話時使用持續對話任務。
+以 Ctrl-b d detach，不會停止任務。失敗、取消、完成保留 dead pane，
+由 scheduler 在 `AI_MANAGER_TMUX_RETENTION_SECONDS`（預設 86400 秒）後清除；
+log 不自動刪除。重試／resume 重用 session 與隔離目錄，存活 pane 不會重複啟動。
+systemd supervisor 的每次 attempt 使用不同 unit，避免 retained tmux 阻礙重試；
+tmux 程序仍在原 unit 的 cgroup，SSH 可用於調查。主機重開後依租約復原。
+
+相同 Git checkout（含 sibling／巢狀子目錄）有新任務碰到使用中目錄時，建立
+獨立 worktree 與 `ai-task/<id>` 分支，從當時已提交的 HEAD 開始；
+來源未提交與 ignored 檔案、虛擬環境不複製。實際工作／審查／GitHub snapshot
+使用 `execution_cwd`；原 `cwd` 保留供追蹤。工作前後 GitHub 備份仍是過濾快照，
+不能取代工作目錄隔離。隔離任務會收到明確指令：只在任務分支提交，
+不自動 push／merge／deploy 或修改來源；成果須審查後 cherry-pick／整合。
+worktree 預設置於資料目錄祖父目錄下的 `.ai-worktrees-<資料庫短碼>/<id>`，
+可在 scheduler 設定 `AI_MANAGER_WORKTREE_ROOT`，必須位於來源 repo 外。
+worktree／分支不自動刪除，避免遺失未提交成果；確認成果已保存後才手動移除。
+已開始／已有 AI thread 的任務固定原工作目錄，不在 resume 時搬移；非 Git 目錄
+保留衝突鎖排隊，須人工指定不同副本才可並行。隔離不涵蓋外部資料庫、服務及部署，
+AI 有主機權限仍須遵守任務的隔離指令。
+
 終端與網頁都使用同一個 `UserPromptSubmit` hook；只在此任務的 server 啟用、信任本功能的 hook，
 不改全域 Codex 設定。等待回覆不持有目錄鎖，審查／備份完成後才釋放。
 Codex app-server 介面仍為實驗性，執行版本固定為 `0.159.2`；升級前須跑隔離相容性實測。
 
 驗證：`.venv/bin/python -m unittest discover -s tests -v`。
+`.venv/bin/python tests/parallel_smoke.py --live` 使用暫存資料與 mock CLI，
+實際驗證同 Git cwd 雙 systemd／tmux 並行、PTY attach、第三任務限流、
+取消隔離、dead pane 輸出與同 session 重試，不使用 AI／GitHub 額度。
 已登入 Codex 的環境可執行 `.venv/bin/python tests/conversation_smoke.py --live`，
 此測試使用暫存資料、唯讀工作目錄與既有 CLI 額度，不啟用 GitHub 備份。
 
