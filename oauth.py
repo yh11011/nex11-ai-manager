@@ -1,0 +1,268 @@
+"""Single-owner OAuth 2.1 for the ChatGPT MCP connection."""
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import re
+import secrets
+import time
+from collections import defaultdict, deque
+from html import escape
+from threading import Lock
+from urllib.parse import urlencode, urlsplit
+
+from fastapi import HTTPException, Request
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from mcp.server.auth.provider import AccessToken, TokenVerifier
+
+import db
+
+ISSUER = "https://nex11.me/ai"
+RESOURCE = ISSUER + "/mcp"
+SCOPES = "ai.read ai.write"
+_rates = defaultdict(deque)
+_rate_lock = Lock()
+
+
+def digest(value):
+    return hashlib.sha256(value.encode()).hexdigest()
+
+
+def challenge(value):
+    return base64.urlsafe_b64encode(hashlib.sha256(value.encode()).digest()).rstrip(b"=").decode()
+
+
+def rate(bucket, limit):
+    # Shared limits are deliberate: the existing proxy has one trusted local peer.
+    with _rate_lock:
+        now = time.time()
+        entries = _rates[bucket]
+        while entries and entries[0] <= now - 60:
+            entries.popleft()
+        if len(entries) >= limit:
+            raise HTTPException(429, "Too many requests", headers={"Retry-After": "60"})
+        entries.append(now)
+
+
+def valid_redirect(uri):
+    if not isinstance(uri, str) or len(uri) > 2048:
+        return False
+    try:
+        parsed = urlsplit(uri)
+        port = parsed.port
+    except ValueError:
+        return False
+    if parsed.username or parsed.password or parsed.fragment:
+        return False
+    return bool(parsed.hostname) and (parsed.scheme == "https" or (
+        parsed.scheme == "http" and parsed.hostname in {"127.0.0.1", "::1", "localhost"}
+        and port is not None))
+
+
+def valid_scope(scope):
+    scopes = set(scope.split())
+    if not scopes or not scopes <= set(SCOPES.split()) or "ai.read" not in scopes:
+        raise HTTPException(400, "invalid_scope")
+    return " ".join(s for s in SCOPES.split() if s in scopes)
+
+
+class DatabaseTokenVerifier(TokenVerifier):
+    async def verify_token(self, token):
+        row = db.one("SELECT * FROM oauth_tokens WHERE hash=? AND kind='access' AND expires>?",
+                     (digest(token), time.time()))
+        if not row or row["resource"] != RESOURCE:
+            return None
+        return AccessToken(token=token, client_id=row["client_id"], subject=row["user_id"],
+                           scopes=row["scope"].split(), expires_at=int(row["expires"]),
+                           resource=row["resource"])
+
+
+def register_oauth_routes(app, authenticate):
+    from fastapi.exception_handlers import http_exception_handler
+
+    @app.exception_handler(HTTPException)
+    async def oauth_error(request, exc):
+        if request.url.path.startswith("/ai/oauth/") and isinstance(exc.detail, str) and (
+                exc.detail.startswith("invalid_") or exc.detail == "unsupported_grant_type"):
+            return JSONResponse({"error": exc.detail}, status_code=exc.status_code,
+                                headers={"Cache-Control": "no-store"})
+        return await http_exception_handler(request, exc)
+
+    @app.get("/.well-known/oauth-authorization-server/ai")
+    @app.get("/ai/.well-known/oauth-authorization-server")
+    def metadata():
+        return {"issuer": ISSUER, "authorization_endpoint": ISSUER + "/oauth/authorize",
+                "token_endpoint": ISSUER + "/oauth/token",
+                "registration_endpoint": ISSUER + "/oauth/register",
+                "revocation_endpoint": ISSUER + "/oauth/revoke",
+                "response_types_supported": ["code"],
+                "grant_types_supported": ["authorization_code", "refresh_token"],
+                "code_challenge_methods_supported": ["S256"],
+                "token_endpoint_auth_methods_supported": ["none"],
+                "scopes_supported": SCOPES.split()}
+
+    @app.get("/.well-known/oauth-protected-resource/ai/mcp")
+    @app.get("/ai/.well-known/oauth-protected-resource")
+    def protected_metadata():
+        return {"resource": RESOURCE, "authorization_servers": [ISSUER],
+                "scopes_supported": SCOPES.split(), "bearer_methods_supported": ["header"]}
+
+    def client(client_id):
+        row = db.one("SELECT payload FROM oauth_clients WHERE client_id=?", (client_id,))
+        if not row:
+            raise HTTPException(400, "invalid_client")
+        return json.loads(row["payload"])
+
+    @app.post("/ai/oauth/register", status_code=201)
+    async def register(request: Request):
+        rate("register", 20)
+        try:
+            body = await request.json()
+        except ValueError:
+            raise HTTPException(400, "Invalid JSON")
+        redirects = body.get("redirect_uris") if isinstance(body, dict) else None
+        if (not isinstance(redirects, list) or not 1 <= len(redirects) <= 10
+                or any(not valid_redirect(uri) for uri in redirects)):
+            raise HTTPException(400, "Use HTTPS or loopback redirect_uris")
+        if body.get("token_endpoint_auth_method", "none") != "none":
+            raise HTTPException(400, "Only public PKCE clients are supported")
+        result = {"client_id": "ai_" + secrets.token_urlsafe(24),
+                  "client_name": str(body.get("client_name") or "ChatGPT")[:100],
+                  "redirect_uris": redirects, "grant_types": ["authorization_code", "refresh_token"],
+                  "response_types": ["code"], "token_endpoint_auth_method": "none"}
+        with db.connect() as conn:
+            conn.execute("INSERT INTO oauth_clients VALUES (?,?,?)",
+                         (result["client_id"], json.dumps(result), time.time()))
+        return result
+
+    @app.get("/ai/oauth/authorize", response_class=HTMLResponse)
+    def authorize(client_id: str, redirect_uri: str, code_challenge: str,
+                  code_challenge_method: str, state: str = "", scope: str = SCOPES,
+                  response_type: str = "code", resource: str = RESOURCE):
+        rate("authorize", 60)
+        info = client(client_id)
+        if (redirect_uri not in info["redirect_uris"] or response_type != "code"
+                or code_challenge_method != "S256"
+                or not re.fullmatch(r"[A-Za-z0-9_-]{43}", code_challenge)):
+            raise HTTPException(400, "Invalid authorization request")
+        if resource != RESOURCE:
+            raise HTTPException(400, "invalid_target")
+        effective_scope = valid_scope(scope)
+        pending = secrets.token_urlsafe(32)
+        payload = dict(client_id=client_id, redirect_uri=redirect_uri, challenge=code_challenge,
+                       scope=effective_scope, resource=resource, state=state)
+        with db.connect() as conn:
+            conn.execute("DELETE FROM oauth_requests WHERE expires<?", (time.time(),))
+            conn.execute("INSERT INTO oauth_requests VALUES (?,?,?)",
+                         (digest(pending), json.dumps(payload), time.time() + 600))
+        permissions = "查詢任務、紀錄、專案、排程與設定"
+        if "ai.write" in effective_scope.split():
+            permissions += "；建立及操作任務、專案、排程與 AI 預設（可能啟動 AI 執行工作）"
+        response = HTMLResponse(f'''<!doctype html><html lang="zh-Hant"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width"><title>授權 AI Manager</title>
+<style>body{{font:16px system-ui;max-width:36rem;margin:8vh auto;padding:1.5rem;color:#172a3a}}label{{display:block;margin:1rem 0}}input{{box-sizing:border-box;width:100%;padding:.75rem}}button{{padding:.75rem 1.2rem;background:#226954;color:white;border:0;border-radius:.4rem}}</style>
+<h1>授權 {escape(info['client_name'])} 存取 AI Manager</h1><p>{permissions}。</p>
+<form method="post" action="/ai/oauth/authorize">
+<input type="hidden" name="request_id" value="{escape(pending)}">
+<label>帳號<input name="username" autocomplete="username" required></label>
+<label>密碼<input name="password" type="password" autocomplete="current-password" required></label>
+<button name="decision" value="allow">登入並授權</button>
+<button name="decision" value="deny" formnovalidate>拒絕</button></form></html>''')
+        response.set_cookie("ai_oauth_request", pending, httponly=True, secure=True,
+                            samesite="lax", max_age=600, path="/ai/oauth/authorize")
+        response.headers.update({"Cache-Control": "no-store", "Referrer-Policy": "no-referrer",
+                                 "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'"})
+        return response
+
+    @app.post("/ai/oauth/authorize")
+    async def authorize_submit(request: Request):
+        rate("login", 10)
+        form = await request.form()
+        pending = str(form.get("request_id", ""))
+        cookie = request.cookies.get("ai_oauth_request", "")
+        if not pending or not cookie or not secrets.compare_digest(pending, cookie):
+            raise HTTPException(400, "Invalid authorization session")
+        row = db.one("SELECT payload FROM oauth_requests WHERE hash=? AND expires>?",
+                     (digest(pending), time.time()))
+        if not row:
+            raise HTTPException(400, "Expired authorization request")
+        saved = json.loads(row["payload"])
+        decision = form.get("decision")
+        if decision not in {"allow", "deny"}:
+            raise HTTPException(400, "Invalid decision")
+        user_id = None
+        if decision == "allow":
+            user_id = await authenticate(str(form.get("username", "")), str(form.get("password", "")))
+        with db.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if not conn.execute("DELETE FROM oauth_requests WHERE hash=? AND expires>?",
+                                (digest(pending), time.time())).rowcount:
+                raise HTTPException(400, "Expired authorization request")
+            query = {"state": saved["state"]}
+            if decision == "deny":
+                query["error"] = "access_denied"
+            else:
+                code = secrets.token_urlsafe(32)
+                conn.execute("INSERT INTO oauth_codes VALUES (?,?,?,?,?,?,?,?)",
+                             (digest(code), saved["client_id"], str(user_id), saved["redirect_uri"],
+                              saved["challenge"], saved["scope"], saved["resource"], time.time() + 300))
+                query["code"] = code
+        response = RedirectResponse(saved["redirect_uri"] + ("&" if "?" in saved["redirect_uri"] else "?") + urlencode(query), 303)
+        response.delete_cookie("ai_oauth_request", path="/ai/oauth/authorize")
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
+    def issue(conn, row, scope):
+        now = time.time()
+        access, refresh = secrets.token_urlsafe(36), secrets.token_urlsafe(40)
+        for raw, kind, expiry in ((access, "access", now + 3600), (refresh, "refresh", now + 2592000)):
+            conn.execute("INSERT INTO oauth_tokens VALUES (?,?,?,?,?,?,?,?)",
+                         (digest(raw), kind, row["client_id"], row["user_id"], scope, RESOURCE, expiry, now))
+        return JSONResponse({"access_token": access, "refresh_token": refresh, "token_type": "Bearer",
+                             "expires_in": 3600, "scope": scope},
+                            headers={"Cache-Control": "no-store", "Pragma": "no-cache"})
+
+    @app.post("/ai/oauth/token")
+    async def token(request: Request):
+        rate("token", 120)
+        form = await request.form()
+        client_id = str(form.get("client_id", ""))
+        client(client_id)
+        if form.get("resource", RESOURCE) != RESOURCE:
+            raise HTTPException(400, "invalid_target")
+        grant = form.get("grant_type")
+        with db.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if grant == "authorization_code":
+                raw = str(form.get("code", ""))
+                row = conn.execute("SELECT * FROM oauth_codes WHERE hash=? AND client_id=? AND expires>?",
+                                   (digest(raw), client_id, time.time())).fetchone()
+                verifier = str(form.get("code_verifier", ""))
+                if (not row or form.get("redirect_uri") != row["redirect_uri"]
+                        or not re.fullmatch(r"[A-Za-z0-9._~-]{43,128}", verifier)
+                        or not secrets.compare_digest(challenge(verifier), row["challenge"])):
+                    raise HTTPException(400, "invalid_grant")
+                scope = row["scope"]
+                conn.execute("DELETE FROM oauth_codes WHERE hash=?", (digest(raw),))
+            elif grant == "refresh_token":
+                raw = str(form.get("refresh_token", ""))
+                row = conn.execute("SELECT * FROM oauth_tokens WHERE hash=? AND kind='refresh' AND client_id=? AND expires>?",
+                                   (digest(raw), client_id, time.time())).fetchone()
+                if not row:
+                    raise HTTPException(400, "invalid_grant")
+                scope = valid_scope(str(form.get("scope", row["scope"])))
+                if not set(scope.split()) <= set(row["scope"].split()):
+                    raise HTTPException(400, "invalid_scope")
+                conn.execute("DELETE FROM oauth_tokens WHERE hash=?", (digest(raw),))
+            else:
+                raise HTTPException(400, "unsupported_grant_type")
+            return issue(conn, row, scope)
+
+    @app.post("/ai/oauth/revoke")
+    async def revoke(request: Request):
+        rate("revoke", 120)
+        form = await request.form()
+        with db.connect() as conn:
+            conn.execute("DELETE FROM oauth_tokens WHERE hash=?", (digest(str(form.get("token", ""))),))
+        return JSONResponse({}, headers={"Cache-Control": "no-store"})

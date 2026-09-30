@@ -3,6 +3,15 @@
 VPS and Windows task manager for local Codex and Antigravity CLIs. The browser,
 `taskctl`, and machine companions use one persisted task API.
 
+## ChatGPT MCP
+
+Remote MCP endpoint: `https://nex11.me/ai/mcp`. OAuth 2.1 with S256 PKCE and
+dynamic client registration uses the existing NEX11 owner account. The 35 tools
+cover searches, tasks, conversations, projects, schedules, presets and usage.
+Read access requires `ai.read`; mutations additionally require `ai.write` and
+reuse the website's workflow validation. See [ChatGPT setup](docs/CHATGPT_MCP.md)
+for connection instructions, tool coverage and deployment routing.
+
 ## Project and schedule workflows
 
 The web UI has separate entries for complete projects and recurring tasks. A

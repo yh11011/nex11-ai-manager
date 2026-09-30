@@ -1,0 +1,281 @@
+"""OAuth and MCP integration tests; no scheduler, real credentials or live AI."""
+import asyncio
+import json
+import os
+import re
+import tempfile
+import time
+import unittest
+from contextlib import asynccontextmanager
+from pathlib import Path
+from unittest import mock
+from urllib.parse import parse_qs, urlsplit
+
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from jose import jwt
+
+os.environ["AI_MANAGER_DATA"] = tempfile.mkdtemp(prefix="ai-manager-mcp-test-")
+os.environ["JWT_SECRET_KEY"] = "test-only-secret"
+
+import db
+import mcp_app
+import oauth
+import server
+
+
+class McpTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.old_data, self.old_path = db.DATA_DIR, db.DB_PATH
+        db.DATA_DIR = Path(self.temp.name)
+        db.DB_PATH = db.DATA_DIR / "tasks.sqlite3"
+        db.init()
+        oauth._rates.clear()
+        manager = mcp_app.create_mcp(server)
+
+        @asynccontextmanager
+        async def lifespan(app):
+            async with manager.session_manager.run():
+                yield
+
+        app = FastAPI(lifespan=lifespan)
+        oauth.register_oauth_routes(app, server.oauth_authenticate)
+        app.mount("/ai", manager.streamable_http_app())
+        self.client = TestClient(app, base_url="https://nex11.me").__enter__()
+        self.body = {"title": "隔離測試", "prompt": "Do not execute", "machine": "vps",
+                     "provider": "codex", "cwd": self.temp.name, "interactive": False, "backup": False}
+
+    def tearDown(self):
+        self.client.__exit__(None, None, None)
+        db.DATA_DIR, db.DB_PATH = self.old_data, self.old_path
+        self.temp.cleanup()
+
+    def register(self):
+        result = self.client.post("/ai/oauth/register", json={"client_name": "ChatGPT",
+            "redirect_uris": ["https://chatgpt.com/connector_platform/oauth/callback"]})
+        self.assertEqual(result.status_code, 201)
+        return result.json()["client_id"]
+
+    def authorize(self, scope="ai.read ai.write"):
+        client_id = self.register()
+        verifier = "v" * 64
+        callback = "https://chatgpt.com/connector_platform/oauth/callback"
+        result = self.client.get("/ai/oauth/authorize", params={"client_id": client_id,
+            "redirect_uri": callback, "code_challenge": oauth.challenge(verifier),
+            "code_challenge_method": "S256", "state": "exact-state", "scope": scope})
+        self.assertEqual(result.status_code, 200)
+        pending = re.search(r'name="request_id" value="([^"]+)"', result.text)[1]
+        with mock.patch.object(server, "authenticate_owner", new=mock.AsyncMock(return_value="not-stored")):
+            result = self.client.post("/ai/oauth/authorize", data={"request_id": pending,
+                "username": "yh", "password": "fake", "decision": "allow"}, follow_redirects=False)
+        self.assertEqual(result.status_code, 303)
+        query = parse_qs(urlsplit(result.headers["location"]).query)
+        self.assertEqual(query["state"], ["exact-state"])
+        form = {"grant_type": "authorization_code", "client_id": client_id,
+                "code": query["code"][0], "redirect_uri": callback, "code_verifier": verifier,
+                "resource": oauth.RESOURCE}
+        return form
+
+    def tokens(self, scope="ai.read ai.write"):
+        form = self.authorize(scope)
+        result = self.client.post("/ai/oauth/token", data=form)
+        self.assertEqual(result.status_code, 200)
+        return result.json(), form
+
+    def rpc(self, token, method, params=None):
+        headers = {"Accept": "application/json, text/event-stream", "MCP-Protocol-Version": "2025-06-18"}
+        if token:
+            headers["Authorization"] = "Bearer " + token
+        body = {"jsonrpc": "2.0", "id": 1, "method": method}
+        if params is not None:
+            body["params"] = params
+        return self.client.post("/ai/mcp", json=body, headers=headers)
+
+    def call(self, token, name, arguments=None):
+        result = self.rpc(token, "tools/call", {"name": name, "arguments": arguments or {}})
+        self.assertEqual(result.status_code, 200, result.text)
+        return result.json()["result"]
+
+    def value(self, result):
+        self.assertFalse(result.get("isError"), result)
+        return result["structuredContent"]
+
+    def test_discovery_authentication_and_tool_schemas(self):
+        discovery = self.client.get("/.well-known/oauth-authorization-server/ai").json()
+        self.assertEqual(discovery["issuer"], oauth.ISSUER)
+        resource = self.client.get("/.well-known/oauth-protected-resource/ai/mcp").json()
+        self.assertEqual(resource["resource"], oauth.RESOURCE)
+        self.assertEqual(resource["scopes_supported"], ["ai.read", "ai.write"])
+        result = self.rpc(None, "tools/list")
+        self.assertEqual(result.status_code, 401)
+        self.assertIn("/.well-known/oauth-protected-resource/ai/mcp", result.headers["www-authenticate"])
+        tokens, _ = self.tokens()
+        token = tokens["access_token"]
+        initialized = self.rpc(token, "initialize", {"protocolVersion": "2025-06-18",
+            "capabilities": {}, "clientInfo": {"name": "integration-test", "version": "1"}})
+        self.assertEqual(initialized.status_code, 200)
+        tools = self.rpc(token, "tools/list").json()["result"]["tools"]
+        by_name = {tool["name"]: tool for tool in tools}
+        self.assertEqual(len(tools), 35)
+        self.assertTrue(by_name["list_tasks"]["annotations"]["readOnlyHint"])
+        self.assertTrue(by_name["create_task"]["annotations"]["destructiveHint"])
+        self.assertEqual(by_name["create_task"]["_meta"]["securitySchemas"][0]["scopes"], ["ai.read", "ai.write"])
+        self.assertEqual(by_name["get_quota_history"]["inputSchema"]["properties"]["limit"]["maximum"], 200)
+        self.assertNotIn("add_machine", by_name)
+        # OAuth credentials cannot be used as website/agent bearer credentials.
+        website = TestClient(server.app)
+        self.assertEqual(website.get("/ai/api/tasks", headers={"Authorization": "Bearer " + token}).status_code, 401)
+
+    def test_pkce_resource_code_replay_refresh_and_revocation(self):
+        form = self.authorize()
+        self.assertEqual(self.client.post("/ai/oauth/token", data={**form, "code_verifier": "x" * 64}).status_code, 400)
+        self.assertEqual(self.client.post("/ai/oauth/token", data={**form, "resource": "https://stock.nex11.me/mcp"}).json()["error"], "invalid_target")
+        issued = self.client.post("/ai/oauth/token", data=form).json()
+        self.assertEqual(self.client.post("/ai/oauth/token", data=form).json()["error"], "invalid_grant")
+        refresh = {"grant_type": "refresh_token", "client_id": form["client_id"],
+                   "refresh_token": issued["refresh_token"], "scope": "ai.read"}
+        rotated = self.client.post("/ai/oauth/token", data=refresh).json()
+        self.assertEqual(rotated["scope"], "ai.read")
+        self.assertEqual(self.client.post("/ai/oauth/token", data=refresh).status_code, 400)
+        escalation = {**refresh, "refresh_token": rotated["refresh_token"], "scope": "ai.read ai.write"}
+        self.assertEqual(self.client.post("/ai/oauth/token", data=escalation).json()["error"], "invalid_scope")
+        self.client.post("/ai/oauth/revoke", data={"token": issued["access_token"]})
+        self.assertEqual(self.rpc(issued["access_token"], "tools/list").status_code, 401)
+        self.assertEqual(db.one("SELECT user_id FROM oauth_tokens")["user_id"], str(server.OWNER_ID))
+        with db.connect() as conn:
+            conn.execute("UPDATE oauth_tokens SET expires=? WHERE hash=?", (time.time() - 1, oauth.digest(rotated["access_token"])))
+        self.assertEqual(self.rpc(rotated["access_token"], "tools/list").status_code, 401)
+
+    def test_readonly_token_cannot_mutate_or_escalate(self):
+        tokens, form = self.tokens("ai.read")
+        token = tokens["access_token"]
+        self.value(self.call(token, "list_tasks"))
+        denied = self.call(token, "create_task", {"body": self.body})
+        self.assertTrue(denied["isError"])
+        self.assertIn("ai.write", denied["content"][0]["text"])
+        self.assertEqual(db.many("SELECT * FROM tasks"), [])
+        refresh = {"grant_type": "refresh_token", "client_id": form["client_id"],
+                   "refresh_token": tokens["refresh_token"], "scope": "ai.read ai.write"}
+        self.assertEqual(self.client.post("/ai/oauth/token", data=refresh).status_code, 400)
+
+    def test_main_web_app_lifespan_and_mocked_usage_queries(self):
+        tokens, _ = self.tokens()
+        token = tokens["access_token"]
+        with TestClient(server.app, base_url="https://nex11.me") as website:
+            self.assertEqual(website.get("/ai/api/health").json(), {"status": "ok"})
+            self.assertEqual(website.get("/ai/").status_code, 200)
+            result = website.post("/ai/mcp", headers={"Authorization": "Bearer " + token,
+                "Accept": "application/json, text/event-stream"},
+                json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+            self.assertEqual(result.status_code, 200)
+            self.assertEqual(len(result.json()["result"]["tools"]), 35)
+        with mock.patch.object(server.quota, "read", return_value={"rateLimitsByLimitId": {}}):
+            usage = self.value(self.call(token, "get_current_quota"))
+            self.assertTrue(usage["available"])
+            self.assertEqual(len(self.value(self.call(token, "get_quota_history"))["items"]), 1)
+        cache = dict(server._model_cache)
+        server._model_cache.update(expires_at=0, models=[])
+        try:
+            with mock.patch.object(server.quota, "models", return_value=[{"model": "test-model"}]):
+                self.assertTrue(self.value(self.call(token, "list_codex_models"))["available"])
+        finally:
+            server._model_cache.update(cache)
+
+    def test_task_queries_validation_and_lifecycle(self):
+        tokens, _ = self.tokens()
+        token = tokens["access_token"]
+        invalid = self.call(token, "create_task", {"body": {**self.body, "provider": "both"}})
+        self.assertTrue(invalid["isError"])
+        invalid = self.call(token, "create_task", {"body": {**self.body, "provider": "invalid"}})
+        self.assertTrue(invalid["isError"])
+        invalid = self.call(token, "get_quota_history", {"limit": 0})
+        self.assertTrue(invalid["isError"])
+        task = self.value(self.call(token, "create_task", {"body": self.body}))
+        task_id = task["id"]
+        summaries = self.value(self.call(token, "list_tasks"))["items"]
+        self.assertNotIn("output", summaries[0])
+        self.assertEqual(self.value(self.call(token, "get_task", {"task_id": task_id}))["prompt"], self.body["prompt"])
+        self.value(self.call(token, "add_task_comment", {"task_id": task_id, "body": {"text": "Test note"}}))
+        self.assertTrue(self.value(self.call(token, "get_task_events", {"task_id": task_id})))
+        found = self.value(self.call(token, "search", {"query": "隔離"}))["results"]
+        self.assertEqual(found[0]["id"], "task:" + task_id)
+        fetched = self.value(self.call(token, "fetch", {"id": found[0]["id"]}))
+        self.assertEqual(json.loads(fetched["text"])["id"], task_id)
+        self.assertEqual(self.value(self.call(token, "search", {"query": "%"}))["results"], [])
+        self.assertTrue(self.call(token, "search", {"query": ""})["isError"])
+        self.value(self.call(token, "cancel_task", {"task_id": task_id}))
+        self.assertEqual(db.one("SELECT status FROM tasks WHERE id=?", (task_id,))["status"], "canceled")
+        self.assertTrue(self.call(token, "approve_task", {"task_id": task_id})["isError"])
+        with db.connect() as conn:
+            conn.execute("UPDATE tasks SET status='paused' WHERE id=?", (task_id,))
+        self.value(self.call(token, "resume_task", {"task_id": task_id}))
+        self.assertEqual(db.one("SELECT status FROM tasks WHERE id=?", (task_id,))["status"], "queued")
+        self.assertTrue(db.one("SELECT * FROM mcp_audit WHERE tool='cancel_task'"))
+
+    def test_projects_presets_schedules_and_messages(self):
+        tokens, _ = self.tokens()
+        token = tokens["access_token"]
+        preset = self.value(self.call(token, "create_ai_preset", {"body": {
+            "name": "Test", "provider": "codex", "machine": "vps", "backup": False, "is_default": True}}))
+        preset_id = preset["id"]
+        task = self.value(self.call(token, "create_task_from_preset", {"body": {
+            "prompt": "Test", "cwd": self.temp.name, "interactive": True}}))
+        first = self.value(self.call(token, "send_conversation_message", {"task_id": task["id"],
+            "body": {"text": "Message", "client_id": "same-message"}}))
+        second = self.value(self.call(token, "send_conversation_message", {"task_id": task["id"],
+            "body": {"text": "Message", "client_id": "same-message"}}))
+        self.assertEqual(first["id"], second["id"])
+        self.value(self.call(token, "get_conversation", {"task_id": task["id"]}))
+        self.value(self.call(token, "control_conversation", {"task_id": task["id"], "action": "close"}))
+        project = self.value(self.call(token, "create_project", {"body": {"title": "Draft", "idea": "Test"}}))
+        project_id = project["id"]
+        self.value(self.call(token, "update_project", {"project_id": project_id,
+            "body": {"title": "Updated", "idea": "Updated idea"}}))
+        self.value(self.call(token, "publish_project", {"project_id": project_id, "body": {
+            "machine": "vps", "cwd": self.temp.name, "simple_preset_id": preset_id, "difficult_preset_id": preset_id}}))
+        self.assertTrue(self.call(token, "approve_project_direction", {"project_id": project_id})["isError"])
+        self.value(self.call(token, "get_project", {"project_id": project_id}))
+        with db.connect() as conn:
+            conn.execute("UPDATE projects SET status='awaiting_direction',plan='Test plan' WHERE id=?", (project_id,))
+        self.value(self.call(token, "revise_project_direction", {"project_id": project_id,
+            "body": {"note": "Revise"}}))
+        self.assertEqual(db.one("SELECT status FROM projects WHERE id=?", (project_id,))["status"], "planning")
+        with db.connect() as conn:
+            conn.execute("UPDATE projects SET status='awaiting_direction' WHERE id=?", (project_id,))
+        self.value(self.call(token, "approve_project_direction", {"project_id": project_id}))
+        self.assertEqual(db.one("SELECT status FROM projects WHERE id=?", (project_id,))["status"], "breakdown")
+        schedule = self.value(self.call(token, "create_schedule", {"body": {
+            "title": "Daily", "prompt": "Test", "cron": "0 9 * * *", "timezone": "Asia/Taipei",
+            "preset_id": preset_id, "cwd": self.temp.name}}))
+        self.assertTrue(self.call(token, "delete_ai_preset", {"preset_id": preset_id})["isError"])
+        self.value(self.call(token, "get_schedule_runs", {"schedule_id": schedule["id"]}))
+        self.value(self.call(token, "disable_schedule", {"schedule_id": schedule["id"]}))
+        self.assertEqual(db.one("SELECT enabled FROM schedules WHERE id=?", (schedule["id"],))["enabled"], 0)
+
+    def test_redirect_scope_form_tampering_and_owner_validation(self):
+        for uri in ("http://evil.example/callback", "https://user:pass@evil.example", "https://chatgpt.com/callback#fragment"):
+            self.assertEqual(self.client.post("/ai/oauth/register", json={"redirect_uris": [uri]}).status_code, 400)
+        client_id = self.register()
+        params = {"client_id": client_id, "redirect_uri": "https://chatgpt.com/connector_platform/oauth/callback",
+                  "code_challenge": oauth.challenge("v" * 64), "code_challenge_method": "S256"}
+        self.assertEqual(self.client.get("/ai/oauth/authorize", params={**params, "scope": "stock.write"}).status_code, 400)
+        page = self.client.get("/ai/oauth/authorize", params=params)
+        pending = re.search(r'name="request_id" value="([^"]+)"', page.text)[1]
+        other = TestClient(self.client.app, base_url="https://nex11.me")
+        self.assertEqual(other.post("/ai/oauth/authorize", data={"request_id": pending, "decision": "allow"}).status_code, 400)
+        # Hidden fields cannot alter server-stored scope, callback or resource.
+        with mock.patch.object(server, "authenticate_owner", new=mock.AsyncMock(return_value="unused")):
+            accepted = self.client.post("/ai/oauth/authorize", data={"request_id": pending,
+                "decision": "allow", "scope": "stock.write", "redirect_uri": "https://evil.example", "resource": "evil"}, follow_redirects=False)
+        self.assertTrue(accepted.headers["location"].startswith(params["redirect_uri"]))
+        self.assertEqual(db.one("SELECT scope FROM oauth_codes")["scope"], "ai.read ai.write")
+        outsider = jwt.encode({"sub": "999", "username": "other"}, server.JWT_SECRET or "test", algorithm="HS256")
+        response = mock.Mock(status_code=200)
+        response.json.return_value = {"access_token": outsider}
+        fake = mock.AsyncMock()
+        fake.__aenter__.return_value.post.return_value = response
+        with mock.patch.object(server.httpx, "AsyncClient", return_value=fake), mock.patch.object(server, "JWT_SECRET", server.JWT_SECRET or "test"):
+            with self.assertRaises(Exception) as rejected:
+                asyncio.run(server.oauth_authenticate("other", "fake"))
+        self.assertEqual(rejected.exception.status_code, 403)

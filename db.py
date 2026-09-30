@@ -33,6 +33,26 @@ def connect():
 def init():
     with connect() as db:
         db.executescript("""
+        CREATE TABLE IF NOT EXISTS oauth_clients (
+          client_id TEXT PRIMARY KEY, payload TEXT NOT NULL, created REAL NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS oauth_requests (
+          hash TEXT PRIMARY KEY, payload TEXT NOT NULL, expires REAL NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS oauth_codes (
+          hash TEXT PRIMARY KEY, client_id TEXT NOT NULL, user_id TEXT NOT NULL,
+          redirect_uri TEXT NOT NULL, challenge TEXT NOT NULL, scope TEXT NOT NULL,
+          resource TEXT NOT NULL, expires REAL NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS oauth_tokens (
+          hash TEXT PRIMARY KEY, kind TEXT NOT NULL, client_id TEXT NOT NULL,
+          user_id TEXT NOT NULL, scope TEXT NOT NULL, resource TEXT NOT NULL,
+          expires REAL NOT NULL, created REAL NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS mcp_audit (
+          id INTEGER PRIMARY KEY AUTOINCREMENT, created_at INTEGER NOT NULL,
+          client_id TEXT NOT NULL, tool TEXT NOT NULL, outcome TEXT NOT NULL
+        );
         CREATE TABLE IF NOT EXISTS conversations (
           task_id TEXT PRIMARY KEY, state TEXT NOT NULL DEFAULT 'opening',
           turn_id TEXT, runtime_state TEXT NOT NULL DEFAULT 'starting',

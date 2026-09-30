@@ -5,7 +5,9 @@ import hashlib
 import os
 import secrets
 import sqlite3
+import sys
 import time
+from contextlib import asynccontextmanager
 from pathlib import Path
 from threading import Lock
 
@@ -19,19 +21,24 @@ import db
 import quota
 import workflows
 import conversations
+import oauth
+from mcp_app import create_mcp
 
-app = FastAPI(title="AI Task Manager", docs_url=None, redoc_url=None)
+
+@asynccontextmanager
+async def lifespan(app):
+    db.init()
+    async with mcp.session_manager.run():
+        yield
+
+
+app = FastAPI(title="AI Task Manager", docs_url=None, redoc_url=None, lifespan=lifespan)
 STATIC = Path(__file__).parent / "static"
 OWNER_ID = int(os.environ.get("AI_MANAGER_OWNER_SUB", "1"))
 AUTH_URL = os.environ.get("AI_MANAGER_AUTH_URL", "http://127.0.0.1:615")
 JWT_SECRET = os.environ.get("JWT_SECRET_KEY", "")
 _model_cache = {"expires_at": 0, "models": []}
 _model_lock = Lock()
-
-
-@app.on_event("startup")
-def startup():
-    db.init()
 
 
 def digest(value: str):
@@ -80,23 +87,29 @@ class Login(BaseModel):
     password: str
 
 
-@app.post("/ai/api/login")
-async def login(body: Login, response: Response):
+async def authenticate_owner(username: str, password: str):
     async with httpx.AsyncClient(timeout=15) as client:
         try:
-            result = await client.post(f"{AUTH_URL}/login", json={"username_or_email": body.username, "password": body.password})
+            result = await client.post(f"{AUTH_URL}/login", json={"username_or_email": username, "password": password})
         except httpx.HTTPError:
             raise HTTPException(503, "Auth service unavailable")
     if result.status_code != 200:
         raise HTTPException(401, "Invalid login")
-    data = result.json()
     try:
+        data = result.json()
         payload = jwt.decode(data["access_token"], JWT_SECRET, algorithms=["HS256"])
-    except (JWTError, KeyError):
+        subject = int(payload["sub"])
+    except (JWTError, KeyError, ValueError, TypeError):
         raise HTTPException(502, "Auth response invalid")
-    if int(payload["sub"]) != OWNER_ID or payload.get("username") != "yh":
+    if subject != OWNER_ID or payload.get("username") != "yh":
         raise HTTPException(403, "This account cannot use AI Manager")
-    response.set_cookie("ai_session", data["access_token"], httponly=True, secure=True,
+    return data["access_token"]
+
+
+@app.post("/ai/api/login")
+async def login(body: Login, response: Response):
+    token = await authenticate_owner(body.username, body.password)
+    response.set_cookie("ai_session", token, httponly=True, secure=True,
                         samesite="strict", max_age=7 * 86400, path="/ai")
     return {"username": "yh"}
 
@@ -722,3 +735,14 @@ def slash():
 @app.get("/ai/")
 def index():
     return FileResponse(STATIC / "index.html")
+
+
+async def oauth_authenticate(username: str, password: str):
+    await authenticate_owner(username, password)
+    return str(OWNER_ID)
+
+
+oauth.register_oauth_routes(app, oauth_authenticate)
+mcp = create_mcp(sys.modules[__name__])
+# Explicit parent lifespan runs the mounted MCP session manager.
+app.mount("/ai", mcp.streamable_http_app())
