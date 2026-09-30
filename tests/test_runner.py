@@ -12,11 +12,29 @@ import agent
 
 
 class RunnerTests(unittest.TestCase):
-    def test_codex_progress_reports_cli_milestones_without_exposing_commands(self):
-        item = {"type": "item.started", "item": {"type": "command_execution", "command": "secret"}}
-        self.assertEqual(runner.codex_progress(item), "執行命令中")
-        self.assertNotIn("secret", runner.codex_progress(item))
-        self.assertIsNone(runner.codex_progress({"type": "item.completed", "item": {"type": "agent_message"}}))
+    def test_progress_ignores_tools_and_deduplicates_milestones(self):
+        messages = []
+        reporter = runner.TaskProgress(messages.append)
+        reporter.consume({"type": "item.started", "item": {
+            "type": "command_execution", "command": "secret"}}, "codex")
+        text = "[進度:計畫] 確認範圍\n[進度:實作] 完成設定頁\n[進度:驗證] 測試失敗，修正中"
+        item = {"type": "item.completed", "item": {"type": "agent_message", "text": text}}
+        reporter.consume(item, "codex")
+        reporter.consume(item, "codex")
+        self.assertEqual(messages, ["計畫：確認範圍", "實作：完成設定頁", "驗證：測試失敗，修正中"])
+        reporter.report("[進度:實作] 修復驗證問題")
+        self.assertEqual(messages[-1], "實作：修復驗證問題")
+        self.assertEqual(runner.clean_output(text + "\n\n最終成果"), "最終成果")
+
+    def test_agy_progress_from_assistant_and_result(self):
+        messages = []
+        reporter = runner.TaskProgress(messages.append)
+        text = "[進度:驗證] 回歸測試通過"
+        reporter.consume({"event": "assistant", "message": {"content": [
+            {"type": "text", "text": text}]}}, "agy")
+        reporter.consume({"event": "result", "result": {"response": text}}, "agy")
+        reporter.consume({"event": "tool", "message": {"content": "[進度:部署] 不應顯示"}}, "agy")
+        self.assertEqual(messages, ["驗證：回歸測試通過"])
 
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -33,13 +51,13 @@ class RunnerTests(unittest.TestCase):
             "print(json.dumps({'type':'thread.started','thread_id':'thread-test'}))\n"
             "print(json.dumps({'type':'item.started','item':{'type':'command_execution','command':'echo secret'}}))\n"
             "print(json.dumps({'type':'item.completed','item':{'type':'command_execution','status':'completed'}}))\n"
-            "print(json.dumps({'type':'item.completed','item':{'type':'agent_message','text':'Verified result'}}))\n"
+            "print(json.dumps({'type':'item.completed','item':{'type':'agent_message','text':'[進度:計畫] Inspect scope\\n[進度:驗證] Tests passed\\nVerified result'}}))\n"
             "print(json.dumps({'type':'turn.completed'}))\n")
         codex.chmod(0o755)
         agy = self.bin / "agy"
         agy.write_text("#!/usr/bin/env python3\nimport json,sys\nsys.stdin.read()\n"
             "print(json.dumps({'event':'init','conversation_id':'agy-test'}))\n"
-            "print(json.dumps({'event':'result','result':{'conversation_id':'agy-test','status':'SUCCESS','response':'Agy evidence'}}))\n")
+            "print(json.dumps({'event':'result','result':{'conversation_id':'agy-test','status':'SUCCESS','response':'[進度:計畫] Inspect scope\\nAgy evidence'}}))\n")
         agy.chmod(0o755)
         self.old_path = os.environ["PATH"]
         os.environ["PATH"] = str(self.bin) + os.pathsep + self.old_path
@@ -59,7 +77,7 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(result["thread_codex"], "thread-test")
         self.assertIn("Verified result", result["output"])
         progress = db.many("SELECT message FROM events WHERE task_id=? AND kind='progress'", (task["id"],))
-        self.assertEqual([item["message"] for item in progress], ["執行命令中", "執行命令完成"])
+        self.assertEqual([item["message"] for item in progress], ["計畫：Inspect scope", "驗證：Tests passed"])
 
     def test_dual_discussion_reaches_both_agents_and_persists_phases(self):
         task = db.create_task("Discuss", "Compare", "vps", "both", str(self.work), discussion=True, backup=False)
@@ -112,11 +130,12 @@ class RunnerTests(unittest.TestCase):
         task = db.create_task("Windows", "Inspect", "windows", "agy", str(self.work),
                               backup=False, agy_model="gemini-3.8-flash-high", agy_effort="low")
         with mock.patch.object(agent, "api", return_value={"status": "running"}), \
-             mock.patch.object(agent, "event"), mock.patch.object(agent, "progress"), \
+             mock.patch.object(agent, "event") as events, mock.patch.object(agent, "progress"), \
              mock.patch.object(agent, "cli_command", wraps=runner.cli_command) as command:
             result, thread = agent.run_one(task, "agy", "Inspect")
         command.assert_called_with("agy", str(self.work), None, "gemini-3.8-flash-high", "low")
         self.assertEqual((result, thread), ("Agy evidence", "agy-test"))
+        events.assert_any_call(task["id"], "progress", "計畫：Inspect scope")
 
 
 if __name__ == "__main__":

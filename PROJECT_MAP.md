@@ -10,6 +10,7 @@
 | 登入、裝置認證及 API | `server.py` | `db.py`、`tests/test_state.py` | tests/test_state.py |
 | 任務狀態、租約與復原 | `db.py` | `scheduler.py`、`tests/test_state.py` | tests/test_state.py |
 | 專案流程與定期任務 | `workflows.py` | `server.py`、`scheduler.py`、`tests/test_workflows.py` | tests/test_workflows.py |
+| 階段進度與重要進展 | `runner.py` 的 `TaskProgress` | `agent.py`、`static/index.html` | tests/test_runner.py、頁面紀錄分流 |
 | VPS CLI 執行 | `runner.py` | `scheduler.py`、`tests/test_runner.py` | tests/test_runner.py |
 | Windows 代理 | `agent.py` | `deploy/install-windows.ps1`、`tests/test_runner.py` | tests/test_runner.py |
 | 工作備份 | `backup.py` | `tests/test_backup.py` | tests/test_backup.py |
@@ -27,6 +28,7 @@
 
 每輪修改後核對並新增一筆，最多 20 筆，最新在前；純討論與唯讀查詢不新增。
 
+- 2026-09-30：執行紀錄改採 AI 明確回報的階段與重要進展，技術紀錄折疊顯示；新增共用進度入口。
 - 2026-09-30：任務、完整專案與排程改用工作專案名稱選單；新增目錄清單 API 與舊路徑去重。
 - 2026-09-30：依 Antigravity CLI 清單補齊任務與設定頁模型，更新 VPS Codex CLI；路徑與職責無變動。
 - 2026-09-30：額度查詢保存成功／失敗快照與查詢來源，新增可分頁的用量歷史；更新配額功能地圖。

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import queue
+import re
 import shutil
 import subprocess
 import sys
@@ -16,26 +17,61 @@ import backup
 import environment
 
 QUOTA_WORDS = ("rate limit", "rate_limit", "usage limit", "quota exceeded", "额度", "額度")
-CODEX_ITEM_LABELS = {
-    "command_execution": "執行命令", "file_change": "修改檔案", "mcp_tool_call": "呼叫工具",
-    "web_search": "搜尋網路", "plan": "更新計畫",
-}
+PROGRESS_INSTRUCTION = """
+Report task progress in Traditional Chinese as standalone assistant messages, using:
+[進度:計畫] concise description
+[進度:實作] concise description
+[進度:驗證] concise description
+[進度:部署] concise description
+Report at stage changes and meaningful milestones (decisions, completed features,
+verification results, blockers), not for individual commands or tool calls.
+Use only stages actually performed; never claim verification or deployment succeeded
+without evidence. Planning-only and read-only instructions still take precedence.
+Keep each report to one short line. Put reports in progress messages before continuing
+work, not just in the final answer. Do not repeat unchanged progress.
+"""
+PROGRESS_PATTERN = re.compile(r"^\[進度:(計畫|實作|驗證|部署)\][ \t]*(\S[^\r\n]*)$", re.MULTILINE)
 
 
 def codex_progress(item):
-    kind = item.get("type")
-    if kind == "turn.started":
-        return "Codex 回合開始"
-    if kind not in {"item.started", "item.completed"}:
+    """Only explicit assistant progress is meaningful; tools do not imply a stage."""
+    if item.get("type") != "item.completed":
         return None
     detail = item.get("item") or {}
-    label = CODEX_ITEM_LABELS.get(detail.get("type"))
-    if not label:
+    if detail.get("type") != "agent_message":
         return None
-    if kind == "item.started":
-        return label + "中"
-    status = detail.get("status")
-    return label + (f"完成（{status}）" if status and status != "completed" else "完成")
+    return detail.get("text", "")
+
+
+class TaskProgress:
+    def __init__(self, emit):
+        self.emit = emit
+        self.seen = set()
+
+    def report(self, text):
+        if not isinstance(text, str):
+            return
+        for match in PROGRESS_PATTERN.finditer(text):
+            message = f"{match[1]}：{match[2].strip()[:500]}"
+            if message not in self.seen:
+                self.emit(message)
+                self.seen.add(message)
+
+    def consume(self, item, provider):
+        if provider == "codex":
+            self.report(codex_progress(item))
+        elif item.get("event") == "result":
+            self.report((item.get("result") or {}).get("response"))
+        elif item.get("event") == "assistant" or item.get("type") == "assistant":
+            content = (item.get("message") or {}).get("content", "")
+            if isinstance(content, list):
+                content = "\n".join(block.get("text", "") for block in content
+                                    if isinstance(block, dict) and block.get("type") == "text")
+            self.report(content)
+
+
+def clean_output(text):
+    return PROGRESS_PATTERN.sub("", text).strip()
 
 
 def append(task_id: str, kind: str, message: str):
@@ -88,6 +124,8 @@ def run_ai(task_id: str, provider: str, prompt: str, cwd: str, thread_id: str | 
     append(task_id, "start", f"啟動 {provider}；工作目錄：{cwd}")
     proc = subprocess.Popen(command, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                             stderr=subprocess.PIPE, text=True, bufsize=1)
+    prompt += PROGRESS_INSTRUCTION
+    reporter = TaskProgress(lambda message: append(task_id, "progress", message))
     payload = prompt if provider == "codex" else json.dumps(
         {"event": "user", "message": {"content": prompt}}, ensure_ascii=False) + "\n"
     proc.stdin.write(payload)
@@ -120,10 +158,8 @@ def run_ai(task_id: str, provider: str, prompt: str, cwd: str, thread_id: str | 
             else:
                 try:
                     item = json.loads(line)
+                    reporter.consume(item, provider)
                     if provider == "codex":
-                        progress_message = codex_progress(item)
-                        if progress_message:
-                            append(task_id, "progress", progress_message)
                         if item.get("type") == "thread.started":
                             thread_id = item.get("thread_id") or thread_id
                             if thread_id:
@@ -163,7 +199,7 @@ def run_ai(task_id: str, provider: str, prompt: str, cwd: str, thread_id: str | 
     error = "".join(errors)[-12000:]
     if code != 0 or failed:
         raise RuntimeError(error or f"{provider} exited with code {code}")
-    return output, thread_id
+    return clean_output(output), thread_id
 
 
 def task_prompt(task_id: str, base: str, extra: str = ""):

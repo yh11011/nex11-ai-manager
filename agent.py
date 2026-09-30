@@ -12,7 +12,7 @@ import time
 from pathlib import Path
 
 from client import CONFIG_DIR, config, request, save
-from runner import cli_command, codex_progress
+from runner import cli_command, TaskProgress, PROGRESS_INSTRUCTION, clean_output
 import backup
 import environment
 
@@ -38,6 +38,8 @@ def run_one(task, provider, prompt, thread=None):
     event(task_id, "start", f"啟動 {provider}；工作目錄：{cwd}")
     proc = subprocess.Popen(command, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                             stderr=subprocess.PIPE, text=True, bufsize=1)
+    prompt += PROGRESS_INSTRUCTION
+    reporter = TaskProgress(lambda message: event(task_id, "progress", message))
     payload = prompt if provider == "codex" else json.dumps(
         {"event": "user", "message": {"content": prompt}}, ensure_ascii=False) + "\n"
     proc.stdin.write(payload)
@@ -68,10 +70,8 @@ def run_one(task, provider, prompt, thread=None):
             else:
                 try:
                     item = json.loads(line)
+                    reporter.consume(item, provider)
                     if provider == "codex":
-                        progress_message = codex_progress(item)
-                        if progress_message:
-                            event(task_id, "progress", progress_message)
                         thread = item.get("thread_id") or thread
                         if item.get("type") == "item.completed" and item.get("item", {}).get("type") == "agent_message":
                             output.append(item["item"].get("text", ""))
@@ -103,7 +103,7 @@ def run_one(task, provider, prompt, thread=None):
     proc.stderr.close()
     if code != 0 or failed:
         raise RuntimeError("".join(errors)[-5000:] or f"{provider} exited with code {code}")
-    return "\n".join(output), thread
+    return clean_output("\n".join(output)), thread
 
 
 def perform(task):

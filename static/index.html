@@ -77,7 +77,7 @@
             <div class="content-grid">
               <section class="card section-card content-block"><h2>任務要求</h2><div class="rule"></div><p id="detailPrompt" class="prompt-text"></p></section>
               <section class="card section-card content-block"><h2>成果</h2><p class="muted">任務完成後的回覆與錯誤訊息</p><pre id="output"></pre></section>
-              <section class="card section-card content-block wide"><h2>執行紀錄</h2><p class="muted">機器與 AI 的最新活動</p><div id="events" class="event-list" aria-live="polite"></div></section>
+              <section class="card section-card content-block wide"><h2>執行紀錄</h2><p class="muted">計畫、實作、驗證、部署，以及各階段的重要進展</p><div id="events" class="event-list" aria-live="polite"></div><details><summary>技術紀錄</summary><div id="technicalEvents" class="event-list"></div></details></section>
               <section class="card section-card content-block wide">
                 <h2>補充要求</h2><p class="muted">對目前任務提供後續指示。</p>
                 <form id="commentForm"><label for="comment">訊息</label><textarea id="comment" class="comment-area" placeholder="輸入補充內容…"></textarea><div class="form-actions"><button class="primary">送出更新</button></div></form>
@@ -888,7 +888,7 @@ async function refresh(){
     if(selected)await show(selected,false);
   }catch(e){msg(e)}
 }
-const eventLabels={start:'執行開始',progress:'執行進度',result:'回合結果',diagnostic:'診斷訊息',raw:'原始訊息',comment:'補充要求',heartbeat:'連線維持',environment:'執行環境',approved:'確認交付',canceled:'已取消',resume:'要求接續'};
+const eventLabels={start:'執行開始',progress:'階段進度',finished:'任務交付',error:'執行錯誤',result:'回合結果',diagnostic:'診斷訊息',raw:'原始訊息',comment:'補充要求',heartbeat:'連線維持',environment:'執行環境',approved:'確認交付',canceled:'已取消',resume:'要求接續'};
 function renderEvent(event){
   const row=document.createElement('div');row.className='event-row';
   const head=document.createElement('div');head.className='event-row-head';
@@ -907,7 +907,7 @@ function renderEvent(event){
 }
 async function show(id,reset=true){
   try{
-    if(reset){selected=id;lastEvent=0;$('events').replaceChildren();setView('tasks');for(const b of $('tasks').children)b.classList.toggle('active',b.dataset.id===id)}
+    if(reset){selected=id;lastEvent=0;$('events').replaceChildren();$('technicalEvents').replaceChildren();delete $('events').dataset.empty;setView('tasks');for(const b of $('tasks').children)b.classList.toggle('active',b.dataset.id===id)}
     const t=await api('/tasks/'+id);
     if(selected!==id)return;
     $('emptyState').hidden=true;$('detailContent').hidden=false;
@@ -941,9 +941,14 @@ async function show(id,reset=true){
     }
     const items=await api('/tasks/'+id+'/events?after='+lastEvent);
     if(selected!==id)return;
-    if(items.length&&$('events').dataset.empty){$('events').replaceChildren();delete $('events').dataset.empty}
-    for(const e of items){if(e.id<=lastEvent)continue;$('events').append(renderEvent(e));lastEvent=e.id}
-    if(!lastEvent){$('events').textContent='尚無執行紀錄';$('events').dataset.empty='true'}
+    for(const e of items){
+      if(e.id<=lastEvent)continue;
+      const technical=['heartbeat','environment','raw','result','start','backup_excluded'].includes(e.kind)||
+        (e.kind==='progress'&&!/^(計畫|實作|驗證|部署)：/.test(e.message));
+      if(!technical&&$('events').dataset.empty){$('events').replaceChildren();delete $('events').dataset.empty}
+      $(technical?'technicalEvents':'events').append(renderEvent(e));lastEvent=e.id;
+    }
+    if(!$('events').children.length){$('events').textContent='尚無階段進度';$('events').dataset.empty='true'}
   }catch(e){msg(e)}
 }
 $('loginForm').onsubmit=async e=>{e.preventDefault();try{await api('/login','POST',{username:$('username').value,password:$('password').value});$('login').style.display='none';$('app').classList.add('ready');$('password').value='';refresh().then(loadPresets).then(()=>{if(!$('projectsView').hidden)return loadProjects();if(!$('schedulesView').hidden)return loadSchedules();if(!$('settingsView').hidden)return loadSettings()}).catch(msg);quota();loadCodexCatalog()}catch(x){alert(x)}};
