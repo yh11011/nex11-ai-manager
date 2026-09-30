@@ -52,6 +52,38 @@ class TaskStateTests(unittest.TestCase):
         self.assertFalse(failure["available"])
         self.assertEqual(failure["models"], [])
 
+    def test_quota_queries_persist_success_failure_and_paginate(self):
+        report = {"rateLimitsByLimitId": {"codex": {
+            "primary": {"usedPercent": 23, "windowDurationMins": 300, "resetsAt": 123456},
+            "secondary": {"usedPercent": 47, "windowDurationMins": 10080}}}}
+        with mock.patch.object(server.quota, "read", return_value=report) as query:
+            first = self.client.get("/ai/api/quota?source=login").json()
+            self.assertTrue(first["available"])
+            self.assertEqual(first["limits"], report["rateLimitsByLimitId"])
+            history = self.client.get("/ai/api/quota/history").json()
+            query.assert_called_once()
+        self.assertEqual(history["items"][0]["source"], "login")
+        import json
+        self.assertEqual(json.loads(db.one("SELECT report_json FROM quota_history")["report_json"]), report)
+        with mock.patch.object(server.quota, "read", side_effect=TimeoutError("timeout")):
+            failure = self.client.get("/ai/api/quota?source=manual").json()
+        self.assertFalse(failure["available"])
+        page = self.client.get("/ai/api/quota/history?limit=1").json()
+        self.assertEqual(page["items"][0]["error"], "timeout")
+        older = self.client.get(f"/ai/api/quota/history?limit=1&before={page['next_before']}").json()
+        self.assertEqual(older["items"][0]["id"], first["id"])
+        self.assertIsNone(older["next_before"])
+        db.init()
+        self.assertEqual(len(db.quota_history()["items"]), 2)
+        self.assertEqual(self.client.get("/ai/api/quota/history?limit=0").status_code, 422)
+        self.assertEqual(self.client.get("/ai/api/quota?source=invalid").status_code, 422)
+        anonymous = TestClient(app)
+        self.assertEqual(anonymous.get("/ai/api/quota/history").status_code, 401)
+        with mock.patch.object(server.quota, "read") as query:
+            self.assertEqual(anonymous.get("/ai/api/quota").status_code, 401)
+            query.assert_not_called()
+        self.assertEqual(len(db.quota_history()["items"]), 2)
+
     def test_owner_only_and_cli_device_flow(self):
         outsider = jwt.encode({"sub": "3", "username": "yy"}, os.environ["JWT_SECRET_KEY"], algorithm="HS256")
         outsider_client = TestClient(app)

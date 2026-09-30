@@ -10,7 +10,7 @@ from pathlib import Path
 from threading import Lock
 
 import httpx
-from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse, RedirectResponse
 from jose import JWTError, jwt
 from pydantic import BaseModel, Field
@@ -439,14 +439,23 @@ def machines(_=Depends(owner)):
         "SELECT name,last_seen,disabled FROM machines ORDER BY name")
 
 
+@app.get("/ai/api/quota/history")
+def codex_quota_history(limit: int = Query(50, ge=1, le=200),
+                        before: int | None = Query(None, ge=1), _=Depends(owner)):
+    return db.quota_history(limit, before)
+
+
 @app.get("/ai/api/quota")
-def codex_quota(_=Depends(owner)):
+def codex_quota(source: str = Query("api", pattern="^(api|login|manual)$"), _=Depends(owner)):
+    report = None
     try:
         report = quota.read()
-        return {"available": True, "checked_at": db.now(), "limits": report.get("rateLimitsByLimitId") or
-                report.get("rateLimits"), "reset_at": quota.next_reset(report)}
+        result = {"available": True, "checked_at": db.now(), "limits": report.get("rateLimitsByLimitId") or
+                  report.get("rateLimits"), "reset_at": quota.next_reset(report)}
     except Exception as exc:
-        return {"available": False, "checked_at": db.now(), "error": str(exc)}
+        result = {"available": False, "checked_at": db.now(), "error": str(exc)}
+    result["id"] = db.record_quota(result, report, source)
+    return result
 
 
 @app.get("/ai/api/codex/models")

@@ -33,6 +33,11 @@ def connect():
 def init():
     with connect() as db:
         db.executescript("""
+        CREATE TABLE IF NOT EXISTS quota_history (
+          id INTEGER PRIMARY KEY AUTOINCREMENT, checked_at INTEGER NOT NULL,
+          available INTEGER NOT NULL, source TEXT NOT NULL,
+          result_json TEXT NOT NULL, report_json TEXT
+        );
         CREATE TABLE IF NOT EXISTS tasks (
           id TEXT PRIMARY KEY, title TEXT NOT NULL, prompt TEXT NOT NULL,
           machine TEXT NOT NULL, provider TEXT NOT NULL,
@@ -250,3 +255,21 @@ def add_comment(task_id, text, author):
     event(task_id, "comment", json.dumps({"author": author, "text": text}, ensure_ascii=False))
     with connect() as db:
         db.execute("UPDATE tasks SET version=version+1,updated_at=? WHERE id=?", (now(), task_id))
+
+
+def record_quota(result, report, source):
+    with connect() as conn:
+        cursor = conn.execute(
+            "INSERT INTO quota_history(checked_at,available,source,result_json,report_json) VALUES(?,?,?,?,?)",
+            (result["checked_at"], int(result["available"]), source,
+             json.dumps(result, ensure_ascii=False),
+             json.dumps(report, ensure_ascii=False) if report is not None else None))
+        return cursor.lastrowid
+
+
+def quota_history(limit=50, before=None):
+    rows = many("SELECT id,source,result_json FROM quota_history WHERE (? IS NULL OR id<?) ORDER BY id DESC LIMIT ?",
+                (before, before, limit + 1))
+    items = [dict(json.loads(row["result_json"]), id=row["id"], source=row["source"])
+             for row in rows[:limit]]
+    return {"items": items, "next_before": items[-1]["id"] if len(rows) > limit else None}

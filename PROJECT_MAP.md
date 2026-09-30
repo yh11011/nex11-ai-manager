@@ -12,7 +12,7 @@
 | VPS CLI 執行 | `runner.py` | `scheduler.py`、`tests/test_runner.py` | tests/test_runner.py |
 | Windows 代理 | `agent.py` | `deploy/install-windows.ps1`、`tests/test_runner.py` | tests/test_runner.py |
 | 工作備份 | `backup.py` | `tests/test_backup.py` | tests/test_backup.py |
-| 配額與模型 | `quota.py` | `tests/test_quota.py` | tests/test_quota.py |
+| 配額、用量歷史與模型 | `quota.py` | `server.py`、`db.py`、`static/index.html` | tests/test_quota.py、tests/test_state.py |
 | 管理 CLI | `taskctl.py` | `client.py` | taskctl.py --help |
 | 環境與指引記錄 | `environment.py` | `runner.py`、`agent.py` | 核對 manifest；這是應用記錄，不代表 Codex 真正載入鏈 |
 | 全域指引與本機同步 | `docs/agent-guides/README.md` | `docs/agent-guides/sync.py`、`docs/agent-guides/validate.py`、`docs/agent-guides/ROLLOUT.md` | sync.py --check；validate.py |
@@ -26,6 +26,7 @@
 
 每輪修改後核對並新增一筆，最多 20 筆，最新在前；純討論與唯讀查詢不新增。
 
+- 2026-09-30：額度查詢保存成功／失敗快照與查詢來源，新增可分頁的用量歷史；更新配額功能地圖。
 - 2026-09-30：新增任務統一入口，進入後選擇一般任務、完整專案或草稿；路徑與職責無變動。
 - 2026-09-30：工作目錄改由每次任務與排程指定；預設只保存 AI 與執行選項，並修正建立任務的欄位來源。
 - 2026-09-30：核對模型、專案、排程及執行入口；新增設定頁，修正 web 服務 Codex CLI 路徑。

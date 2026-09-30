@@ -49,6 +49,7 @@
         <button class="nav-button" id="navTasks" type="button"><span class="nav-icon">⌑</span>任務總覽</button>
         <button class="nav-button" id="navCreate" type="button"><span class="nav-icon">＋</span>新增任務</button>
         <button class="nav-button" id="navSchedules" type="button"><span class="nav-icon">◷</span>定期任務</button>
+        <button class="nav-button" id="navUsage" type="button"><span class="nav-icon">◴</span>用量紀錄</button>
         <button class="nav-button" id="navSettings" type="button"><span class="nav-icon">⚙</span>設定</button>
         <button class="nav-button" id="navDevices" type="button"><span class="nav-icon">◇</span>裝置與 CLI</button>
       </nav>
@@ -83,6 +84,12 @@
               </section>
             </div>
           </div>
+        </section>
+        <section id="usageView" class="view" hidden>
+          <div class="page-head"><div><div class="eyebrow">CODEX USAGE</div><h1>用量紀錄</h1><p>每次登入與更新額度都會保存查詢結果。讀取歷史不會新增紀錄。</p></div><button id="usageRefresh" class="primary" type="button">查詢並記錄額度</button></div>
+          <p class="muted">紀錄為 VPS Codex 帳號的額度快照，包含各週期的已用、剩餘與重置時間；不是每項任務的 token 用量。重置前後的百分比不能直接相減。</p>
+          <div id="usageHistory" class="event-list" aria-live="polite"></div>
+          <button id="usageMore" class="secondary" type="button" hidden>載入更早紀錄</button>
         </section>
         <section id="newTaskView" class="view" hidden>
           <div class="page-head"><div><div class="eyebrow">NEW TASK</div><h1>新增任務</h1><p>選擇要建立的類型。</p></div></div>
@@ -253,28 +260,29 @@ let selected=null,lastEvent=0;
 const $=id=>document.getElementById(id);
 const statusLabels={queued:'等待中',claimed:'已領取',running:'執行中',waiting_review:'待確認',delivered:'已交付',failed:'失敗',canceled:'已取消',paused:'已暫停'};
 function setView(view){
-  for(const [name,id] of Object.entries({tasks:'detailView',new:'newTaskView',create:'createView',projects:'projectsView',schedules:'schedulesView',settings:'settingsView',devices:'devices'}))$(id).hidden=name!==view;
-  for(const [name,id] of Object.entries({tasks:'navTasks',new:'navCreate',schedules:'navSchedules',settings:'navSettings',devices:'navDevices'})){
+  for(const [name,id] of Object.entries({tasks:'detailView',new:'newTaskView',create:'createView',projects:'projectsView',schedules:'schedulesView',usage:'usageView',settings:'settingsView',devices:'devices'}))$(id).hidden=name!==view;
+  for(const [name,id] of Object.entries({tasks:'navTasks',new:'navCreate',schedules:'navSchedules',usage:'navUsage',settings:'navSettings',devices:'navDevices'})){
     $(id).classList.toggle('active',name===view||(name==='new'&&['create','projects'].includes(view)));
     $(id).setAttribute('aria-current',name===view||(name==='new'&&['create','projects'].includes(view))?'page':'false');
   }
-  $('viewLabel').textContent={tasks:'任務總覽',new:'新增任務',create:'建立任務',projects:'完整專案',schedules:'定期任務',settings:'設定',devices:'裝置與 CLI'}[view];
+  $('viewLabel').textContent={tasks:'任務總覽',new:'新增任務',create:'建立任務',projects:'完整專案',schedules:'定期任務',usage:'用量紀錄',settings:'設定',devices:'裝置與 CLI'}[view];
   history.replaceState(null,'','#'+view);
   $('error').textContent='';
   window.scrollTo(0,0);
   if(view==='create'&&$('app').classList.contains('ready'))loadPresets().catch(msg);
   if(view==='projects'&&$('app').classList.contains('ready'))loadProjects().catch(msg);
   if(view==='schedules'&&$('app').classList.contains('ready'))loadSchedules().catch(msg);
+  if(view==='usage'&&$('app').classList.contains('ready'))loadUsage().catch(msg);
   if(view==='settings'&&$('app').classList.contains('ready'))loadSettings().catch(msg);
 }
-for(const [id,view] of Object.entries({navTasks:'tasks',navCreate:'new',navSchedules:'schedules',navSettings:'settings',navDevices:'devices',topCreate:'new',emptyCreate:'new'}))$(id).onclick=()=>setView(view);
+for(const [id,view] of Object.entries({navTasks:'tasks',navCreate:'new',navSchedules:'schedules',navUsage:'usage',navSettings:'settings',navDevices:'devices',topCreate:'new',emptyCreate:'new'}))$(id).onclick=()=>setView(view);
 $('chooseTask').onclick=()=>setView('create');
 $('chooseProject').onclick=()=>{$('draftFormHeading').textContent='新增專案';setView('projects');$('draftTitle').focus()};
 $('chooseDraft').onclick=()=>{$('draftFormHeading').textContent='新增草稿';setView('projects');$('draftTitle').focus()};
 $('browseProjects').onclick=()=>setView('projects');
 for(const button of document.querySelectorAll('[data-back-new]'))button.onclick=()=>setView('new');
 $('brandLink').onclick=e=>{e.preventDefault();setView('tasks')};
-setView(['new','projects','schedules','settings','devices','create'].includes(location.hash.slice(1))?location.hash.slice(1):'tasks');
+setView(['new','projects','schedules','usage','settings','devices','create'].includes(location.hash.slice(1))?location.hash.slice(1):'tasks');
 let wizardStep=1,presets=[],presetsLoaded=false,codexCatalog=null;
 const effortLabels={none:'None',low:'Low',medium:'Medium',high:'High',xhigh:'XHigh',max:'Max',ultra:'Ultra'};
 function renderCodexCatalog(){
@@ -899,11 +907,41 @@ $('loginForm').onsubmit=async e=>{e.preventDefault();try{await api('/login','POS
 $('commentForm').onsubmit=async e=>{e.preventDefault();if(!selected)return;try{await api('/tasks/'+selected+'/comments','POST',{text:$('comment').value});$('comment').value='';await show(selected)}catch(x){msg(x)}};
 $('approveDevice').onclick=async()=>{try{await api('/device/'+$('deviceCode').value.trim()+'/approve','POST',{});$('deviceCode').value='';msg('CLI 已核准')}catch(e){msg(e)}};
 $('addMachine').onclick=async()=>{try{const m=await api('/machines','POST',{name:$('machineName').value.trim()});$('machineToken').textContent=`機器：${m.name}\nToken：${m.token}\n請立即複製，之後不再顯示。`;$('machineToken').hidden=false;refresh()}catch(e){msg(e)}};
-async function quota(){try{const q=await api('/quota');if(!q.available){$('quota').textContent='暫無資料：'+q.error;return}
- const buckets=q.limits&&q.limits.primary?{'codex':q.limits}:q.limits||{};
- const parts=Object.entries(buckets).map(([name,b])=>{const w=b.primary||{};return `${name}: 已使用 ${w.usedPercent??'?'}%；重置 ${w.resetsAt?new Date(w.resetsAt*1000).toLocaleString():'未知'}`});
- $('quota').textContent=parts.join(' · ')||'官方未提供額度資料';}catch(e){msg(e)}}
-$('refreshQuota').onclick=quota;
+function quotaLines(limits){
+ const buckets=limits&&(limits.primary||limits.secondary)?{codex:limits}:limits||{};
+ return Object.entries(buckets).flatMap(([name,b])=>['primary','secondary'].filter(key=>b[key]).map(key=>{
+   const w=b[key], used=w.usedPercent;
+   return `${name} · ${key==='primary'?'主要':'次要'}週期${w.windowDurationMins?'（'+w.windowDurationMins+' 分鐘）':''}：已用 ${used??'?'}%；剩餘 ${typeof used==='number'?Math.max(0,100-used):'?'}%；重置 ${w.resetsAt?new Date(w.resetsAt*1000).toLocaleString():'未知'}`;
+ }));
+}
+let usageBefore=null,usageLoading=false;
+async function loadUsage(more=false){
+ if(usageLoading)return;
+ usageLoading=true;
+ try{
+  const data=await api('/quota/history'+(more&&usageBefore?'?before='+usageBefore:''));
+  if(!more)$('usageHistory').replaceChildren();
+  if(!data.items.length&&!more)$('usageHistory').textContent='尚無用量紀錄';
+  for(const item of data.items){
+   const card=document.createElement('section');card.className='card section-card';
+   const title=document.createElement('h3');title.textContent=new Date(item.checked_at*1000).toLocaleString()+' · '+({login:'登入查詢',manual:'手動查詢',api:'API 查詢'}[item.source]||item.source);card.append(title);
+   const lines=item.available?quotaLines(item.limits):['查詢失敗：'+item.error];
+   for(const line of lines.length?lines:['官方未提供額度資料']){const p=document.createElement('p');p.textContent=line;card.append(p)}
+   $('usageHistory').append(card);
+  }
+  usageBefore=data.next_before;$('usageMore').hidden=!usageBefore;
+ }finally{usageLoading=false}
+}
+async function quota(source='login'){
+ try{
+  const q=await api('/quota?source='+source);
+  $('quota').textContent=q.available?(quotaLines(q.limits).join(' · ')||'官方未提供額度資料'):'暫無資料：'+q.error;
+  if(!$('usageView').hidden)await loadUsage();
+ }catch(e){msg(e)}
+}
+$('refreshQuota').onclick=()=>quota('manual');
+$('usageRefresh').onclick=()=>quota('manual');
+$('usageMore').onclick=()=>loadUsage(true).catch(msg);
 api('/me').then(()=>{$('login').style.display='none';$('app').classList.add('ready');refresh().then(loadPresets).then(()=>{if(!$('projectsView').hidden)return loadProjects();if(!$('schedulesView').hidden)return loadSchedules();if(!$('settingsView').hidden)return loadSettings()}).catch(msg);quota();loadCodexCatalog()}).catch(()=>{});
 setInterval(()=>{if(!$('app').classList.contains('ready'))return;refresh();if(!$('projectsView').hidden&&selectedProject)showProject(selectedProject).catch(msg);if(!$('schedulesView').hidden)loadSchedules().catch(msg)},5000);
 </script>
