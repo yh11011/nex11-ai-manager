@@ -304,3 +304,36 @@ class McpTests(unittest.TestCase):
         for origin in ("null", "https://evil.example"):
             blocked = website.post("/ai/api/tasks", headers={"Origin": origin}, json=self.body)
             self.assertEqual(blocked.status_code, 403)
+
+    def test_consent_policy_allows_registered_callback_and_form_is_single_use(self):
+        client_id = self.register()
+        callback = "https://chatgpt.com/connector_platform/oauth/callback"
+        page = self.client.get("/ai/oauth/authorize", params={"client_id": client_id,
+            "redirect_uri": callback, "code_challenge": oauth.challenge("v" * 64),
+            "code_challenge_method": "S256"})
+        policy = page.headers["content-security-policy"]
+        directives = {part.strip().split()[0]: part.strip().split()[1:]
+                      for part in policy.split(";") if part.strip()}
+        self.assertEqual(directives["form-action"], ["'self'", "https://chatgpt.com"])
+        self.assertEqual(directives["frame-ancestors"], ["'none'"])
+        pending = re.search(r'name="request_id" value="([^"]+)"', page.text)[1]
+        form = {"request_id": pending, "decision": "allow", "username": "yh", "password": "fake"}
+        with mock.patch.object(server, "authenticate_owner", new=mock.AsyncMock(return_value="not-stored")) as login:
+            accepted = self.client.post("/ai/oauth/authorize", data=form, follow_redirects=False)
+            self.assertEqual(accepted.status_code, 303)
+            self.assertTrue(accepted.headers["location"].startswith(callback + "?"))
+            replay = self.client.post("/ai/oauth/authorize", data=form, follow_redirects=False)
+            self.assertEqual(replay.status_code, 400)
+            login.assert_awaited_once()
+
+    def test_callback_origin_cannot_inject_consent_policy(self):
+        # Registration does not turn callback text into unrestricted CSP syntax.
+        callback = "https://example.com;form-action/callback"
+        registered = self.client.post("/ai/oauth/register", json={"redirect_uris": [callback]})
+        self.assertEqual(registered.status_code, 201)
+        page = self.client.get("/ai/oauth/authorize", params={"client_id": registered.json()["client_id"],
+            "redirect_uri": callback, "code_challenge": oauth.challenge("v" * 64),
+            "code_challenge_method": "S256"})
+        policy = page.headers["content-security-policy"]
+        self.assertEqual(policy.count("form-action"), 2)  # second occurrence is encoded hostname text
+        self.assertIn("https://example.com%3Bform-action; frame-ancestors 'none'", policy)

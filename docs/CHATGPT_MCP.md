@@ -61,6 +61,7 @@ Issuer：`https://nex11.me/ai`；Resource：`https://nex11.me/ai/mcp`。
 - 僅網站已限定的持有人可授權；OAuth token 與網站／CLI／機器 token 分開。
 - Access token 一小時到期；refresh token 30 天到期、每次使用輪替，可縮減 scope，不能增加。
 - Token 僅保存雜湊；授權請求由伺服器保存並綁定安全 cookie，表單不能竄改 callback 或 scope。
+- 授權頁允許跳回該次已驗證的 callback origin；授權成功後表單即失效，不重複送出。
 - 工具存取紀錄僅保存 client_id、工具名、時間與結果，不保存帳密或工具輸入。
 
 服務沿用 `ai-manager-web.service`，MCP session manager 由 FastAPI lifespan 管理。

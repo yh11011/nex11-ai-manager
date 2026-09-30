@@ -10,7 +10,7 @@ import time
 from collections import defaultdict, deque
 from html import escape
 from threading import Lock
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import quote, urlencode, urlsplit
 
 from fastapi import HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
@@ -149,6 +149,10 @@ def register_oauth_routes(app, authenticate):
         if resource != RESOURCE:
             raise HTTPException(400, "invalid_target")
         effective_scope = valid_scope(scope)
+        # Some browsers apply form-action to the POST's redirect destination.
+        # Permit only this request's registered callback origin, not all HTTPS.
+        callback = urlsplit(redirect_uri)
+        callback_origin = callback.scheme + "://" + quote(callback.netloc, safe="[]:.-")
         pending = secrets.token_urlsafe(32)
         payload = dict(client_id=client_id, redirect_uri=redirect_uri, challenge=code_challenge,
                        scope=effective_scope, resource=resource, state=state)
@@ -172,7 +176,8 @@ def register_oauth_routes(app, authenticate):
         response.set_cookie("ai_oauth_request", pending, httponly=True, secure=True,
                             samesite="lax", max_age=600, path="/ai/oauth/authorize")
         response.headers.update({"Cache-Control": "no-store", "Referrer-Policy": "same-origin",
-                                 "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'"})
+                                 "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; "
+                                 f"form-action 'self' {callback_origin}; frame-ancestors 'none'"})
         return response
 
     @app.post("/ai/oauth/authorize")
