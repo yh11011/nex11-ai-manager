@@ -9,6 +9,7 @@
 | 設定頁與任務預設 | `static/index.html` | `server.py`、`db.py` | 預設 API 測試與頁面互動 |
 | 登入、裝置認證及 API | `server.py` | `db.py`、`tests/test_state.py` | tests/test_state.py |
 | ChatGPT MCP 與 OAuth | `mcp_app.py`、`oauth.py` | `server.py`、`db.py`、`docs/CHATGPT_MCP.md`、`deploy/nginx-ai-mcp.locations.conf` | tests/test_mcp.py |
+| 斜線指令與規劃回合 | `slash_commands.py` | `server.py`、`db.py`、`conversations.py`、`runner.py`、`static/index.html` | tests/test_slash_commands.py、tests/frontend_smoke.cjs、tests/conversation_smoke.py --live |
 | 任務自動標題 | `task_titles.py` | `db.py` 的 create_task、`server.py` | tests/test_task_titles.py、tests/test_state.py |
 | 任務狀態、租約與復原 | `db.py` | `scheduler.py`、`tests/test_state.py` | tests/test_state.py |
 | 專案流程與定期任務 | `workflows.py` | `server.py`、`scheduler.py`、`tests/test_workflows.py` | tests/test_workflows.py |
@@ -30,6 +31,8 @@
 ## 最近更新
 
 每輪修改後核對並新增一筆，最多 20 筆，最新在前；純討論與唯讀查詢不新增。
+
+- 2026-09-30：新增可擴充 Slash Command registry、前端選單與後端／MCP dispatch；/plan 使用原生規劃回合與唯讀權限，補收 plan 結果及回合 metadata，保留既有專案流程。
 
 - 2026-09-30：首頁增量改為工作控制台與三類標題方塊，補足詳細資訊和事件流程；修正對話最新回覆顯示與空進度覆蓋成果，新增統一 AI 標題及回歸入口。
 

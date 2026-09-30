@@ -157,6 +157,36 @@ class TaskStateTests(unittest.TestCase):
             self.assertEqual(quick['title'], '修正後續對話回傳')
             self.assertEqual(generate.call_count, 4)
 
+    def test_slash_creation_and_command_endpoints_are_authoritative(self):
+        with tempfile.TemporaryDirectory() as cwd:
+            settings = {'title': '規劃登入重構', 'prompt': '/plan 重構登入流程',
+                        'provider': 'codex', 'machine': 'vps', 'cwd': cwd, 'backup': True, 'review': True}
+            response = self.client.post('/ai/api/tasks', json=settings)
+            self.assertEqual(response.status_code, 200, response.text)
+            task = response.json()
+            self.assertEqual((task['prompt'], task['plan_only'], task['backup'], task['review']), ('重構登入流程', 1, 0, 0))
+            preset = db.save_ai_preset('default', 'codex', 'vps', is_default=True)
+            invalid_schedule = self.client.post('/ai/api/schedules', json={'title': 'Bad', 'prompt': '/foo',
+                'cron': '0 9 * * *', 'timezone': 'UTC', 'preset_id': preset['id'], 'cwd': cwd})
+            self.assertEqual(invalid_schedule.status_code, 400)
+            quick = self.client.post('/ai/api/tasks/from-preset', json={'title': '規劃預設任務', 'prompt': '/plan 修正回傳', 'cwd': cwd}).json()
+            self.assertEqual(quick['plan_only'], 1)
+            catalog = self.client.get('/ai/api/commands', params={'context': 'conversation', 'task_id': task['id']}).json()
+            self.assertTrue(catalog[0]['available'])
+            prefix = '/ai/api/tasks/' + task['id']
+            message = self.client.post(prefix + '/messages', json={'text': '/plan 新目標', 'client_id': 'plan-api'}).json()
+            self.assertEqual((message['command'], message['plan_only']), ('plan', 1))
+            before = len(db.many('SELECT * FROM conversation_messages'))
+            result = self.client.post(prefix + '/commands', json={'text': '/status', 'client_id': 'status-api'})
+            self.assertEqual(result.json()['status'], 'queued')
+            self.assertEqual(len(db.many('SELECT * FROM conversation_messages')), before)
+            unknown = self.client.post(prefix + '/messages', json={'text': '/foo', 'client_id': 'unknown'})
+            self.assertEqual(unknown.status_code, 400)
+            self.assertIn('未知指令 /foo', unknown.json()['detail'])
+            self.assertEqual(len(db.many('SELECT * FROM conversation_messages')), before)
+            self.assertEqual(TestClient(app).get('/ai/api/commands').status_code, 401)
+            self.assertEqual(TestClient(app).post(prefix + '/commands', json={'text': '/status', 'client_id': 'anonymous'}).status_code, 401)
+
     def test_claim_version_and_completion(self):
         with tempfile.TemporaryDirectory() as cwd:
             task = self.client.post("/ai/api/tasks", json={"title": "T", "prompt": "Do T", "machine": "vps",

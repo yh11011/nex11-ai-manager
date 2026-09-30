@@ -121,7 +121,7 @@ class McpTests(unittest.TestCase):
         self.assertEqual(initialized.status_code, 200)
         tools = self.rpc(token, "tools/list").json()["result"]["tools"]
         by_name = {tool["name"]: tool for tool in tools}
-        self.assertEqual(len(tools), 35)
+        self.assertEqual(len(tools), 37)
         self.assertTrue(by_name["list_tasks"]["annotations"]["readOnlyHint"])
         self.assertTrue(by_name["create_task"]["annotations"]["destructiveHint"])
         self.assertEqual(by_name["create_task"]["_meta"]["securitySchemas"][0]["scopes"], ["ai.read", "ai.write"])
@@ -173,7 +173,7 @@ class McpTests(unittest.TestCase):
                 "Accept": "application/json, text/event-stream"},
                 json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
             self.assertEqual(result.status_code, 200)
-            self.assertEqual(len(result.json()["result"]["tools"]), 35)
+            self.assertEqual(len(result.json()["result"]["tools"]), 37)
         with mock.patch.object(server.quota, "read", return_value={"rateLimitsByLimitId": {}}):
             usage = self.value(self.call(token, "get_current_quota"))
             self.assertTrue(usage["available"])
@@ -231,6 +231,13 @@ class McpTests(unittest.TestCase):
             "body": {"text": "Message", "client_id": "same-message"}}))
         self.assertEqual(first["id"], second["id"])
         self.value(self.call(token, "get_conversation", {"task_id": task["id"]}))
+        catalog = self.value(self.call(token, "list_commands", {"context": "conversation", "task_id": task["id"]}))
+        self.assertTrue(next(c for c in catalog['items'] if c['name'] == 'plan')['available'])
+        planned = self.value(self.call(token, "execute_task_command", {"task_id": task["id"],
+            "body": {"text": "/plan Inspect only", "client_id": "mcp-plan"}}))
+        self.assertEqual((planned['command'], planned['plan_only']), ('plan', 1))
+        self.assertEqual(self.value(self.call(token, "execute_task_command", {"task_id": task["id"],
+            "body": {"text": "/status", "client_id": "mcp-status"}}))['status'], 'queued')
         self.value(self.call(token, "control_conversation", {"task_id": task["id"], "action": "close"}))
         project = self.value(self.call(token, "create_project", {"body": {"title": "Draft", "idea": "Test"}}))
         project_id = project["id"]

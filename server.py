@@ -21,6 +21,7 @@ import db
 import quota
 import workflows
 import conversations
+import slash_commands
 import oauth
 from mcp_app import create_mcp
 
@@ -140,6 +141,7 @@ class TaskIn(BaseModel):
     agy_effort: str | None = Field(default=None, pattern="^(low|medium|high|max)$")
     cwd: str = Field(min_length=1, max_length=1000)
     interactive: bool | None = None
+    plan_only: bool = False
     discussion: bool = False
     review: bool = False
     backup: bool = True
@@ -243,6 +245,8 @@ def remove_ai_preset(preset_id: str, _=Depends(owner)):
 
 @app.post("/ai/api/tasks")
 def create_task(body: TaskIn, _=Depends(owner)):
+    if body.plan_only and body.provider != "codex":
+        raise HTTPException(400, "規劃模式目前支援 Codex")
     if body.provider != "both" and body.discussion:
         raise HTTPException(400, "Discussion requires both AIs")
     if body.provider == "both" and not body.discussion:
@@ -252,11 +256,13 @@ def create_task(body: TaskIn, _=Depends(owner)):
     return db.create_task(body.title, body.prompt, body.machine, body.provider,
                           body.cwd, body.discussion, body.review, body.backup,
                           body.codex_model, body.codex_effort, body.agy_model, body.agy_effort,
+                          plan_only=body.plan_only,
                           interactive=conversations.eligible(body.machine, body.provider, body.discussion, body.interactive))
 
 
 class QuickTaskIn(BaseModel):
     interactive: bool | None = None
+    plan_only: bool = False
     prompt: str = Field(min_length=1, max_length=60000)
     title: str | None = Field(default=None, max_length=180)
     preset_id: str | None = None
@@ -269,8 +275,10 @@ def create_task_from_preset(body: QuickTaskIn, _=Depends(owner)):
              db.one("SELECT * FROM ai_presets WHERE is_default=1")
     if not preset:
         raise HTTPException(409, "No default preset is available")
-    prompt = body.prompt.strip()
-    if not prompt:
+    if body.plan_only and preset["provider"] != "codex":
+        raise HTTPException(400, "規劃模式目前支援 Codex")
+    prompt = body.prompt
+    if not prompt.strip():
         raise HTTPException(400, "Task description is required")
     title = body.title
     validate_ai_settings(preset["codex_model"], preset["codex_effort"])
@@ -279,6 +287,7 @@ def create_task_from_preset(body: QuickTaskIn, _=Depends(owner)):
                           preset["provider"] == "both", bool(preset["review"]), bool(preset["backup"]),
                           preset["codex_model"], preset["codex_effort"],
                           preset["agy_model"], preset["agy_effort"],
+                          plan_only=body.plan_only,
                           interactive=conversations.eligible(preset["machine"], preset["provider"],
                                                             preset["provider"] == "both", body.interactive))
 
@@ -388,8 +397,9 @@ def new_schedule(body: ScheduleIn, _=Depends(owner)):
         raise HTTPException(400, "Title and prompt are required")
     try:
         settings = workflows.preset(body.preset_id)
+        slash_commands.creation_settings(body.prompt, settings["provider"])
         validate_destination(settings["machine"], body.cwd)
-        return workflows.create_schedule(body.title.strip(), body.prompt.strip(), body.cron,
+        return workflows.create_schedule(body.title.strip(), body.prompt, body.cron,
                                          body.timezone, body.preset_id, body.cwd)
     except ValueError as exc:
         raise HTTPException(400, str(exc))
@@ -440,6 +450,9 @@ class Comment(BaseModel):
 @app.post("/ai/api/tasks/{task_id}/comments")
 def comment(task_id: str, body: Comment, _=Depends(owner)):
     try:
+        if slash_commands.parse(body.text):
+            return slash_commands.dispatch(body.text, context="conversation", task=slash_commands.task_context(task_id),
+                                           client_id=secrets.token_hex(16))
         if db.one("SELECT task_id FROM conversations WHERE task_id=?", (task_id,)):
             conversations.enqueue(task_id, body.text, secrets.token_hex(16))
         else:
@@ -462,6 +475,25 @@ def conversation(task_id: str, _=Depends(owner)):
         return conversations.detail(task_id)
     except KeyError:
         raise HTTPException(404, "Conversation not found")
+
+
+@app.get("/ai/api/commands")
+def command_catalog(context: str = Query("create", pattern="^(create|conversation)$"),
+                    task_id: str | None = None, provider: str = "codex", _=Depends(owner)):
+    task = slash_commands.task_context(task_id) if task_id else {"provider": provider, "interactive": False}
+    return slash_commands.catalog(context, task)
+
+
+class CommandInput(BaseModel):
+    text: str = Field(min_length=1, max_length=60000)
+    client_id: str = Field(min_length=1, max_length=120)
+    confirmed: bool = False
+
+
+@app.post("/ai/api/tasks/{task_id}/commands")
+def task_command(task_id: str, body: CommandInput, _=Depends(owner)):
+    return slash_commands.dispatch(body.text, context="conversation", task=slash_commands.task_context(task_id),
+                                   client_id=body.client_id, confirmed=body.confirmed)
 
 
 @app.post("/ai/api/tasks/{task_id}/messages")

@@ -12,7 +12,7 @@ Code + S256 PKCE 與動態客戶端註冊（DCR），沿用現有 NEX11 持有�
 3. Connection 填 `https://nex11.me/ai/mcp`，認證選 OAuth，使用動態註冊。
    若畫面提供選填 client ID／secret，留空，不填 NEX11 帳密或固定 token。
 4. 在 NEX11 AI Manager 授權頁登入既有持有人帳號，核對權限，再按「登入並授權」。
-5. 確認工具清單包含下列 35 個工具；開新對話，從工具選單加入本服務。
+5. 確認工具清單包含下列 37 個工具；開新對話，從工具選單加入本服務。
 
 介面名稱可能隨版本不同；Developer mode 的可用性取決於 ChatGPT 帳號與工作區政策。
 工具或 schema 更新後，在連線管理頁按 Refresh，再開新對話。
@@ -25,6 +25,7 @@ Code + S256 PKCE 與動態客戶端註冊（DCR），沿用現有 NEX11 持有�
 | 工作專案／機器 | `list_workspaces`、`list_machines` |
 | 任務查詢 | `list_tasks`、`get_task`、`get_task_events` |
 | 建立／補充任務 | `create_task`、`create_task_from_preset`、`add_task_comment` |
+| 斜線指令 | `list_commands`、`execute_task_command` |
 | 任務操作 | `cancel_task`、`resume_task`、`approve_task` |
 | 持續對話 | `get_conversation`、`send_conversation_message`、`control_conversation` |
 | 完整專案 | `list_projects`、`get_project`、`create_project`、`update_project`、`publish_project` |
@@ -42,6 +43,7 @@ Code + S256 PKCE 與動態客戶端註冊（DCR），沿用現有 NEX11 持有�
 - 建立任務、發布專案或恢復任務可能立即啟動 AI 工作、修改檔案及執行已設定的備份。
 - 專案先保存草稿，發布後仍會等待使用者確認規劃方向；工具不繞過這個流程。
 - `control_conversation` 支援 `interrupt`、`recover`、`close`。
+- `/plan` 以唯讀模式規劃新回合；`/status` 與 `/help` 僅查詢。可使用 execute_task_command，或經 send_conversation_message 交由同一後端解析。
 - `send_conversation_message` 重試同一則訊息須沿用 client_id。
 - 新建任務／專案／排程沒有重送去重；回應不明時先查詢清單，避免重複建立。
 - `approve_task` 是使用者驗收結果，`approve_project_direction` 是接受專案方向，

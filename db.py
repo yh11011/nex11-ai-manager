@@ -149,6 +149,14 @@ def init():
         for name in ("codex_model", "codex_effort", "agy_model", "agy_effort", "plan_only"):
             if name not in columns:
                 db.execute(f"ALTER TABLE tasks ADD COLUMN {name} {'INTEGER NOT NULL DEFAULT 0' if name == 'plan_only' else 'TEXT'}")
+        message_columns = {row["name"] for row in db.execute("PRAGMA table_info(conversation_messages)")}
+        for name, definition in (("command", "TEXT"), ("plan_only", "INTEGER")):
+            if name not in message_columns:
+                db.execute(f"ALTER TABLE conversation_messages ADD COLUMN {name} {definition}")
+        if "turn_plan_only" not in {row["name"] for row in db.execute("PRAGMA table_info(conversations)")}:
+            db.execute("ALTER TABLE conversations ADD COLUMN turn_plan_only INTEGER NOT NULL DEFAULT 0")
+        if "controller_protocol" not in {row["name"] for row in db.execute("PRAGMA table_info(conversations)")}:
+            db.execute("ALTER TABLE conversations ADD COLUMN controller_protocol INTEGER NOT NULL DEFAULT 0")
         if "cwd" not in {row["name"] for row in db.execute("PRAGMA table_info(schedules)")}:
             db.execute("ALTER TABLE schedules ADD COLUMN cwd TEXT")
             db.execute("""UPDATE schedules SET cwd=(SELECT cwd FROM ai_presets WHERE id=schedules.preset_id)
@@ -179,6 +187,11 @@ def event(task_id, kind, message):
 def create_task(title, prompt, machine, provider, cwd, discussion=False, review=False, backup=True,
                 codex_model=None, codex_effort=None, agy_model=None, agy_effort=None,
                 plan_only=False, interactive=False):
+    from slash_commands import creation_settings
+    settings = creation_settings(prompt, provider, plan_only)
+    prompt, plan_only = settings['prompt'], settings['plan_only']
+    if plan_only:
+        backup = review = False
     title = (title or '').strip()
     if not title:
         from task_titles import generate_title
@@ -198,6 +211,16 @@ def create_task(title, prompt, machine, provider, cwd, discussion=False, review=
             db.execute("INSERT INTO conversation_messages(task_id,client_id,text,created_at) VALUES (?,?,?,?)",
                        (task_id, "initial", prompt, ts))
     return one("SELECT * FROM tasks WHERE id=?", (task_id,))
+
+
+def progress_messages(task_id):
+    return [row['message'] for row in many("SELECT message FROM events WHERE task_id=? AND kind='progress'", (task_id,))]
+
+
+def record_conversation_mode(task_id, plan_only):
+    with connect() as conn:
+        conn.execute("UPDATE conversations SET turn_plan_only=? WHERE task_id=?", (int(plan_only), task_id))
+        conn.execute("UPDATE tasks SET phase=?,updated_at=? WHERE id=?", ('plan' if plan_only else 'work', now(), task_id))
 
 
 def record_task_output(task_id, output):

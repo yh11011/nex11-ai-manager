@@ -20,6 +20,8 @@ from oauth import DatabaseTokenVerifier, ISSUER, RESOURCE
 
 # Login, device approval, machine credentials and agent internals are not MCP tools.
 TOOLS = [
+    ("command_catalog", "list_commands", "列出斜線指令", "Read slash commands, arguments, availability and confirmation requirements.", False),
+    ("task_command", "execute_task_command", "執行斜線指令", "Dispatch an explicit command; /plan starts a read-only planning round, /status and /help only read data.", True),
     ("workspaces", "list_workspaces", "列出工作專案", "Find workspace names and cwd before creating work; select an existing path.", False),
     ("tasks", "list_tasks", "列出任務", "List the latest 200 task summaries. Use get_task for full prompt and output.", False),
     ("task", "get_task", "讀取任務", "Read one task's status, result, error and execution settings.", False),

@@ -43,7 +43,7 @@ def row(task_id):
 
 
 def set_state(task_id, **fields):
-    allowed = {"state", "runtime_state", "turn_id", "error", "interrupted", "controller_seen"}
+    allowed = {"state", "runtime_state", "turn_id", "error", "interrupted", "controller_seen", "controller_protocol"}
     if not fields or not fields.keys() <= allowed:
         raise ValueError("Invalid conversation update")
     with db.connect() as conn:
@@ -83,7 +83,11 @@ def terminal_alive(task_id):
         return False
 
 
-def enqueue(task_id, text, client_id):
+def enqueue(task_id, text, client_id, *, command=None, plan_only=None):
+    if command is None:
+        import slash_commands
+        if slash_commands.parse(text):
+            return slash_commands.dispatch(text, context='conversation', task=slash_commands.task_context(task_id), client_id=client_id)
     text = text.strip()
     if not text:
         raise ValueError("Message cannot be empty")
@@ -91,7 +95,7 @@ def enqueue(task_id, text, client_id):
         conn.execute("BEGIN IMMEDIATE")
         existing = conn.execute("SELECT * FROM conversation_messages WHERE task_id=? AND client_id=?", (task_id, client_id)).fetchone()
         if existing:
-            if existing["text"] != text:
+            if existing["text"] != text or existing['command'] != command or existing['plan_only'] != plan_only:
                 raise ValueError("Message ID already used for different text")
             return dict(existing)
         conversation = conn.execute("SELECT state FROM conversations WHERE task_id=?", (task_id,)).fetchone()
@@ -99,8 +103,8 @@ def enqueue(task_id, text, client_id):
             raise KeyError(task_id)
         if conversation["state"] in {"closing", "closed"}:
             raise ValueError("Conversation is closed")
-        cursor = conn.execute("INSERT INTO conversation_messages(task_id,client_id,text,created_at) VALUES (?,?,?,?)",
-                              (task_id, client_id, text, db.now()))
+        cursor = conn.execute("INSERT INTO conversation_messages(task_id,client_id,text,command,plan_only,created_at) VALUES (?,?,?,?,?,?)",
+                              (task_id, client_id, text, command, int(plan_only) if plan_only is not None else None, db.now()))
         return dict(conn.execute("SELECT * FROM conversation_messages WHERE id=?", (cursor.lastrowid,)).fetchone())
 
 
@@ -259,9 +263,11 @@ class Controller:
         self.task_id = task_id
         self.task = db.one("SELECT * FROM tasks WHERE id=?", (task_id,))
         self.rpc = None
+        self.execution_model = self.task.get("codex_model")
         self.finished = []
         from runner import TaskProgress
         self.reporter = TaskProgress(lambda message: db.event(task_id, "progress", message))
+        self.reporter.seen.update(db.progress_messages(task_id))
 
     def notify(self, event):
         params = event.get("params", {})
@@ -275,7 +281,7 @@ class Controller:
                 start_turn(task_id, turn_id)
         elif name == "item/completed":
             item = params["item"]
-            role = "assistant" if item.get("type") == "agentMessage" else "user" if item.get("type") == "userMessage" else None
+            role = "assistant" if item.get("type") in {"agentMessage", "plan"} else "user" if item.get("type") == "userMessage" else None
             if role:
                 text = item.get("text", "") if role == "assistant" else "\n".join(x.get("text", "") for x in item.get("content", []) if x.get("type") == "text")
                 with db.connect() as conn:
@@ -390,10 +396,13 @@ class Controller:
         if was_existing:
             params["threadId"] = self.task["thread_codex"]
             params["excludeTurns"] = True
-            self.rpc.call("thread/resume", params)
+            response = self.rpc.call("thread/resume", params)
+            self.execution_model = response.get("model") or self.execution_model
         else:
             params["developerInstructions"] = "Use the same conversation for subsequent user updates. Do not repeat completed operations."
-            thread = self.rpc.call("thread/start", params)["thread"]
+            response = self.rpc.call("thread/start", params)
+            self.execution_model = response.get("model") or self.execution_model
+            thread = response["thread"]
             self.task["thread_codex"] = thread["id"]
             with db.connect() as conn:
                 conn.execute("UPDATE tasks SET thread_codex=? WHERE id=?", (thread["id"], task_id))
@@ -405,6 +414,7 @@ class Controller:
             self.reconcile_history()
         else:
             set_state(task_id, runtime_state="idle", turn_id=None)
+        set_state(task_id, controller_protocol=2)
         # A new thread has no rollout until its initial turn starts.
         if was_existing:
             start_terminal(task_id, self.task["thread_codex"])
@@ -417,6 +427,9 @@ class Controller:
         msg = db.one("SELECT * FROM conversation_messages WHERE task_id=? AND state='queued' ORDER BY id LIMIT 1", (task_id,))
         if not msg:
             return
+        plan_only = bool(msg['plan_only'] if msg['plan_only'] is not None else self.task['plan_only'])
+        if msg['command'] and current['runtime_state'] == 'running':
+            return  # Mode changes require a new turn; never steer a working turn into plan mode.
         with db.connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             if conn.execute("SELECT state FROM conversations WHERE task_id=?", (task_id,)).fetchone()["state"] != "open":
@@ -430,7 +443,7 @@ class Controller:
             task_state(task_id, "queued")
             return
         # Initial backup is performed under the workspace lock before starting AI.
-        if msg["client_id"] == "initial" and self.task["backup"] and not self.task["github_url"]:
+        if not plan_only and msg["client_id"] == "initial" and self.task["backup"] and not self.task["github_url"]:
             import backup
             try:
                 url, skipped, count = backup.snapshot(task_id, self.task["cwd"], "before")
@@ -448,7 +461,20 @@ class Controller:
         if msg["client_id"] == "initial":
             from runner import task_prompt, PROGRESS_INSTRUCTION
             text = f"[AI Manager message initial]\n" + task_prompt(task_id, msg["text"]) + PROGRESS_INSTRUCTION
+        if plan_only:
+            from slash_commands import PLAN_INSTRUCTION, parse
+            target = (parse(msg['text'])[1] or self.task['prompt']) if msg['command'] == 'plan' else msg['text']
+            text = f"[AI Manager message {msg['client_id']}]\n" + PLAN_INSTRUCTION + target
         params = {"threadId": self.task["thread_codex"], "input": [{"type": "text", "text": text}]}
+        if current['runtime_state'] == 'idle':
+            if not self.execution_model:
+                raise RuntimeError('Cannot resolve the active Codex model for turn settings')
+            params.update(sandboxPolicy={'type': 'readOnly' if plan_only else 'dangerFullAccess'},
+                          approvalPolicy='never', collaborationMode={
+                              'mode': 'plan' if plan_only else 'default',
+                              'settings': {'model': self.execution_model,
+                                           'reasoning_effort': self.task.get('codex_effort'),
+                                           'developer_instructions': None}})
         try:
             if current["runtime_state"] == "running":
                 params["expectedTurnId"] = current["turn_id"]
@@ -468,6 +494,9 @@ class Controller:
                 turn_id = result["turn"]["id"]
             with db.connect() as conn:
                 conn.execute("UPDATE conversation_messages SET state='submitted',turn_id=? WHERE id=?", (turn_id, msg["id"]))
+            if current["runtime_state"] == "idle":
+                db.record_conversation_mode(task_id, plan_only)
+                db.event(task_id, "command", "規劃模式（唯讀）" if plan_only else "執行模式")
             start_turn(task_id, turn_id)
             if row(task_id)["state"] == "open":
                 start_terminal(task_id, self.task["thread_codex"])
@@ -489,14 +518,16 @@ class Controller:
             self.notify({"method": "item/completed", "params": {
                 "threadId": self.task["thread_codex"], "turnId": turn["id"], "item": item}})
         task = db.one("SELECT * FROM tasks WHERE id=?", (task_id,))
+        plan_only = bool(task['plan_only'] or db.one(
+            'SELECT id FROM conversation_messages WHERE task_id=? AND turn_id=? AND plan_only=1', (task_id, turn['id'])))
         try:
-            if turn["status"] == "completed" and task["review"]:
+            if not plan_only and turn["status"] == "completed" and task["review"]:
                 from runner import run_ai, task_prompt
                 review, _ = run_ai(task_id, "codex", task_prompt(task_id, task["prompt"], "Review actual files. Do not edit.\n" + task["output"]), task["cwd"], conversation_review=True)
                 with db.connect() as conn:
                     conn.execute("INSERT OR IGNORE INTO conversation_messages(task_id,client_id,role,text,state,turn_id,created_at) VALUES (?,?,?,?,?,?,?)",
                                  (task_id, "review:" + turn["id"], "assistant", "Codex 審查：\n" + review, "received", turn["id"], db.now()))
-            if task["backup"]:
+            if task["backup"] and not plan_only:
                 import backup
                 url, skipped, count = backup.snapshot(task_id, task["cwd"], "after")
                 db.record_task_backup(task_id, url)

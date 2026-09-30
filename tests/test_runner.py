@@ -12,6 +12,13 @@ import agent
 
 
 class RunnerTests(unittest.TestCase):
+    def test_plan_only_cli_never_bypasses_sandbox_new_or_resumed(self):
+        for thread in (None, 'existing-thread'):
+            command = runner.cli_command('codex', str(self.work), thread, plan_only=True)
+            self.assertNotIn('--dangerously-bypass-approvals-and-sandbox', command)
+            self.assertIn('sandbox_mode="read-only"', command)
+            self.assertIn('approval_policy="never"', command)
+
     def test_progress_ignores_tools_and_deduplicates_milestones(self):
         messages = []
         reporter = runner.TaskProgress(messages.append)
@@ -114,7 +121,7 @@ class RunnerTests(unittest.TestCase):
         db.claim("vps", f"runner:{task['id']}")
         with mock.patch.object(runner, "cli_command", wraps=runner.cli_command) as command:
             runner.execute(task["id"])
-        command.assert_called_with("codex", str(self.work), None, "gpt-6-sol", "high")
+        command.assert_called_with("codex", str(self.work), None, "gpt-6-sol", "high", plan_only=False)
         new_command = runner.cli_command("codex", str(self.work), None, "gpt-6-sol", "high")
         resumed = runner.cli_command("codex", str(self.work), "thread-test", "gpt-6-sol", "high")
         for args in (new_command, resumed):
@@ -133,7 +140,7 @@ class RunnerTests(unittest.TestCase):
              mock.patch.object(agent, "event") as events, mock.patch.object(agent, "progress"), \
              mock.patch.object(agent, "cli_command", wraps=runner.cli_command) as command:
             result, thread = agent.run_one(task, "agy", "Inspect")
-        command.assert_called_with("agy", str(self.work), None, "gemini-3.8-flash-high", "low")
+        command.assert_called_with("agy", str(self.work), None, "gemini-3.8-flash-high", "low", plan_only=False)
         self.assertEqual((result, thread), ("Agy evidence", "agy-test"))
         events.assert_any_call(task["id"], "progress", "計畫：Inspect scope")
 

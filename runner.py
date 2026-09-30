@@ -89,13 +89,17 @@ def updated(task_id: str, **fields):
 
 
 def cli_command(provider: str, cwd: str, thread_id: str | None,
-                model: str | None = None, effort: str | None = None):
+                model: str | None = None, effort: str | None = None, *, plan_only=False):
     if provider == "codex":
         if thread_id:
             command = ["codex", "exec", "resume", "--json", "--dangerously-bypass-approvals-and-sandbox"]
         else:
             command = ["codex", "exec", "--json", "--dangerously-bypass-approvals-and-sandbox",
                        "--skip-git-repo-check", "-C", cwd]
+        if plan_only:
+            command.remove('--dangerously-bypass-approvals-and-sandbox')
+            # resume lacks --sandbox; the config override applies to resumed sessions too.
+            command += ['--config', 'sandbox_mode="read-only"', '--config', 'approval_policy="never"']
         if model:
             command += ["--model", model]
         if effort:
@@ -116,9 +120,12 @@ def cli_command(provider: str, cwd: str, thread_id: str | None,
 
 
 def run_ai(task_id: str, provider: str, prompt: str, cwd: str, thread_id: str | None = None, *, conversation_review=False):
-    settings = db.one("SELECT codex_model,codex_effort,agy_model,agy_effort FROM tasks WHERE id=?", (task_id,))
+    settings = db.one("SELECT codex_model,codex_effort,agy_model,agy_effort,plan_only FROM tasks WHERE id=?", (task_id,))
     command = cli_command(provider, cwd, thread_id,
-                          settings[f"{provider}_model"], settings[f"{provider}_effort"])
+                          settings[f"{provider}_model"], settings[f"{provider}_effort"], plan_only=bool(settings["plan_only"]))
+    if settings['plan_only']:
+        from slash_commands import PLAN_INSTRUCTION
+        prompt = PLAN_INSTRUCTION + prompt
     if not shutil.which(command[0]):
         raise RuntimeError(f"{command[0]} is not installed")
     append(task_id, "start", f"啟動 {provider}；工作目錄：{cwd}")

@@ -27,6 +27,7 @@
     @media(max-width:650px){.create-error:not([hidden]){position:fixed;bottom:14px;left:14px;right:14px;z-index:20;background:var(--surface);box-shadow:0 8px 25px rgba(0,0,0,.13);margin:0}}
     @media(max-width:650px){.wizard-steps{overflow:auto;white-space:nowrap}.wizard-steps button{flex:none}.wizard-actions button{flex:1}.preset-select-row{display:block}.preset-select-row button{margin-top:8px;width:100%}}
       .category-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}.title-card{display:block;width:100%;padding:12px;border:1px solid var(--border);border-radius:10px;background:var(--soft);color:var(--text);text-align:left;margin:8px 0;overflow-wrap:anywhere}.category-grid h3{margin-top:8px}.category-grid details summary{cursor:pointer}@media(max-width:650px){.category-grid{grid-template-columns:1fr}}
+    .slash-menu{border:1px solid var(--border);border-radius:10px;background:var(--surface);padding:5px;margin:5px 0;max-height:210px;overflow:auto}.slash-menu[hidden]{display:none}.slash-option{display:block;width:100%;text-align:left;border:0;background:transparent;color:var(--text);padding:8px 10px;border-radius:7px}.slash-option.active,.slash-option:hover{background:var(--soft)}.slash-option small{display:block;color:var(--muted);white-space:normal}.slash-feedback{white-space:pre-wrap;font-size:.82rem;color:var(--link);margin:7px 0}
     .stats-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(125px,1fr));gap:12px;margin-bottom:20px}.stat{padding:16px}.stat strong{display:block;font-size:1.8rem}.dashboard-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px}.dashboard-grid .wide{grid-column:1/-1}.console-task{border-bottom:1px solid var(--border);padding:14px 0;overflow-wrap:anywhere}.console-task:last-child{border-bottom:0}.console-task button{font-weight:650;text-align:left}.overview-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px}.overview-grid dt{color:var(--muted);font-size:.78rem}.overview-grid dd{margin:0;overflow-wrap:anywhere;font-size:.88rem}.flow{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:16px}.flow span{background:var(--soft);padding:5px 10px;border-radius:8px;font-size:.82rem}.flow span:not(:first-child)::before{content:"→ ";color:var(--muted)}.flow .current{border:1px solid var(--focus);font-weight:700}@media(max-width:650px){.dashboard-grid{grid-template-columns:1fr}}
   </style>
 </head>
@@ -119,7 +120,7 @@
               <section id="stepDescription" class="card section-card form-section wizard-panel">
                 <div class="form-section-head"><span class="step-number">01</span><div><h2>任務描述</h2><p>先寫清楚要完成的事，再決定是否調整模型。</p></div></div>
                 <div class="field"><label for="taskPrompt">任務描述 <span class="required-mark">必填</span></label><textarea id="taskPrompt" name="prompt" placeholder="描述目標、必要條件與希望交付的結果…" required></textarea></div>
-                <div class="field"><label for="taskTitle">標題 <span class="optional-mark">可選</span></label><input id="taskTitle" name="title" placeholder="留空時，使用描述的第一句作為標題" maxlength="180"></div>
+                <div class="field"><label for="taskTitle">標題 <span class="optional-mark">可選</span></label><input id="taskTitle" name="title" placeholder="留空時，由 AI 產生精簡標題" maxlength="180"></div>
                 <div class="field"><label for="cwdProject">這次任務的工作專案</label><select id="cwdProject" required><option value="">請選擇工作專案</option></select><input id="cwd" name="cwd" maxlength="1000" placeholder="其他專案的完整路徑" hidden><p id="cwdHelp" class="field-help">選擇專案名稱即可，不必輸入完整路徑。</p></div>
                 <div id="quickPresetInfo" class="quick-preset-info" role="status"></div>
                 <div class="wizard-actions"><button id="quickPublish" type="button" class="primary">發布</button><button id="nextFromDescription" type="button" class="secondary">下一步 →</button></div>
@@ -423,6 +424,7 @@ function markMissing(field,message){
   createError(message);
 }
 function validateDescription(){
+  if(/^\/plan\s*$/i.test($('taskPrompt').value)){markMissing($('taskPrompt'),'規劃模式已選擇，請在 /plan 後填寫目標。');return false}
   if($('taskPrompt').value.trim())return true;
   markMissing($('taskPrompt'),'請先填寫任務描述。');
   return false;
@@ -467,9 +469,11 @@ function updateReview(){
     $('review'+(provider==='codex'?'Codex':'Agy')).textContent=model+' / '+effort;
   }
   const options=[];
+  const planning=/^\/plan(?:\s|$)/i.test($('taskPrompt').value);
+  if(planning)options.push('規劃模式（唯讀，略過審查與備份）');
   if($('provider').value==='both')options.push('雙 AI 討論');
-  if(form.elements.review.checked)options.push('Codex 審查');
-  if(form.elements.backup.checked)options.push('GitHub 備份');
+  if(!planning&&form.elements.review.checked)options.push('Codex 審查');
+  if(!planning&&form.elements.backup.checked)options.push('GitHub 備份');
   $('reviewOptions').textContent=options.join(' · ')||'無';
   const missing=[['reviewPrompt',!prompt],['reviewCwd',!cwd],['reviewMachine',!$('machine').value]];
   for(const provider of ['codex','agy']){
@@ -869,7 +873,7 @@ const dateText=value=>value?new Date(value*1000).toLocaleString():'—';
 function taskHealth(t){
   if(t.status==='running'&&t.lease_until&&t.lease_until<Date.now()/1000)return '租約已過期，等待系統復原；請檢查執行機器';
   if(t.status==='waiting_review')return '需要人工確認交付';
-  if(t.status==='waiting_input')return '等待使用者回覆';
+  if(t.status==='waiting_input')return t.error?'回合失敗或中止，請檢查錯誤後繼續':'回合完成，等待使用者回覆';
   if(t.status==='failed'||t.status==='paused')return '需要檢查錯誤或接續任務';
   return `${statusLabels[t.status]||t.status} · 階段 ${t.phase||'—'}`;
 }
@@ -915,7 +919,7 @@ function renderDashboard(tasks,machines,projects,schedules){
 }
 function renderOverview(t){
   $('taskOverview').replaceChildren();
-  for(const [label,value] of [['Attempts',t.attempts],['建立時間',dateText(t.created_at)],['更新時間',dateText(t.updated_at)],['工作目錄',t.cwd],['執行機器',t.machine],['僅計畫模式',t.plan_only?'開啟':'關閉'],['討論模式',t.discussion?'開啟':'關閉'],['AI 審查',t.review?'開啟':'關閉'],['GitHub 備份',t.backup?(t.github_url?'已有備份連結':'已啟用，尚無備份連結'):'關閉'],['租約到期',dateText(t.lease_until)],['預定接續',dateText(t.resume_at)]]){const box=document.createElement('div'),dt=document.createElement('dt'),dd=document.createElement('dd');dt.textContent=label;dd.textContent=value;box.append(dt,dd);$('taskOverview').append(box)}
+  for(const [label,value] of [['Attempts',t.attempts],['建立時間',dateText(t.created_at)],['更新時間',dateText(t.updated_at)],['工作目錄',t.cwd],['執行機器',t.machine],['任務預設規劃模式',t.plan_only?'開啟':'關閉'],['討論模式',t.discussion?'開啟':'關閉'],['AI 審查',t.review?'開啟':'關閉'],['GitHub 備份',t.backup?(t.github_url?'已有備份連結':'已啟用，尚無備份連結'):'關閉'],['租約到期',dateText(t.lease_until)],['預定接續',dateText(t.resume_at)]]){const box=document.createElement('div'),dt=document.createElement('dt'),dd=document.createElement('dd');dt.textContent=label;dd.textContent=value;box.append(dt,dd);$('taskOverview').append(box)}
   $('taskHealth').textContent=taskHealth(t);
 }
 function renderFlow(t){
@@ -957,7 +961,7 @@ async function refresh(){
     if(selected)await show(selected,false);
   }catch(e){msg(e)}finally{refreshing=false}
 }
-const eventLabels={created:'Queued · 已排隊',backup:'GitHub 備份',closed:'對話已關閉',start:'執行開始',progress:'階段進度',finished:'回合／任務完成',error:'執行錯誤',result:'回合結果',diagnostic:'診斷訊息',raw:'原始訊息',comment:'補充要求',heartbeat:'連線維持',environment:'執行環境',approved:'確認交付',canceled:'已取消',resume:'要求接續'};
+const eventLabels={command:'回合模式',created:'Queued · 已排隊',backup:'GitHub 備份',closed:'對話已關閉',start:'執行開始',progress:'階段進度',finished:'回合／任務完成',error:'執行錯誤',result:'回合結果',diagnostic:'診斷訊息',raw:'原始訊息',comment:'補充要求',heartbeat:'連線維持',environment:'執行環境',approved:'確認交付',canceled:'已取消',resume:'要求接續'};
 function renderEvent(event){
   const row=document.createElement('div');row.className='event-row';
   const head=document.createElement('div');head.className='event-row-head';
@@ -1006,9 +1010,9 @@ async function show(id,reset=true){
       const c=await api('/tasks/'+id+'/conversation');if(selected!==id||generation!==detailGeneration)return;
       const states={opening:'啟動中',open:'對話開啟',closing:'關閉中',closed:'已關閉',interrupted:'對話控制中斷'};
       const runtime={starting:'準備中',idle:'等待你的回覆',running:'AI 執行中',finalizing:'審查／備份中',finalize_failed:'回合整理失敗',interrupt_requested:'正在停止回合',stopped:'已停止'};
-      $('conversationState').textContent=`${states[c.state]||c.state} · ${runtime[c.runtime_state]||c.runtime_state} · tmux ${c.terminal_alive?'已開啟':'未開啟'}${c.error?' · '+c.error:''}`;
+      $('conversationState').textContent=`${states[c.state]||c.state} · ${runtime[c.runtime_state]||c.runtime_state} · tmux ${c.terminal_alive?'已開啟':'未開啟'} · ${c.turn_plan_only?'規劃回合（唯讀）':'執行回合'}${c.error?' · '+c.error:''}`;
       $('attachCommand').textContent=c.attach_command;
-      $('comment').disabled=['closing','closed'].includes(c.state);$('commentForm').querySelector('button').disabled=$('comment').disabled;
+      $('comment').disabled=['closing','closed'].includes(c.state);$('commentForm').querySelector('button.primary').disabled=$('comment').disabled;
       const messages=$('conversationMessages'),signature=JSON.stringify(c.messages);
       if(messages.dataset.signature!==signature){
         const previousScroll=messages.scrollTop;
@@ -1026,7 +1030,7 @@ async function show(id,reset=true){
       if(c.state==='open'&&c.runtime_state==='running')action('停止目前回合','interrupt');
       if(c.state==='interrupted')action('恢復對話','recover');
       if(!['closed','closing'].includes(c.state))action('關閉 tmux／結束對話','close',true);
-    }else{$('comment').disabled=false;$('commentForm').querySelector('button').disabled=false}
+    }else{$('comment').disabled=false;$('commentForm').querySelector('button.primary').disabled=false}
     if(!conversationTask&&!['delivered','failed','canceled'].includes(t.status)){
       const b=document.createElement('button');b.textContent='取消任務';b.className='danger';
       b.onclick=()=>api('/tasks/'+id+'/cancel','POST',{}).then(refresh).catch(msg);$('actions').append(b);
@@ -1053,7 +1057,74 @@ async function show(id,reset=true){
   }catch(e){msg(e)}
 }
 $('loginForm').onsubmit=async e=>{e.preventDefault();try{await api('/login','POST',{username:$('username').value,password:$('password').value});$('login').style.display='none';$('app').classList.add('ready');$('password').value='';refresh().then(loadPresets).then(()=>{if(!$('projectsView').hidden)return loadProjects();if(!$('schedulesView').hidden)return loadSchedules();if(!$('settingsView').hidden)return loadSettings()}).catch(msg);quota();loadCodexCatalog()}catch(x){alert(x)}};
-$('commentForm').onsubmit=async e=>{e.preventDefault();if(!selected)return;const id=selected,text=$('comment').value;if(!text.trim())return;try{if(conversationTask){if(!pendingMessage||pendingMessage.task!==id||pendingMessage.text!==text)pendingMessage={task:id,text,client_id:crypto.randomUUID()};await api('/tasks/'+id+'/messages','POST',{text,client_id:pendingMessage.client_id});pendingMessage=null}else{await api('/tasks/'+id+'/comments','POST',{text})}if(selected===id&&$('comment').value===text)$('comment').value='';$('conversationMessages').dataset.followLatest='true';await show(id,false)}catch(x){msg(x)}};
+$('commentForm').onsubmit=async e=>{
+  e.preventDefault();if(!selected)return;
+  const id=selected,text=$('comment').value;if(!text.trim())return;
+  try{
+    const command=/^\/[A-Za-z][A-Za-z0-9_-]*(?=\s|$)/.test(text)||text==='/';
+    if(command||conversationTask){
+      if(!pendingMessage||pendingMessage.task!==id||pendingMessage.text!==text)pendingMessage={task:id,text,client_id:crypto.randomUUID()};
+      let confirmed=false;
+      if(command){
+        const name=text.match(/^\/([^\s]+)/)?.[1].toLowerCase();
+        const catalog=await api('/commands?context=conversation&task_id='+encodeURIComponent(id));
+        const descriptor=catalog.find(c=>c.name===name);
+        if(descriptor?.requires_confirmation){if(!confirm('/'+descriptor.name+'：'+descriptor.description))return;confirmed=true}
+      }
+      const result=await api('/tasks/'+id+(command?'/commands':'/messages'),'POST',{text,client_id:pendingMessage.client_id,...(command?{confirmed}:{})});
+      if(command)slashInputs.comment.feedback.textContent=result.message||(result.plan_only?'/plan 已加入佇列，將以唯讀規劃模式開始新回合。':`指令已處理：/${result.command||text.slice(1).split(/\s/)[0]}`);
+      pendingMessage=null;
+    }else await api('/tasks/'+id+'/comments','POST',{text});
+    if(selected===id&&$('comment').value===text)$('comment').value='';
+    slashInputs.comment.close();$('conversationMessages').dataset.followLatest='true';await show(id,false);
+  }catch(x){msg(x)}
+};
+const slashInputs={};
+function attachSlashMenu(inputId,context){
+  const input=$(inputId),menu=document.createElement('div'),feedback=document.createElement('div');
+  menu.className='slash-menu';menu.id=inputId+'Commands';menu.setAttribute('role','listbox');menu.hidden=true;
+  feedback.className='slash-feedback';feedback.setAttribute('role','status');input.after(menu,feedback);
+  input.setAttribute('aria-controls',menu.id);input.setAttribute('aria-autocomplete','list');input.setAttribute('aria-expanded','false');
+  let items=[],index=0,generation=0;
+  const close=()=>{generation++;menu.hidden=true;input.setAttribute('aria-expanded','false');input.removeAttribute('aria-activedescendant')};
+  const paint=()=>{
+    menu.replaceChildren();items.forEach((item,i)=>{
+      const b=document.createElement('button'),description=document.createElement('small');b.type='button';b.className='slash-option'+(i===index?' active':'');b.id=menu.id+'-'+i;b.setAttribute('role','option');b.setAttribute('aria-selected',String(i===index));b.disabled=!item.available;
+      b.append(document.createTextNode('/'+item.name));description.textContent=item.description+(item.available?'':' · '+item.unavailable_reason);b.append(description);
+      b.onpointerdown=e=>e.preventDefault();b.onclick=()=>apply(i);menu.append(b);
+    });
+    input.setAttribute('aria-activedescendant',menu.id+'-'+index);
+  };
+  const apply=i=>{const item=items[i];if(!item?.available)return;input.value='/'+item.name+' ';close();input.focus();input.dispatchEvent(new Event('input',{bubbles:true}))};
+  const update=async()=>{
+    const query=input.value.match(/^\/([A-Za-z0-9_-]*)$/);
+    const isPlan=/^\/plan(?:\s|$)/i.test(input.value);
+    feedback.textContent=inputId==='taskPrompt'&&isPlan?'規劃模式：送出後只產生計畫；請輸入規劃目標。':'';
+    if(!query){close();return}
+    const request=++generation;
+    try{
+      const url='/commands?context='+context+(context==='conversation'?'&task_id='+encodeURIComponent(selected||''):'&provider='+encodeURIComponent($('provider').value));
+      const catalog=await api(url);if(request!==generation)return;
+      items=catalog.filter(c=>c.name.startsWith(query[1].toLowerCase()));index=Math.max(0,items.findIndex(c=>c.available));
+      if(!items.length){menu.hidden=true;input.setAttribute('aria-expanded','false');feedback.textContent='未知指令 /'+query[1]+'；可用指令：'+catalog.filter(c=>c.available).map(c=>'/'+c.name).join('、');return}
+      menu.hidden=false;input.setAttribute('aria-expanded','true');paint();
+    }catch(error){close();feedback.textContent=String(error)}
+  };
+  input.addEventListener('input',update);
+  input.addEventListener('keydown',e=>{
+    if(e.isComposing)return;
+    if(e.key==='Escape'){e.preventDefault();close();return}
+    if(menu.hidden)return;
+    if(['ArrowUp','ArrowDown'].includes(e.key)){
+      e.preventDefault();const available=items.map((c,i)=>c.available?i:-1).filter(i=>i>=0);if(!available.length)return;
+      const current=available.indexOf(index);index=available[(current+(e.key==='ArrowDown'?1:-1)+available.length)%available.length];paint();
+    }else if(e.key==='Enter'){e.preventDefault();apply(index)}
+  });
+  input.addEventListener('blur',()=>setTimeout(()=>{if(document.activeElement!==input&&!menu.contains(document.activeElement))close()},150));
+  slashInputs[inputId]={close,feedback};
+}
+attachSlashMenu('taskPrompt','create');
+attachSlashMenu('comment','conversation');
 $('latestConversation').onclick=()=>{$('conversationMessages').scrollTop=$('conversationMessages').scrollHeight};
 $('copyAttach').onclick=()=>navigator.clipboard.writeText($('attachCommand').textContent).then(()=>msg('接手指令已複製')).catch(msg);
 $('approveDevice').onclick=async()=>{try{await api('/device/'+$('deviceCode').value.trim()+'/approve','POST',{});$('deviceCode').value='';msg('CLI 已核准')}catch(e){msg(e)}};

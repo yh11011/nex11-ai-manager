@@ -33,8 +33,9 @@ class ConversationTests(unittest.TestCase):
         controller.task['thread_codex'] = 'thread-1'
         with db.connect() as conn:
             conn.execute('UPDATE tasks SET thread_codex=? WHERE id=?', ('thread-1', task['id']))
-        chat.set_state(task['id'], state='open', runtime_state='idle')
+        chat.set_state(task['id'], state='open', runtime_state='idle', controller_protocol=2)
         controller.rpc = mock.Mock()
+        controller.execution_model = 'test-model'
         return controller
 
     def test_initial_message_and_batch_claim_are_separate(self):
@@ -221,6 +222,16 @@ class ConversationTests(unittest.TestCase):
         self.assertEqual(len(db.many("SELECT * FROM conversation_messages WHERE role='assistant'")), 1)
         self.assertEqual(len(db.many("SELECT * FROM events WHERE kind='progress'")), 1)
         self.assertEqual(db.one('SELECT output FROM tasks')['output'], 'OK')
+
+    def test_reconnected_controller_keeps_progress_deduplication(self):
+        task = self.task()
+        controller = self.controller(task)
+        event = {'method': 'item/completed', 'params': {'threadId': 'thread-1', 'turnId': 'round',
+                 'item': {'id': 'progress', 'type': 'agentMessage', 'text': '[進度:驗證] 測試完成'}}}
+        controller.notify(event)
+        reconnected = chat.Controller(task['id'])
+        reconnected.notify(event)
+        self.assertEqual(db.progress_messages(task['id']), ['驗證：測試完成'])
 
     def test_review_does_not_replace_conversation_thread(self):
         task = self.task()

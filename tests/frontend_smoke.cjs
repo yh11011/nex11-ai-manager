@@ -15,10 +15,21 @@ function expect(locator){
  const tasks=[task,{...task,id:'b123',title:'正在改善控制台',status:'running',interactive:false},{...task,id:'c123',title:'準備新增功能',status:'queued'},{...task,id:'d123',title:'驗證部署失敗',status:'failed',error:'失敗原因',output:'部分成果'}];
  let messages=Array.from({length:20},(_,i)=>({id:i,client_id:'message-'+i,role:i%2?'assistant':'user',text:'既有對話內容\n'.repeat(7),state:'received',created_at:now-i,turn_id:'first'}));
  let round=1,events=[{id:1,kind:'created',message:'任務已排隊',created_at:now-1000},{id:2,kind:'start',message:'AI 開始',created_at:now-999},{id:3,kind:'progress',message:'驗證：測試成功',created_at:now-1},{id:4,kind:'finished',message:'本回合完成',created_at:now}];
+ const commandCatalog=[{name:'plan',description:'只產生執行計畫，不修改程式',available:true,requires_confirmation:false},{name:'status',description:'查詢任務狀態',available:true,requires_confirmation:false},{name:'help',description:'列出指令',available:true,requires_confirmation:false}];
  const draft={id:'project1',title:'整理股票代理文件',idea:'整理文件',status:'draft',jobs:[],plan:'',review_round:0};
  await page.route('**/ai/api/**',async route=>{
    const req=route.request(),path=new URL(req.url()).pathname.replace('/ai/api','');let value=[];
-   if(path==='/me')value={username:'yh'};
+   if(path==='/commands')value=commandCatalog.map(c=>({...c,available:c.name==='plan'||new URL(req.url()).searchParams.get('context')==='conversation'}));
+   else if(path==='/tasks/a123/commands'){
+     const data=req.postDataJSON(),name=data.text.trim().split(/\s/)[0];
+     if(name==='/foo'){await route.fulfill({status:400,json:{detail:'未知指令 /foo；可用指令：/plan、/status、/help'}});return}
+     if(name==='/status')value={command:'status',message:'真實狀態：'+task.status};
+     else if(name==='/help')value={command:'help',message:'/plan、/status、/help'};
+     else {round++;task.status='running';task.phase='plan';messages.push({id:messages.length,client_id:data.client_id,role:'user',text:data.text,state:'submitted',created_at:now});value={command:'plan',plan_only:1,state:'queued'};
+       setTimeout(()=>{task.status='waiting_input';task.output='規劃結果 '+round;messages.push({id:messages.length,client_id:'plan-answer-'+round,role:'assistant',text:task.output,state:'received',created_at:now})},300);
+     }
+   }
+   else if(path==='/me')value={username:'yh'};
    else if(path==='/tasks')value=tasks;
    else if(path==='/machines')value=[{name:'vps',last_seen:now},{name:'windows',last_seen:now-1000,disabled:false}];
    else if(path==='/projects')value=[draft];
@@ -28,9 +39,9 @@ function expect(locator){
    else if(path==='/quota')value={available:false,error:'test'};
    else if(path==='/tasks/a123')value=task;
    else if(path==='/tasks/a123/events'){const after=Number(new URL(req.url()).searchParams.get('after'));value=events.filter(e=>e.id>after)}
-   else if(path==='/tasks/a123/conversation')value={state:'open',runtime_state:task.status==='running'?'running':'idle',messages,attach_command:'tmux attach',terminal_alive:true};
+   else if(path==='/tasks/a123/conversation')value={state:'open',runtime_state:task.status==='running'?'running':'idle',messages,turn_plan_only:task.phase==='plan',attach_command:'tmux attach',terminal_alive:true};
    else if(path==='/tasks/a123/messages'){
-      const data=req.postDataJSON();round++;task.status='running';messages.push({id:messages.length,client_id:data.client_id,role:'user',text:data.text,state:'submitted',created_at:now});value={state:'submitted'};
+      const data=req.postDataJSON();round++;task.status='running';task.phase='work';messages.push({id:messages.length,client_id:data.client_id,role:'user',text:data.text,state:'submitted',created_at:now});value={state:'submitted'};
       setTimeout(()=>{task.status='waiting_input';task.output='後續結果 '+round;messages.push({id:messages.length,client_id:'answer-'+round,role:'assistant',text:task.output,state:'received',created_at:now});events.push({id:events.length+1,kind:'finished',message:task.output,created_at:now})},300);
    }
    else if(path==='/tasks/d123')value=tasks[3];
@@ -44,6 +55,16 @@ function expect(locator){
  await expect(page.locator('#taskCategories')).toContainText('修正後續對話回傳');
  await expect(page.locator('#taskCategories')).not.toContainText('/tmp/demo');
  await page.screenshot({path:'/tmp/ai-manager-dashboard-desktop.png',fullPage:true});
+ await page.locator('#navCreate').click();await page.locator('#chooseTask').click();
+ await page.locator('#taskPrompt').fill('/');
+ await expect(page.locator('#taskPromptCommands')).toBeVisible();
+ await expect(page.locator('#taskPromptCommands')).toContainText('只產生執行計畫');
+ await page.locator('#taskPrompt').press('ArrowDown');await page.locator('#taskPrompt').press('ArrowUp');await page.locator('#taskPrompt').press('Enter');
+ if(await page.locator('#taskPrompt').inputValue()!=='/plan ')throw Error('create command keyboard selection failed');
+ await page.locator('#taskPrompt').fill('/foo');await expect(page.locator('#taskPrompt').locator('..')).toContainText('未知指令 /foo');
+ await page.locator('#taskPrompt').fill('檢查 https://example.com/a/b 與 /tmp/repo');
+ if(await page.locator('#taskPromptCommands').isVisible())throw Error('normal slash text opened command menu');
+ await page.locator('#navTasks').click();
  await page.locator('#taskCategories button').filter({hasText:'修正後續對話回傳'}).click();
  await expect(page.locator('#conversationPanel')).toBeVisible();
  await expect(page.locator('#taskOverview')).toContainText('Attempts');
@@ -56,12 +77,39 @@ function expect(locator){
  if(!preserved)throw Error('reading position lost on new message');
  for(const n of [2,3]){
    await page.locator('#comment').fill('追加訊息 '+n);
-   await page.locator('#commentForm button').click();
+   await page.locator('#commentForm button.primary').click();
    await expect(page.locator('#conversationMessages')).toContainText('後續結果 '+n,{timeout:12000});
    await expect(page.locator('#output')).toHaveText('後續結果 '+n);
    const atBottom=await page.locator('#conversationMessages').evaluate(el=>el.scrollHeight-el.scrollTop-el.clientHeight<3);
    if(!atBottom)throw Error('new reply not brought into view');
  }
+ await page.locator('#comment').fill('/');await expect(page.locator('#commentCommands')).toBeVisible();
+ await page.locator('#comment').press('ArrowDown');await page.locator('#comment').press('Enter');
+ if(await page.locator('#comment').inputValue()!=='/status ')throw Error('conversation keyboard selection failed');
+ await page.locator('#commentForm button.primary').click();
+ await expect(page.locator('#commentForm')).toContainText('真實狀態：waiting_input');
+ await page.locator('#comment').fill('/');await expect(page.locator('#commentCommands')).toBeVisible();
+ await page.locator('#comment').press('Escape');
+ if(await page.locator('#commentCommands').isVisible())throw Error('Escape failed to close menu');
+ for(const [text,number] of [['/plan',4],['/plan 重構登入流程',5]]){
+   await page.locator('#comment').fill(text);await page.locator('#commentForm button.primary').click();
+   await expect(page.locator('#conversationMessages')).toContainText('規劃結果 '+number,{timeout:12000});
+   await expect(page.locator('#output')).toHaveText('規劃結果 '+number);
+   await expect(page.locator('#conversationState')).toContainText('規劃回合（唯讀）');
+ }
+ const before=messages.length;
+ await page.locator('#comment').fill('/foo');await page.locator('#commentForm button.primary').click();
+ await expect(page.locator('#error')).toContainText('未知指令 /foo');
+ if(messages.length!==before)throw Error('unknown command was sent as ordinary message');
+ await page.locator('#comment').fill('/tmp/repo');await page.locator('#commentForm button.primary').click();
+ if(!messages.some(m=>m.text==='/tmp/repo'))throw Error('leading path not accepted as ordinary text');
+ await page.setViewportSize({width:390,height:844});
+ await page.locator('#comment').fill('/');await expect(page.locator('#commentCommands')).toBeVisible();
+ await page.locator('#commentCommands button').filter({hasText:'/plan'}).click();
+ if(await page.locator('#comment').inputValue()!=='/plan ')throw Error('touch command selection failed');
+ if(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth))throw Error('mobile slash menu overflow');
+ await page.screenshot({path:'/tmp/ai-manager-slash-mobile.png',fullPage:true});
+ await page.setViewportSize({width:1440,height:1000});
  await page.screenshot({path:'/tmp/ai-manager-conversation-desktop.png',fullPage:true});
  await page.locator('#navTasks').click();
  await expect(page.locator('#dashboardView')).toBeVisible();
@@ -75,6 +123,6 @@ function expect(locator){
  await page.screenshot({path:'/tmp/ai-manager-dashboard-mobile.png',fullPage:true});
  if(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth))throw Error('mobile horizontal overflow');
  if(errors.length)throw Error(errors.join('\n'));
- console.log('PASS: desktop/mobile dashboard, draft navigation, timeline, separate output/error, first result → two followups → live polling and visible latest replies; no JS exceptions');
+ console.log('PASS: desktop/mobile dashboard, draft navigation, timeline, separate output/error, first result → two followups → /plan rounds; slash menu, keyboard/mouse/Escape, unknown commands and regular slashes; no JS exceptions');
  await browser.close();
 })().catch(e=>{console.error(e);process.exit(1)});
