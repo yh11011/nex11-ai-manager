@@ -36,6 +36,7 @@ def init():
         CREATE TABLE IF NOT EXISTS tasks (
           id TEXT PRIMARY KEY, title TEXT NOT NULL, prompt TEXT NOT NULL,
           machine TEXT NOT NULL, provider TEXT NOT NULL,
+          codex_model TEXT, codex_effort TEXT, agy_model TEXT, agy_effort TEXT,
           cwd TEXT NOT NULL, discussion INTEGER NOT NULL DEFAULT 0,
           review INTEGER NOT NULL DEFAULT 0, backup INTEGER NOT NULL DEFAULT 1,
           status TEXT NOT NULL DEFAULT 'queued', phase TEXT NOT NULL DEFAULT 'work',
@@ -64,7 +65,48 @@ def init():
           token_hash TEXT PRIMARY KEY, created_at INTEGER NOT NULL,
           revoked INTEGER NOT NULL DEFAULT 0
         );
+        CREATE TABLE IF NOT EXISTS ai_presets (
+          id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE, provider TEXT NOT NULL,
+          codex_model TEXT, codex_effort TEXT, agy_model TEXT, agy_effort TEXT,
+          machine TEXT NOT NULL, cwd TEXT NOT NULL,
+          review INTEGER NOT NULL DEFAULT 0, backup INTEGER NOT NULL DEFAULT 1,
+          is_default INTEGER NOT NULL DEFAULT 0,
+          created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+        );
+        CREATE UNIQUE INDEX IF NOT EXISTS ai_presets_one_default
+          ON ai_presets(is_default) WHERE is_default=1;
+        CREATE TABLE IF NOT EXISTS projects (
+          id TEXT PRIMARY KEY, title TEXT NOT NULL, idea TEXT NOT NULL,
+          status TEXT NOT NULL DEFAULT 'draft', machine TEXT, cwd TEXT,
+          simple_preset_id TEXT, difficult_preset_id TEXT,
+          plan TEXT NOT NULL DEFAULT '', review_round INTEGER NOT NULL DEFAULT 0,
+          created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS project_jobs (
+          project_id TEXT NOT NULL, task_id TEXT NOT NULL UNIQUE,
+          role TEXT NOT NULL, ordinal INTEGER NOT NULL DEFAULT 0,
+          PRIMARY KEY(project_id,task_id)
+        );
+        CREATE TABLE IF NOT EXISTS project_steps (
+          project_id TEXT NOT NULL, ordinal INTEGER NOT NULL,
+          description TEXT NOT NULL, difficulty TEXT NOT NULL,
+          task_id TEXT UNIQUE, PRIMARY KEY(project_id,ordinal)
+        );
+        CREATE TABLE IF NOT EXISTS schedules (
+          id TEXT PRIMARY KEY, title TEXT NOT NULL, prompt TEXT NOT NULL,
+          cron TEXT NOT NULL, timezone TEXT NOT NULL, preset_id TEXT NOT NULL,
+          enabled INTEGER NOT NULL DEFAULT 1, next_at INTEGER NOT NULL,
+          created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS schedule_runs (
+          schedule_id TEXT NOT NULL, due_at INTEGER NOT NULL, task_id TEXT NOT NULL,
+          PRIMARY KEY(schedule_id,due_at)
+        );
         """)
+        columns = {row["name"] for row in db.execute("PRAGMA table_info(tasks)")}
+        for name in ("codex_model", "codex_effort", "agy_model", "agy_effort", "plan_only"):
+            if name not in columns:
+                db.execute(f"ALTER TABLE tasks ADD COLUMN {name} {'INTEGER NOT NULL DEFAULT 0' if name == 'plan_only' else 'TEXT'}")
 
 
 def now():
@@ -88,16 +130,53 @@ def event(task_id, kind, message):
                    (task_id, kind, message[:40000], now()))
 
 
-def create_task(title, prompt, machine, provider, cwd, discussion=False, review=False, backup=True):
+def create_task(title, prompt, machine, provider, cwd, discussion=False, review=False, backup=True,
+                codex_model=None, codex_effort=None, agy_model=None, agy_effort=None,
+                plan_only=False):
     task_id = secrets.token_hex(8)
     ts = now()
     with connect() as db:
-        db.execute("""INSERT INTO tasks(id,title,prompt,machine,provider,cwd,discussion,review,backup,created_at,updated_at)
-                      VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
-                   (task_id, title, prompt, machine, provider, cwd, int(discussion), int(review), int(backup), ts, ts))
+        db.execute("""INSERT INTO tasks(id,title,prompt,machine,provider,cwd,discussion,review,backup,
+                      codex_model,codex_effort,agy_model,agy_effort,plan_only,created_at,updated_at)
+                      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                   (task_id, title, prompt, machine, provider, cwd, int(discussion), int(review), int(backup),
+                    codex_model, codex_effort, agy_model, agy_effort, int(plan_only), ts, ts))
         db.execute("INSERT INTO events(task_id,kind,message,created_at) VALUES(?,?,?,?)",
                    (task_id, "created", "任務已排隊", ts))
     return one("SELECT * FROM tasks WHERE id=?", (task_id,))
+
+
+def list_ai_presets():
+    return many("SELECT * FROM ai_presets ORDER BY is_default DESC, name COLLATE NOCASE")
+
+
+def save_ai_preset(name, provider, machine, cwd, codex_model=None, codex_effort=None,
+                   agy_model=None, agy_effort=None, review=False, backup=True,
+                   is_default=False, preset_id=None):
+    preset_id = preset_id or secrets.token_hex(8)
+    ts = now()
+    with connect() as db:
+        if is_default:
+            db.execute("UPDATE ai_presets SET is_default=0 WHERE is_default=1")
+        if db.execute("SELECT 1 FROM ai_presets WHERE id=?", (preset_id,)).fetchone():
+            db.execute("""UPDATE ai_presets SET name=?,provider=?,codex_model=?,codex_effort=?,
+                          agy_model=?,agy_effort=?,machine=?,cwd=?,review=?,backup=?,
+                          is_default=?,updated_at=? WHERE id=?""",
+                       (name, provider, codex_model, codex_effort, agy_model, agy_effort,
+                        machine, cwd, int(review), int(backup), int(is_default), ts, preset_id))
+        else:
+            db.execute("""INSERT INTO ai_presets(id,name,provider,codex_model,codex_effort,
+                          agy_model,agy_effort,machine,cwd,review,backup,is_default,created_at,updated_at)
+                          VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                       (preset_id, name, provider, codex_model, codex_effort,
+                        agy_model, agy_effort, machine, cwd, int(review), int(backup),
+                        int(is_default), ts, ts))
+    return one("SELECT * FROM ai_presets WHERE id=?", (preset_id,))
+
+
+def delete_ai_preset(preset_id):
+    with connect() as db:
+        return db.execute("DELETE FROM ai_presets WHERE id=?", (preset_id,)).rowcount > 0
 
 
 def update(task_id, expected_version, **fields):

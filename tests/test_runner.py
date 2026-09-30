@@ -2,14 +2,22 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 os.environ["AI_MANAGER_DATA"] = tempfile.mkdtemp(prefix="ai-runner-test-")
 
 import db
 import runner
+import agent
 
 
 class RunnerTests(unittest.TestCase):
+    def test_codex_progress_reports_cli_milestones_without_exposing_commands(self):
+        item = {"type": "item.started", "item": {"type": "command_execution", "command": "secret"}}
+        self.assertEqual(runner.codex_progress(item), "執行命令中")
+        self.assertNotIn("secret", runner.codex_progress(item))
+        self.assertIsNone(runner.codex_progress({"type": "item.completed", "item": {"type": "agent_message"}}))
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.work = Path(self.temp.name)
@@ -23,6 +31,8 @@ class RunnerTests(unittest.TestCase):
         codex = self.bin / "codex"
         codex.write_text("#!/usr/bin/env python3\nimport json,sys\nsys.stdin.read()\n"
             "print(json.dumps({'type':'thread.started','thread_id':'thread-test'}))\n"
+            "print(json.dumps({'type':'item.started','item':{'type':'command_execution','command':'echo secret'}}))\n"
+            "print(json.dumps({'type':'item.completed','item':{'type':'command_execution','status':'completed'}}))\n"
             "print(json.dumps({'type':'item.completed','item':{'type':'agent_message','text':'Verified result'}}))\n"
             "print(json.dumps({'type':'turn.completed'}))\n")
         codex.chmod(0o755)
@@ -48,6 +58,8 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(result["status"], "delivered")
         self.assertEqual(result["thread_codex"], "thread-test")
         self.assertIn("Verified result", result["output"])
+        progress = db.many("SELECT message FROM events WHERE task_id=? AND kind='progress'", (task["id"],))
+        self.assertEqual([item["message"] for item in progress], ["執行命令中", "執行命令完成"])
 
     def test_dual_discussion_reaches_both_agents_and_persists_phases(self):
         task = db.create_task("Discuss", "Compare", "vps", "both", str(self.work), discussion=True, backup=False)
@@ -59,6 +71,52 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(result["thread_agy"], "agy-test")
         self.assertIn("Antigravity response", result["output"])
         self.assertIn("Codex response", result["output"])
+
+    def test_project_planning_discussion_never_requests_execution(self):
+        task = db.create_task("Plan", "Investigate", "vps", "both", str(self.work),
+                              discussion=True, backup=False, plan_only=True)
+        db.claim("vps", f"runner:{task['id']}")
+        prompts = []
+
+        def fake_ai(task_id, provider, prompt, cwd, thread_id=None):
+            prompts.append(prompt)
+            return "Plan result", f"{provider}-thread"
+
+        with mock.patch.object(runner, "run_ai", side_effect=fake_ai):
+            runner.execute(task["id"])
+        self.assertEqual(len(prompts), 5)
+        self.assertTrue(all("Do not modify files or perform external write operations" in prompt for prompt in prompts))
+        self.assertIn("Produce the final feasible plan only", prompts[-1])
+        self.assertNotIn("Then execute the task", prompts[-1])
+        self.assertEqual(db.one("SELECT status FROM tasks WHERE id=?", (task["id"],))["status"], "delivered")
+
+    def test_selected_settings_reach_cli_for_new_and_resumed_turns(self):
+        task = db.create_task("Configured", "Inspect", "vps", "codex", str(self.work),
+                              backup=False, codex_model="gpt-6-sol", codex_effort="high")
+        db.claim("vps", f"runner:{task['id']}")
+        with mock.patch.object(runner, "cli_command", wraps=runner.cli_command) as command:
+            runner.execute(task["id"])
+        command.assert_called_with("codex", str(self.work), None, "gpt-6-sol", "high")
+        new_command = runner.cli_command("codex", str(self.work), None, "gpt-6-sol", "high")
+        resumed = runner.cli_command("codex", str(self.work), "thread-test", "gpt-6-sol", "high")
+        for args in (new_command, resumed):
+            self.assertEqual(args[args.index("--model") + 1], "gpt-6-sol")
+            self.assertEqual(args[args.index("--config") + 1], 'model_reasoning_effort="high"')
+        self.assertIn("thread-test", resumed)
+        agy = runner.cli_command("agy", str(self.work), "agy-test", "gemini-3.8-flash-high", "low")
+        self.assertEqual(agy[agy.index("--model") + 1], "gemini-3.8-flash-high")
+        self.assertEqual(agy[agy.index("--effort") + 1], "low")
+        self.assertEqual(agy[agy.index("--conversation") + 1], "agy-test")
+
+    def test_windows_agent_passes_selected_antigravity_settings(self):
+        task = db.create_task("Windows", "Inspect", "windows", "agy", str(self.work),
+                              backup=False, agy_model="gemini-3.8-flash-high", agy_effort="low")
+        with mock.patch.object(agent, "api", return_value={"status": "running"}), \
+             mock.patch.object(agent, "event"), mock.patch.object(agent, "progress"), \
+             mock.patch.object(agent, "cli_command", wraps=runner.cli_command) as command:
+            result, thread = agent.run_one(task, "agy", "Inspect")
+        command.assert_called_with("agy", str(self.work), None, "gemini-3.8-flash-high", "low")
+        self.assertEqual((result, thread), ("Agy evidence", "agy-test"))
 
 
 if __name__ == "__main__":

@@ -21,6 +21,10 @@ def main():
     create.add_argument("prompt")
     create.add_argument("--machine", default="vps")
     create.add_argument("--ai", choices=["codex", "agy", "both"], default="codex")
+    create.add_argument("--codex-model", help="Codex model ID, e.g. gpt-6-sol")
+    create.add_argument("--codex-effort", choices=["none", "low", "medium", "high", "xhigh", "max"])
+    create.add_argument("--agy-model", help="Antigravity model ID")
+    create.add_argument("--agy-effort", choices=["low", "medium", "high", "max"])
     create.add_argument("--cwd", required=True)
     create.add_argument("--discussion", action="store_true")
     create.add_argument("--review", action="store_true")
@@ -58,6 +62,8 @@ def main():
     if args.command == "create":
         result = request("POST", "/ai/api/tasks", {"title": args.title, "prompt": args.prompt,
             "machine": args.machine, "provider": args.ai, "cwd": args.cwd,
+            "codex_model": args.codex_model, "codex_effort": args.codex_effort,
+            "agy_model": args.agy_model, "agy_effort": args.agy_effort,
             "discussion": args.discussion or args.ai == "both", "review": args.review,
             "backup": not args.no_backup}, base=base)
     elif args.command == "list":

@@ -8,7 +8,7 @@ import threading
 import time
 
 
-def read(timeout=12):
+def request(method, params=None, timeout=12):
     proc = subprocess.Popen(["codex", "app-server", "--listen", "stdio://"],
                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                             text=True, bufsize=1)
@@ -23,31 +23,62 @@ def read(timeout=12):
 
     threading.Thread(target=reader, daemon=True).start()
     try:
-        requests = [
-            {"id": 1, "method": "initialize", "params": {"clientInfo": {"name": "ai_manager", "title": "AI Manager", "version": "0.1.0"}}},
-            {"method": "initialized", "params": {}},
-            {"id": 2, "method": "account/rateLimits/read", "params": {}},
-        ]
-        for item in requests:
-            proc.stdin.write(json.dumps(item) + "\n")
-        proc.stdin.flush()
         deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            try:
-                message = messages.get(timeout=max(.1, deadline - time.monotonic()))
-            except queue.Empty:
-                break
-            if message.get("id") == 2:
-                if "error" in message:
-                    raise RuntimeError(str(message["error"]))
-                return message.get("result", {})
-        raise TimeoutError("Codex quota query timed out")
+
+        def send(item):
+            proc.stdin.write(json.dumps(item) + "\n")
+            proc.stdin.flush()
+
+        def receive(request_id):
+            while time.monotonic() < deadline:
+                try:
+                    message = messages.get(timeout=max(.1, deadline - time.monotonic()))
+                except queue.Empty:
+                    break
+                if message.get("id") == request_id:
+                    if "error" in message:
+                        raise RuntimeError(str(message["error"]))
+                    return message.get("result", {})
+            raise TimeoutError(f"Codex {method} query timed out")
+
+        send({"id": 1, "method": "initialize", "params": {
+            "clientInfo": {"name": "ai_manager", "title": "AI Manager", "version": "0.1.0"}}})
+        receive(1)
+        send({"method": "initialized", "params": {}})
+        send({"id": 2, "method": method, "params": params or {}})
+        return receive(2)
     finally:
         proc.terminate()
         try:
             proc.wait(timeout=2)
         except subprocess.TimeoutExpired:
             proc.kill()
+
+
+def read(timeout=12):
+    return request("account/rateLimits/read", timeout=timeout)
+
+
+def models(timeout=12):
+    items = []
+    cursor = None
+    seen = set()
+    deadline = time.monotonic() + timeout
+    while True:
+        params = {"limit": 100, "includeHidden": False}
+        if cursor:
+            params["cursor"] = cursor
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("Codex model/list query timed out")
+        result = request("model/list", params, timeout=remaining)
+        items.extend(result.get("data") or [])
+        cursor = result.get("nextCursor")
+        if not cursor:
+            return items
+        if cursor in seen:
+            raise RuntimeError("Codex model/list returned a repeated cursor")
+        seen.add(cursor)
 
 
 def next_reset(report):

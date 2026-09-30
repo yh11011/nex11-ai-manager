@@ -12,7 +12,7 @@ import time
 from pathlib import Path
 
 from client import CONFIG_DIR, config, request, save
-from runner import cli_command
+from runner import cli_command, codex_progress
 import backup
 import environment
 
@@ -33,7 +33,8 @@ def progress(task_id, **fields):
 def run_one(task, provider, prompt, thread=None):
     task_id = task["id"]
     cwd = task["cwd"]
-    command = cli_command(provider, cwd, thread)
+    command = cli_command(provider, cwd, thread,
+                          task.get(f"{provider}_model"), task.get(f"{provider}_effort"))
     event(task_id, "start", f"啟動 {provider}；工作目錄：{cwd}")
     proc = subprocess.Popen(command, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                             stderr=subprocess.PIPE, text=True, bufsize=1)
@@ -68,6 +69,9 @@ def run_one(task, provider, prompt, thread=None):
                 try:
                     item = json.loads(line)
                     if provider == "codex":
+                        progress_message = codex_progress(item)
+                        if progress_message:
+                            event(task_id, "progress", progress_message)
                         thread = item.get("thread_id") or thread
                         if item.get("type") == "item.completed" and item.get("item", {}).get("type") == "agent_message":
                             output.append(item["item"].get("text", ""))
@@ -123,6 +127,8 @@ def perform(task):
     prompt = (f"Task ID: {task_id}\n{task['prompt']}\nLater user updates:\n{changes or '(none)'}\n"
               f"Shared AGENTS.md rules: {rule_paths}\nShared project skills: {skill_names}\n"
               "Inspect actual state before acting. Avoid repeating external operations.")
+    if task.get("plan_only"):
+        prompt += " Do not modify files or perform external write operations."
     phase = task["phase"]
     output = task["output"]
     if task["discussion"] and phase == "work":
@@ -150,8 +156,10 @@ def perform(task):
         progress(task_id, output=output, phase="synthesis")
         phase = "synthesis"
     if task["discussion"] and phase == "synthesis":
+        final_instruction = ("Produce the final feasible plan only; do not edit files." if task.get("plan_only") else
+                             "Then execute and test.")
         result, _ = run_one(task, "codex", prompt + "\nCompare both views, verify disagreements, "
-                            "then execute and test. Discussion:\n" + output, task["thread_codex"])
+                            + final_instruction + " Discussion:\n" + output, task["thread_codex"])
         output += "\n\nDecision and execution:\n" + result
         progress(task_id, output=output, phase="review")
         phase = "review"

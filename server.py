@@ -4,8 +4,10 @@ from __future__ import annotations
 import hashlib
 import os
 import secrets
+import sqlite3
 import time
 from pathlib import Path
+from threading import Lock
 
 import httpx
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
@@ -15,12 +17,15 @@ from pydantic import BaseModel, Field
 
 import db
 import quota
+import workflows
 
 app = FastAPI(title="AI Task Manager", docs_url=None, redoc_url=None)
 STATIC = Path(__file__).parent / "static"
 OWNER_ID = int(os.environ.get("AI_MANAGER_OWNER_SUB", "1"))
 AUTH_URL = os.environ.get("AI_MANAGER_AUTH_URL", "http://127.0.0.1:615")
 JWT_SECRET = os.environ.get("JWT_SECRET_KEY", "")
+_model_cache = {"expires_at": 0, "models": []}
+_model_lock = Lock()
 
 
 @app.on_event("startup")
@@ -111,10 +116,86 @@ class TaskIn(BaseModel):
     prompt: str = Field(min_length=1, max_length=60000)
     machine: str = Field(min_length=1, max_length=80)
     provider: str = Field(pattern="^(codex|agy|both)$")
+    codex_model: str | None = Field(default=None, pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$")
+    codex_effort: str | None = Field(default=None, pattern="^(none|low|medium|high|xhigh|max|ultra)$")
+    agy_model: str | None = Field(default=None, pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$")
+    agy_effort: str | None = Field(default=None, pattern="^(low|medium|high|max)$")
     cwd: str = Field(min_length=1, max_length=1000)
     discussion: bool = False
     review: bool = False
     backup: bool = True
+
+
+class AiPresetIn(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+    provider: str = Field(pattern="^(codex|agy|both)$")
+    codex_model: str | None = Field(default=None, pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$")
+    codex_effort: str | None = Field(default=None, pattern="^(none|low|medium|high|xhigh|max|ultra)$")
+    agy_model: str | None = Field(default=None, pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$")
+    agy_effort: str | None = Field(default=None, pattern="^(low|medium|high|max)$")
+    machine: str = Field(min_length=1, max_length=80)
+    cwd: str = Field(min_length=1, max_length=1000)
+    review: bool = False
+    backup: bool = True
+    is_default: bool = False
+
+
+def validate_ai_settings(codex_model, codex_effort):
+    if codex_model == "gpt-6-astra" and codex_effort == "none":
+        raise HTTPException(400, "GPT-6 Astra does not support none reasoning effort")
+
+
+def validate_destination(machine, cwd):
+    if machine != "vps" and not db.one("SELECT name FROM machines WHERE name=? AND disabled=0", (machine,)):
+        raise HTTPException(400, "Unknown machine")
+    if machine == "vps" and not Path(cwd).is_dir():
+        raise HTTPException(400, "Directory does not exist on VPS")
+
+
+@app.get("/ai/api/presets")
+def ai_presets(_=Depends(owner)):
+    return db.list_ai_presets()
+
+
+@app.post("/ai/api/presets")
+def create_ai_preset(body: AiPresetIn, _=Depends(owner)):
+    validate_ai_settings(body.codex_model, body.codex_effort)
+    validate_destination(body.machine, body.cwd)
+    if not body.name.strip():
+        raise HTTPException(400, "Preset name is required")
+    try:
+        return db.save_ai_preset(body.name.strip(), body.provider, body.machine, body.cwd,
+                                 body.codex_model, body.codex_effort, body.agy_model,
+                                 body.agy_effort, body.review, body.backup, body.is_default)
+    except sqlite3.IntegrityError:
+        raise HTTPException(409, "Preset name already exists")
+
+
+@app.put("/ai/api/presets/{preset_id}")
+def update_ai_preset(preset_id: str, body: AiPresetIn, _=Depends(owner)):
+    if not db.one("SELECT id FROM ai_presets WHERE id=?", (preset_id,)):
+        raise HTTPException(404, "Preset not found")
+    validate_ai_settings(body.codex_model, body.codex_effort)
+    validate_destination(body.machine, body.cwd)
+    if not body.name.strip():
+        raise HTTPException(400, "Preset name is required")
+    try:
+        return db.save_ai_preset(body.name.strip(), body.provider, body.machine, body.cwd,
+                                 body.codex_model, body.codex_effort, body.agy_model,
+                                 body.agy_effort, body.review, body.backup,
+                                 body.is_default, preset_id)
+    except sqlite3.IntegrityError:
+        raise HTTPException(409, "Preset name already exists")
+
+
+@app.delete("/ai/api/presets/{preset_id}")
+def remove_ai_preset(preset_id: str, _=Depends(owner)):
+    if db.one("SELECT 1 FROM projects WHERE status NOT IN ('draft','complete') AND (simple_preset_id=? OR difficult_preset_id=?) LIMIT 1",
+              (preset_id, preset_id)) or db.one("SELECT 1 FROM schedules WHERE enabled=1 AND preset_id=? LIMIT 1", (preset_id,)):
+        raise HTTPException(409, "Preset is used by an active project or schedule")
+    if not db.delete_ai_preset(preset_id):
+        raise HTTPException(404, "Preset not found")
+    return {"ok": True}
 
 
 @app.post("/ai/api/tasks")
@@ -123,12 +204,165 @@ def create_task(body: TaskIn, _=Depends(owner)):
         raise HTTPException(400, "Discussion requires both AIs")
     if body.provider == "both" and not body.discussion:
         raise HTTPException(400, "Both AIs require discussion mode")
-    if body.machine != "vps" and not db.one("SELECT name FROM machines WHERE name=? AND disabled=0", (body.machine,)):
-        raise HTTPException(400, "Unknown machine")
-    if body.machine == "vps" and not Path(body.cwd).is_dir():
-        raise HTTPException(400, "Directory does not exist on VPS")
+    validate_ai_settings(body.codex_model, body.codex_effort)
+    validate_destination(body.machine, body.cwd)
     return db.create_task(body.title, body.prompt, body.machine, body.provider,
-                          body.cwd, body.discussion, body.review, body.backup)
+                          body.cwd, body.discussion, body.review, body.backup,
+                          body.codex_model, body.codex_effort, body.agy_model, body.agy_effort)
+
+
+class QuickTaskIn(BaseModel):
+    prompt: str = Field(min_length=1, max_length=60000)
+    title: str | None = Field(default=None, max_length=180)
+    preset_id: str | None = None
+
+
+@app.post("/ai/api/tasks/from-preset")
+def create_task_from_preset(body: QuickTaskIn, _=Depends(owner)):
+    preset = db.one("SELECT * FROM ai_presets WHERE id=?", (body.preset_id,)) if body.preset_id else \
+             db.one("SELECT * FROM ai_presets WHERE is_default=1")
+    if not preset:
+        raise HTTPException(409, "No default preset is available")
+    prompt = body.prompt.strip()
+    if not prompt:
+        raise HTTPException(400, "Task description is required")
+    title = (body.title or "").strip() or " ".join(prompt.split())[:80]
+    validate_ai_settings(preset["codex_model"], preset["codex_effort"])
+    validate_destination(preset["machine"], preset["cwd"])
+    return db.create_task(title, prompt, preset["machine"], preset["provider"], preset["cwd"],
+                          preset["provider"] == "both", bool(preset["review"]), bool(preset["backup"]),
+                          preset["codex_model"], preset["codex_effort"],
+                          preset["agy_model"], preset["agy_effort"])
+
+
+class DraftIn(BaseModel):
+    title: str = Field(min_length=1, max_length=180)
+    idea: str = Field(min_length=1, max_length=60000)
+
+
+class PublishProjectIn(BaseModel):
+    machine: str = Field(min_length=1, max_length=80)
+    cwd: str = Field(min_length=1, max_length=1000)
+    simple_preset_id: str
+    difficult_preset_id: str
+
+
+class DirectionIn(BaseModel):
+    note: str = Field(min_length=1, max_length=20000)
+
+
+@app.get("/ai/api/projects")
+def projects(_=Depends(owner)):
+    return db.many("SELECT * FROM projects ORDER BY updated_at DESC LIMIT 200")
+
+
+@app.post("/ai/api/projects")
+def new_project(body: DraftIn, _=Depends(owner)):
+    if not body.title.strip() or not body.idea.strip():
+        raise HTTPException(400, "Title and idea are required")
+    return workflows.create_project(body.title.strip(), body.idea.strip())
+
+
+@app.get("/ai/api/projects/{project_id}")
+def get_project(project_id: str, _=Depends(owner)):
+    row = workflows.project(project_id)
+    if not row:
+        raise HTTPException(404, "Project not found")
+    return row
+
+
+@app.put("/ai/api/projects/{project_id}")
+def update_project(project_id: str, body: DraftIn, _=Depends(owner)):
+    if not body.title.strip() or not body.idea.strip():
+        raise HTTPException(400, "Title and idea are required")
+    try:
+        return workflows.edit_draft(project_id, body.title.strip(), body.idea.strip())
+    except ValueError as exc:
+        raise HTTPException(409, str(exc))
+
+
+@app.post("/ai/api/projects/{project_id}/publish")
+def publish_project(project_id: str, body: PublishProjectIn, _=Depends(owner)):
+    validate_destination(body.machine, body.cwd)
+    try:
+        return workflows.publish_project(project_id, body.machine, body.cwd,
+                                         body.simple_preset_id, body.difficult_preset_id)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc))
+
+
+@app.post("/ai/api/projects/{project_id}/approve-direction")
+def approve_project_direction(project_id: str, _=Depends(owner)):
+    try:
+        return workflows.approve_direction(project_id)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc))
+
+
+@app.post("/ai/api/projects/{project_id}/revise-direction")
+def revise_project_direction(project_id: str, body: DirectionIn, _=Depends(owner)):
+    try:
+        return workflows.revise_direction(project_id, body.note)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc))
+
+
+class ProjectResolutionIn(BaseModel):
+    action: str = Field(pattern="^(retry|fix|complete)$")
+    note: str = Field(default="", max_length=20000)
+
+
+@app.post("/ai/api/projects/{project_id}/resolve")
+def resolve_project(project_id: str, body: ProjectResolutionIn, _=Depends(owner)):
+    try:
+        return workflows.resolve_project(project_id, body.action, body.note)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc))
+
+
+class ScheduleIn(BaseModel):
+    title: str = Field(min_length=1, max_length=180)
+    prompt: str = Field(min_length=1, max_length=60000)
+    cron: str = Field(min_length=9, max_length=100)
+    timezone: str = Field(min_length=1, max_length=100)
+    preset_id: str
+
+
+@app.get("/ai/api/schedules")
+def schedules(_=Depends(owner)):
+    return db.many("SELECT * FROM schedules ORDER BY created_at DESC")
+
+
+@app.post("/ai/api/schedules")
+def new_schedule(body: ScheduleIn, _=Depends(owner)):
+    if not body.title.strip() or not body.prompt.strip():
+        raise HTTPException(400, "Title and prompt are required")
+    try:
+        settings = workflows.preset(body.preset_id)
+        validate_destination(settings["machine"], settings["cwd"])
+        return workflows.create_schedule(body.title.strip(), body.prompt.strip(), body.cron,
+                                         body.timezone, body.preset_id)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.get("/ai/api/schedules/{schedule_id}/runs")
+def schedule_runs(schedule_id: str, _=Depends(owner)):
+    if not db.one("SELECT id FROM schedules WHERE id=?", (schedule_id,)):
+        raise HTTPException(404, "Schedule not found")
+    return db.many("""SELECT r.due_at,t.id,t.title,t.status,t.output,t.error FROM schedule_runs r
+                      JOIN tasks t ON t.id=r.task_id WHERE r.schedule_id=? ORDER BY r.due_at DESC LIMIT 100""",
+                   (schedule_id,))
+
+
+@app.post("/ai/api/schedules/{schedule_id}/disable")
+def disable_schedule(schedule_id: str, _=Depends(owner)):
+    with db.connect() as conn:
+        changed = conn.execute("UPDATE schedules SET enabled=0,updated_at=? WHERE id=?",
+                               (db.now(), schedule_id)).rowcount
+    if not changed:
+        raise HTTPException(404, "Schedule not found")
+    return {"ok": True}
 
 
 @app.get("/ai/api/tasks")
@@ -208,6 +442,33 @@ def codex_quota(_=Depends(owner)):
                 report.get("rateLimits"), "reset_at": quota.next_reset(report)}
     except Exception as exc:
         return {"available": False, "checked_at": db.now(), "error": str(exc)}
+
+
+@app.get("/ai/api/codex/models")
+def codex_models(_=Depends(owner)):
+    with _model_lock:
+        if time.monotonic() < _model_cache["expires_at"]:
+            return {"available": True, "models": _model_cache["models"]}
+        try:
+            models = []
+            for item in quota.models():
+                model_id = item.get("model") or item.get("id")
+                if not model_id or item.get("hidden"):
+                    continue
+                models.append({
+                    "id": model_id,
+                    "name": item.get("displayName") or model_id,
+                    "default_effort": item.get("defaultReasoningEffort"),
+                    "efforts": [effort["reasoningEffort"] for effort in
+                                item.get("supportedReasoningEfforts", []) if effort.get("reasoningEffort")],
+                    "is_default": bool(item.get("isDefault")),
+                })
+            if not models:
+                raise RuntimeError("Codex returned no available models")
+            _model_cache.update(models=models, expires_at=time.monotonic() + 300)
+            return {"available": True, "models": models}
+        except Exception as exc:
+            return {"available": False, "models": [], "error": str(exc)}
 
 
 class MachineIn(BaseModel):

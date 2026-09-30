@@ -1,7 +1,9 @@
 import os
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 os.environ["AI_MANAGER_DATA"] = tempfile.mkdtemp(prefix="ai-manager-test-")
 os.environ["JWT_SECRET_KEY"] = "test-only-secret"
@@ -11,6 +13,7 @@ import scheduler
 from jose import jwt
 from fastapi.testclient import TestClient
 from server import app
+import server
 
 
 class TaskStateTests(unittest.TestCase):
@@ -29,6 +32,25 @@ class TaskStateTests(unittest.TestCase):
         db.DATA_DIR = self.old_data
         db.DB_PATH = self.old_db_path
         self.temp.cleanup()
+
+    def test_codex_model_catalog_is_authenticated_cached_and_resilient(self):
+        server._model_cache.update(expires_at=0, models=[])
+        model = {"model": "gpt-6-sol", "displayName": "GPT-6 Sol", "isDefault": True,
+                 "defaultReasoningEffort": "medium", "supportedReasoningEfforts": [
+                     {"reasoningEffort": "low"}, {"reasoningEffort": "medium"}]}
+        self.assertEqual(TestClient(app).get("/ai/api/codex/models").status_code, 401)
+        with mock.patch.object(server.quota, "models", return_value=[model, {"model": "hidden", "hidden": True}]) as query:
+            first = self.client.get("/ai/api/codex/models").json()
+            second = self.client.get("/ai/api/codex/models").json()
+        self.assertEqual(first, second)
+        self.assertEqual(first["models"], [{"id": "gpt-6-sol", "name": "GPT-6 Sol",
+            "default_effort": "medium", "efforts": ["low", "medium"], "is_default": True}])
+        query.assert_called_once()
+        server._model_cache["expires_at"] = 0
+        with mock.patch.object(server.quota, "models", side_effect=TimeoutError("unavailable")):
+            failure = self.client.get("/ai/api/codex/models").json()
+        self.assertFalse(failure["available"])
+        self.assertEqual(failure["models"], [])
 
     def test_owner_only_and_cli_device_flow(self):
         outsider = jwt.encode({"sub": "3", "username": "yy"}, os.environ["JWT_SECRET_KEY"], algorithm="HS256")
@@ -56,6 +78,61 @@ class TaskStateTests(unittest.TestCase):
             self.assertTrue(db.heartbeat(task["id"], f"runner:{task['id']}"))
             db.finish(task["id"], f"runner:{task['id']}", "delivered", "Result")
             self.assertEqual(self.client.get(f"/ai/api/tasks/{task['id']}").json()["output"], "Result")
+
+    def test_model_and_effort_are_saved_and_validated(self):
+        with tempfile.TemporaryDirectory() as cwd:
+            response = self.client.post("/ai/api/tasks", json={
+                "title": "Configured", "prompt": "Work", "machine": "vps", "provider": "both",
+                "cwd": cwd, "discussion": True, "backup": False,
+                "codex_model": "gpt-6-astra", "codex_effort": "high",
+                "agy_model": "gemini-3.8-flash-high", "agy_effort": "low"})
+            self.assertEqual(response.status_code, 200)
+            task = self.client.get(f"/ai/api/tasks/{response.json()['id']}").json()
+            self.assertEqual((task["codex_model"], task["codex_effort"]), ("gpt-6-astra", "high"))
+            self.assertEqual((task["agy_model"], task["agy_effort"]), ("gemini-3.8-flash-high", "low"))
+            ultra = {"title": "Ultra", "prompt": "Work", "machine": "vps", "provider": "codex",
+                     "cwd": cwd, "codex_model": "gpt-6-sol", "codex_effort": "ultra", "backup": False}
+            self.assertEqual(self.client.post("/ai/api/tasks", json=ultra).status_code, 200)
+            invalid = {"title": "Invalid", "prompt": "Work", "machine": "vps",
+                       "provider": "codex", "cwd": cwd, "codex_model": "gpt-6-astra",
+                       "codex_effort": "none"}
+            self.assertEqual(self.client.post("/ai/api/tasks", json=invalid).status_code, 400)
+            invalid["codex_model"] = "bad model"
+            self.assertEqual(self.client.post("/ai/api/tasks", json=invalid).status_code, 422)
+
+    def test_ai_preset_can_publish_description_with_saved_settings(self):
+        with tempfile.TemporaryDirectory() as cwd:
+            settings = {"name": "日常開發", "provider": "codex", "machine": "vps", "cwd": cwd,
+                        "codex_model": "gpt-6-sol", "codex_effort": "high",
+                        "review": True, "backup": False, "is_default": True}
+            created = self.client.post("/ai/api/presets", json=settings)
+            self.assertEqual(created.status_code, 200)
+            preset = created.json()
+            self.assertEqual(self.client.get("/ai/api/presets").json()[0]["id"], preset["id"])
+            published = self.client.post("/ai/api/tasks/from-preset", json={"prompt": "檢查部署流程"})
+            self.assertEqual(published.status_code, 200)
+            task = published.json()
+            self.assertEqual(task["title"], "檢查部署流程")
+            self.assertEqual((task["provider"], task["codex_model"], task["codex_effort"]),
+                             ("codex", "gpt-6-sol", "high"))
+            self.assertEqual((task["cwd"], task["review"], task["backup"]), (cwd, 1, 0))
+            settings["codex_effort"] = "medium"
+            updated = self.client.put(f"/ai/api/presets/{preset['id']}", json=settings)
+            self.assertEqual(updated.status_code, 200)
+            self.assertEqual(updated.json()["codex_effort"], "medium")
+            self.assertEqual(self.client.delete(f"/ai/api/presets/{preset['id']}").status_code, 200)
+            self.assertEqual(self.client.post("/ai/api/tasks/from-preset", json={"prompt": "再試一次"}).status_code, 409)
+
+    def test_existing_task_table_gains_model_columns(self):
+        db.DB_PATH.unlink()
+        with sqlite3.connect(db.DB_PATH) as conn:
+            conn.execute("CREATE TABLE tasks (id TEXT PRIMARY KEY, title TEXT)")
+            conn.execute("INSERT INTO tasks(id,title) VALUES('old','Existing')")
+        db.init()
+        row = db.one("SELECT * FROM tasks WHERE id='old'")
+        self.assertEqual(row["title"], "Existing")
+        for name in ("codex_model", "codex_effort", "agy_model", "agy_effort"):
+            self.assertIsNone(row[name])
 
     def test_waiting_quota_is_due_only_after_reset(self):
         t = db.create_task("Quota", "Wait", "vps", "codex", "/tmp", backup=False)

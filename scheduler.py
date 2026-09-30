@@ -8,6 +8,7 @@ import time
 
 import db
 import quota
+import workflows
 
 
 def unit_active(task_id):
@@ -42,6 +43,8 @@ def launch(task):
 
 def tick():
     reconcile()
+    workflows.advance_projects()
+    workflows.tick_schedules()
     running = db.one("SELECT id FROM tasks WHERE machine='vps' AND status='running' LIMIT 1")
     if running:
         return

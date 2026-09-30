@@ -16,6 +16,26 @@ import backup
 import environment
 
 QUOTA_WORDS = ("rate limit", "rate_limit", "usage limit", "quota exceeded", "额度", "額度")
+CODEX_ITEM_LABELS = {
+    "command_execution": "執行命令", "file_change": "修改檔案", "mcp_tool_call": "呼叫工具",
+    "web_search": "搜尋網路", "plan": "更新計畫",
+}
+
+
+def codex_progress(item):
+    kind = item.get("type")
+    if kind == "turn.started":
+        return "Codex 回合開始"
+    if kind not in {"item.started", "item.completed"}:
+        return None
+    detail = item.get("item") or {}
+    label = CODEX_ITEM_LABELS.get(detail.get("type"))
+    if not label:
+        return None
+    if kind == "item.started":
+        return label + "中"
+    status = detail.get("status")
+    return label + (f"完成（{status}）" if status and status != "completed" else "完成")
 
 
 def append(task_id: str, kind: str, message: str):
@@ -32,26 +52,37 @@ def updated(task_id: str, **fields):
     raise RuntimeError("Task state changed repeatedly")
 
 
-def cli_command(provider: str, cwd: str, thread_id: str | None):
+def cli_command(provider: str, cwd: str, thread_id: str | None,
+                model: str | None = None, effort: str | None = None):
     if provider == "codex":
         if thread_id:
             command = ["codex", "exec", "resume", "--json", "--dangerously-bypass-approvals-and-sandbox"]
         else:
             command = ["codex", "exec", "--json", "--dangerously-bypass-approvals-and-sandbox",
                        "--skip-git-repo-check", "-C", cwd]
+        if model:
+            command += ["--model", model]
+        if effort:
+            command += ["--config", f'model_reasoning_effort="{effort}"']
         if thread_id:
             command += [thread_id]
         command += ["-"]
         return command
     command = ["agy", "--input-format", "stream-json", "--output-format", "stream-json",
                "--dangerously-skip-permissions"]
+    if model:
+        command += ["--model", model]
+    if effort:
+        command += ["--effort", effort]
     if thread_id:
         command += ["--conversation", thread_id]
     return command
 
 
 def run_ai(task_id: str, provider: str, prompt: str, cwd: str, thread_id: str | None = None):
-    command = cli_command(provider, cwd, thread_id)
+    settings = db.one("SELECT codex_model,codex_effort,agy_model,agy_effort FROM tasks WHERE id=?", (task_id,))
+    command = cli_command(provider, cwd, thread_id,
+                          settings[f"{provider}_model"], settings[f"{provider}_effort"])
     if not shutil.which(command[0]):
         raise RuntimeError(f"{command[0]} is not installed")
     append(task_id, "start", f"啟動 {provider}；工作目錄：{cwd}")
@@ -90,6 +121,9 @@ def run_ai(task_id: str, provider: str, prompt: str, cwd: str, thread_id: str | 
                 try:
                     item = json.loads(line)
                     if provider == "codex":
+                        progress_message = codex_progress(item)
+                        if progress_message:
+                            append(task_id, "progress", progress_message)
                         if item.get("type") == "thread.started":
                             thread_id = item.get("thread_id") or thread_id
                             if thread_id:
@@ -133,7 +167,7 @@ def run_ai(task_id: str, provider: str, prompt: str, cwd: str, thread_id: str | 
 
 
 def task_prompt(task_id: str, base: str, extra: str = ""):
-    row = db.one("SELECT cwd FROM tasks WHERE id=?", (task_id,))
+    row = db.one("SELECT cwd,plan_only FROM tasks WHERE id=?", (task_id,))
     shared = environment.manifest(row["cwd"])
     rule_paths = ", ".join(rule["path"] for rule in shared["rules"]) or "none"
     skill_names = ", ".join(skill["name"] for skill in shared["skills"]) or "none"
@@ -143,7 +177,8 @@ def task_prompt(task_id: str, base: str, extra: str = ""):
             f"Later user updates:\n{latest or '(none)'}\n\nShared AGENTS.md rules: {rule_paths}\n"
             f"Shared project skills: {skill_names}\n{extra}\n"
             "Before acting, inspect the actual state and avoid repeating completed external operations. "
-            "Record what was verified and what remains unfinished in your final answer.")
+            "Record what was verified and what remains unfinished in your final answer."
+            + (" Do not modify files or perform external write operations." if row["plan_only"] else ""))
 
 
 def execute(task_id: str, owner: str | None = None):
@@ -199,9 +234,11 @@ def execute(task_id: str, owner: str | None = None):
             phase = "synthesis"
         if task["discussion"] and phase == "synthesis":
             task = db.one("SELECT * FROM tasks WHERE id=?", (task_id,))
+            final_instruction = ("Produce the final feasible plan only; do not edit files." if task["plan_only"] else
+                                 "Then execute the task, verify it, and explain remaining uncertainty.")
             synthesis, _ = run_ai(task_id, "codex", task_prompt(task_id, task["prompt"]) + "\nCompare both analyses. "
                                   "Where they agree, check gaps. Where they differ, use evidence. "
-                                  "Then execute the task, verify it, and explain remaining uncertainty.\n"
+                                  + final_instruction + "\n"
                                   f"Discussion:\n{task['output']}", cwd, task["thread_codex"])
             updated(task_id, output=task["output"] + "\n\nDecision and execution:\n" + synthesis,
                     phase="review")

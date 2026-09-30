@@ -3,6 +3,24 @@
 VPS and Windows task manager for local Codex and Antigravity CLIs. The browser,
 `taskctl`, and machine companions use one persisted task API.
 
+## Project and schedule workflows
+
+The web UI has separate entries for complete projects and recurring tasks. A
+project starts as an editable draft with only a title and idea; drafts never
+enter the execution queue. Publishing chooses a machine, workspace, and two
+AI presets for simple and difficult work. The system researches the idea,
+uses Codex and Antigravity to develop a plan without editing files, and waits
+for direction approval. After approval it breaks the work into ordered steps,
+routes each step through its preset, and has Codex review the result. Review
+issues trigger up to two automatic fix and review rounds. Any unresolved issue
+is shown in the project view for a retry, a new fix direction, or acceptance.
+
+Recurring tasks use five-field Cron expressions and IANA time zones. Each due
+run creates a separate ordinary task linked from the schedule history. Missed
+times after a service outage are skipped, and a schedule does not overlap its
+previous unfinished run. Disable a schedule from the web UI to stop future
+runs. Presets referenced by active projects or schedules cannot be deleted.
+
 ## VPS installation
 
 ```sh
@@ -80,3 +98,16 @@ CLI reports a limit, the task waits until the reported reset time; if the reset
 time is unavailable it rechecks after five minutes. An already running turn
 cannot survive a VPS reboot or a CLI crash, and external side effects need
 inspection before retry.
+
+The web form reads the VPS Codex model catalog through the local app-server
+`model/list` method and offers each model's reported reasoning efforts. The
+catalog is cached for five minutes. Windows machines may have different Codex
+models; select the CLI default or enter a model ID for those machines. If the
+catalog is unavailable, the form keeps these fallback choices and explains the
+query failure. Task activity comes from the existing CLI JSON stream, not from
+app-server turn notifications.
+
+The Settings page manages reusable task presets: provider, model and reasoning
+effort, execution machine and directory, review, and backup. Mark one preset as
+the quick-publish default. Changes apply to newly created tasks; existing tasks
+retain their saved settings.
