@@ -9,6 +9,7 @@ User=ubuntu
 WorkingDirectory=/home/ubuntu/nex11/ai-manager
 EnvironmentFile=/home/ubuntu/nex11/auth/.env
 Environment=AI_MANAGER_DATA=/home/ubuntu/nex11/ai-manager/data
+Environment=PATH=/home/ubuntu/.npm-global/bin:/home/ubuntu/.local/bin:/usr/local/bin:/usr/bin:/bin
 ExecStart=/home/ubuntu/nex11/ai-manager/.venv/bin/uvicorn server:app --host 127.0.0.1 --port 8170
 Restart=always
 RestartSec=3
