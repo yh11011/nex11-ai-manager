@@ -9,6 +9,12 @@
 - 使用 unittest、TestClient、mock 及暫存資料庫；AI_MANAGER_DATA 不得指向正式資料做測試。
 - 備份範圍變更先核對 backup.py 排除規則；認證環境檔、機器 token 與 data/ 不進 Git。
 
+## 桌面任務指派偏好
+
+- 使用者要求在電腦上的 Codex 執行工作時，透過 AI Manager MCP 建立一般任務，指定桌面端機器與該電腦的本機工作目錄，由桌面應用程式自行領取執行。
+- 先用 MCP 查詢機器與工作環境；本機路徑未確認時，不以 VPS 路徑代替或自行假定。MCP 能力不可用時明確回報，不擅自改成直接寫資料庫或啟動臨時監督程序。
+- 不以 VPS 父任務加桌面子工作取代使用者指定的桌面單機任務；跨機器子工作只用於確實需要 VPS 與桌面分段處理的工作。
+
 ## 驗證與交付
 
 `.venv/bin/python -m unittest discover -s tests -v`。指引工具改動執行 `python3 docs/agent-guides/validate.py` 與 `python3 docs/agent-guides/sync.py --check`。
