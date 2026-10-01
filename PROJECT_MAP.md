@@ -15,7 +15,7 @@
 | ChatGPT 自主分工與模型能力 | `workflows.py`、`model_capabilities.py` | `server.py`、`db.py`、`static/index.html` | tests/test_coordination.py、tests/frontend_smoke.cjs |
 | 專案流程與定期任務 | `workflows.py` | `server.py`、`scheduler.py`、`tests/test_workflows.py` | tests/test_workflows.py |
 | 階段進度與重要進展 | `runner.py` 的 `TaskProgress` | `agent.py`、`static/index.html` | tests/test_runner.py、頁面紀錄分流 |
-| Codex 持續對話、訊息佇列與 tmux | `conversations.py` | `conversation_hook.py`、`db.py`、`server.py`、`scheduler.py` | tests/test_conversations.py、tests/conversation_smoke.py --live |
+| Codex 持續對話、即時串流、AI 提問與 tmux | `conversations.py` | `static/chat.js`、`static/chat.css`、`db.py`、`server.py`、`conversation_hook.py`、`docs/CODEX_CHAT.md` | tests/test_chat_stream.py、tests/test_conversations.py、tests/frontend_smoke.cjs、tests/chat_runtime_smoke.py --live |
 | VPS CLI 執行、tmux 並行與 SSH 診斷 | `runner.py`、`terminals.py` | `scheduler.py`、`db.py`、`static/index.html` | tests/test_runner.py、tests/test_parallel.py、tests/parallel_smoke.py --live |
 | 同專案並行隔離與任務分支 | `workspaces.py` | `db.py`、`conversations.py`、`backup.py` | tests/test_parallel.py、tests/parallel_smoke.py --live |
 | Windows 代理 | `agent.py` | `deploy/install-windows.ps1`、`tests/test_runner.py` | tests/test_runner.py |
@@ -34,6 +34,7 @@
 
 每輪修改後核對並新增一筆，最多 20 筆，最新在前；純討論與唯讀查詢不新增。
 
+- 2026-10-01：任務內新增 Codex 桌面版風格對話介面、SSE 串流、工具／修改項目、AI 提問回答與下一回合設定；新增 static/chat.js、static/chat.css 及對話串流回歸／原生測試入口。
 - 2026-09-30：新增 ChatGPT 協調分工、難度／模型／推理強度選擇、持久階段交接與人工驗收；加入 MCP 2.0 事件入口、簽章 webhook／訂閱／投遞復原、既有 OAuth 授權沿用及模型能力查詢入口。
 - 2026-09-30：既有任務新增 display_title 顯示別名，保留原始資料；sidebar 改為 workspace／右側歷史 flyout，手機使用工作控制台首頁、漢堡導覽與獨立分組歷史分頁，入口路徑無變動。
 - 2026-09-30：任務總覽改為四階段生命週期；db.py／server.py 由 approved 事件提供真實人工驗收分類，conversations.py 追加訊息撤銷舊分類；左側依來源 workspace 摺疊分組、標題改短語 fallback，入口路徑無變動。
@@ -53,4 +54,3 @@
 - 2026-09-30：新增任務統一入口，進入後選擇一般任務、完整專案或草稿；路徑與職責無變動。
 - 2026-09-30：工作目錄改由每次任務與排程指定；預設只保存 AI 與執行選項，並修正建立任務的欄位來源。
 - 2026-09-30：核對模型、專案、排程及執行入口；新增設定頁，修正 web 服務 Codex CLI 路徑。
-- 2026-09-29：核對功能入口、驗證與部署方式，建立精簡導航並統一 Codex 工作規則。

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import os
 import secrets
 import sqlite3
@@ -16,7 +17,7 @@ from contextlib import suppress
 
 import httpx
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response
-from fastapi.responses import FileResponse, RedirectResponse
+from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse
 from jose import JWTError, jwt
 from pydantic import BaseModel, Field
 
@@ -579,6 +580,91 @@ def conversation(task_id: str, _=Depends(owner)):
         raise HTTPException(404, "Conversation not found")
 
 
+async def conversation_stream(task_id, after, request):
+    if not after:
+        snapshot = db.conversation_snapshot(task_id)
+        after = snapshot['cursor']
+        yield 'event: snapshot\ndata: ' + json.dumps(snapshot, ensure_ascii=False) + '\n\n'
+    last_state, heartbeat = None, time.monotonic()
+    while not await request.is_disconnected():
+        events = db.conversation_replay(task_id, after)
+        for event in events:
+            after = event['id']
+            yield f"id: {after}\nevent: update\ndata: " + json.dumps(event['payload'], ensure_ascii=False) + '\n\n'
+        current = conversations.row(task_id)
+        messages = db.many('SELECT * FROM conversation_messages WHERE task_id=? ORDER BY id', (task_id,))
+        state = {'type': 'state', 'state': current['state'], 'runtime_state': current['runtime_state'],
+                 'native_mode': current['native_mode'], 'turn_id': current['turn_id'], 'error': current['error'],
+                 'goal': json.loads(current['goal_json'] or 'null'), 'messages': messages,
+                 'pending_settings': json.loads(current['pending_settings_json'] or 'null'),
+                 'applied_settings': json.loads(current['applied_settings_json'] or 'null')}
+        serialized = json.dumps(state, ensure_ascii=False)
+        if serialized != last_state:
+            yield 'event: update\ndata: ' + serialized + '\n\n'
+            last_state = serialized
+        if time.monotonic() - heartbeat >= 15:
+            # Revalidate cookie/token during long-lived connections.
+            try:
+                owner(request)
+            except HTTPException:
+                yield 'event: auth-expired\ndata: {}\n\n'
+                return
+            yield ': heartbeat\n\n'
+            heartbeat = time.monotonic()
+        await asyncio.sleep(.15 if len(events) >= 200 else .5)
+
+
+@app.get('/ai/api/tasks/{task_id}/conversation/stream')
+async def conversation_events(task_id: str, request: Request, after: int = Query(0, ge=0), _=Depends(owner)):
+    try:
+        conversations.row(task_id)
+    except KeyError:
+        raise HTTPException(404, 'Conversation not found')
+    try:
+        after = max(after, int(request.headers.get('last-event-id', '0')))
+    except ValueError:
+        raise HTTPException(400, 'Invalid event cursor')
+    return StreamingResponse(conversation_stream(task_id, after, request), media_type='text/event-stream',
+                             headers={'Cache-Control': 'no-cache, no-transform', 'X-Accel-Buffering': 'no'})
+
+
+class ConversationAnswer(BaseModel):
+    result: dict
+
+
+@app.post('/ai/api/tasks/{task_id}/conversation/requests/{request_id}/answer')
+def conversation_answer(task_id: str, request_id: str, body: ConversationAnswer, _=Depends(owner)):
+    try:
+        return conversations.answer_request(task_id, request_id, body.result)
+    except KeyError:
+        raise HTTPException(404, 'Request not found')
+    except ValueError as exc:
+        raise HTTPException(409, str(exc))
+
+
+class ConversationSettings(BaseModel):
+    model: str | None = Field(default=None, min_length=1, max_length=80)
+    effort: Literal['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'] | None = None
+    mode: Literal['direct', 'plan', 'goal'] = 'direct'
+
+
+@app.put('/ai/api/tasks/{task_id}/conversation/settings')
+def conversation_settings(task_id: str, body: ConversationSettings, _=Depends(owner)):
+    try:
+        conversations.row(task_id)
+        if body.model:
+            catalog = codex_models()
+            if catalog['available']:
+                model = next((item for item in catalog['models'] if item['id'] == body.model), None)
+                if not model or (body.effort and body.effort not in model['efforts']):
+                    raise HTTPException(400, '模型或推理強度不在 VPS 可用清單中')
+        return conversations.queue_settings(task_id, body.model_dump())
+    except KeyError:
+        raise HTTPException(404, 'Conversation not found')
+    except ValueError as exc:
+        raise HTTPException(409, str(exc))
+
+
 @app.get("/ai/api/commands")
 def command_catalog(context: str = Query("create", pattern="^(create|conversation)$"),
                     task_id: str | None = None, provider: str = "codex", _=Depends(owner)):
@@ -877,6 +963,13 @@ def slash():
 @app.get("/ai/")
 def index():
     return FileResponse(STATIC / "index.html")
+
+
+@app.get('/ai/assets/{name}')
+def chat_asset(name: str):
+    if name not in {'chat.js', 'chat.css'}:
+        raise HTTPException(404)
+    return FileResponse(STATIC / name, headers={'Cache-Control': 'no-cache'})
 
 
 async def oauth_authenticate(username: str, password: str):

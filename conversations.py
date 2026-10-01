@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import secrets
 import shlex
 import subprocess
 import sys
@@ -16,7 +17,7 @@ import terminals
 import workspaces
 
 CODEX_VERSION = "0.159.2"
-CONTROLLER_PROTOCOL = 3
+CONTROLLER_PROTOCOL = 4
 HERE = Path(__file__).resolve().parent
 
 
@@ -46,7 +47,7 @@ def row(task_id):
 
 
 def set_state(task_id, **fields):
-    allowed = {"state", "runtime_state", "turn_id", "error", "interrupted", "controller_seen", "controller_protocol", "native_mode", "goal_json"}
+    allowed = {"state", "runtime_state", "turn_id", "error", "interrupted", "controller_seen", "controller_protocol", "native_mode", "goal_json", "pending_settings_json", "applied_settings_json"}
     if not fields or not fields.keys() <= allowed:
         raise ValueError("Invalid conversation update")
     with db.connect() as conn:
@@ -70,12 +71,28 @@ def start_turn(task_id, turn_id):
 def detail(task_id):
     result = row(task_id)
     path = location(task_id)
-    result.update(messages=db.many("SELECT * FROM conversation_messages WHERE task_id=? ORDER BY id", (task_id,)),
-                  attach_command=shlex.join(["tmux", "-S", str(path / "tmux.sock"), "attach", "-t", f"ai-task-{task_id}"]),
+    result.update(db.conversation_snapshot(task_id))
+    result.update(attach_command=shlex.join(["tmux", "-S", str(path / "tmux.sock"), "attach", "-t", f"ai-task-{task_id}"]),
                   terminal_alive=terminal_alive(task_id), codex_version=CODEX_VERSION)
     result["tmux_session"], result["tmux_socket"] = terminals.identity(task_id)
     result['goal'] = json.loads(result['goal_json']) if result['goal_json'] else None
+    result['pending_settings'] = json.loads(result['pending_settings_json']) if result['pending_settings_json'] else None
+    result['applied_settings'] = json.loads(result['applied_settings_json']) if result['applied_settings_json'] else None
     return result
+
+
+
+SUPPORTED_REQUESTS = {
+    'item/tool/requestUserInput', 'item/commandExecution/requestApproval',
+    'item/fileChange/requestApproval', 'item/permissions/requestApproval',
+    'mcpServer/elicitation/request',
+}
+
+
+# Public conversation operations delegate durable SQL/state transitions to db.
+expire_requests = db.expire_conversation_requests
+answer_request = db.answer_conversation_request
+queue_settings = db.queue_conversation_settings
 
 
 def terminal_alive(task_id):
@@ -197,10 +214,12 @@ class RpcError(RuntimeError):
 
 
 class Rpc:
-    def __init__(self, path, notify):
+    def __init__(self, path, notify, request=None):
         self.ws = unix_connect(str(path), open_timeout=5)
         self.serial = 0
         self.notify = notify
+        self.request = request
+        self.connection_id = secrets.token_hex(16)
         self.call("initialize", {"clientInfo": {"name": "ai_manager", "version": "1"},
                                  "capabilities": {"experimentalApi": True}})
         self.ws.send(json.dumps({"method": "initialized"}))
@@ -212,7 +231,7 @@ class Rpc:
         end = time.monotonic() + 30
         while time.monotonic() < end:
             event = json.loads(self.ws.recv(timeout=max(.1, end - time.monotonic())))
-            if event.get("id") == expected:
+            if 'method' not in event and event.get("id") == expected:
                 if "error" in event:
                     raise RpcError(json.dumps(event["error"], ensure_ascii=False))
                 return event["result"]
@@ -221,8 +240,9 @@ class Rpc:
 
     def handle(self, event):
         if "method" in event and "id" in event:
-            # No automatic approval of unrecognized server requests.
-            self.ws.send(json.dumps({"id": event["id"], "error": {"code": -32601, "message": "Use the terminal for this request"}}))
+            if not self.request or not self.request(event, self.connection_id):
+                # Unknown requests are never automatically approved.
+                self.ws.send(json.dumps({"id": event["id"], "error": {"code": -32601, "message": "Unsupported client request; use the terminal"}}))
         elif "method" in event:
             self.notify(event)
 
@@ -299,12 +319,83 @@ class Controller:
         self.reporter = TaskProgress(lambda message: db.event(task_id, "progress", message))
         self.reporter.seen.update(db.progress_messages(task_id))
 
+    def request(self, event, connection_id):
+        params = event.get('params', {})
+        if event['method'] not in SUPPORTED_REQUESTS or params.get('threadId') != self.task.get('thread_codex'):
+            return False
+        db.register_conversation_request(self.task_id, connection_id, event['id'], event['method'], params)
+        return True
+
+    def respond_requests(self):
+        for request in db.answered_conversation_requests(self.task_id, self.rpc.connection_id):
+            if not db.claim_conversation_answer(request['id']):
+                continue
+            try:
+                self.rpc.ws.send(json.dumps({'id': json.loads(request['rpc_id']), 'result': json.loads(request['response'])}))
+            except Exception:
+                db.finish_conversation_answer(request['id'], 'uncertain')
+                raise
+            db.finish_conversation_answer(request['id'], 'sent')
+
+    def apply_pending_settings(self):
+        current = row(self.task_id)
+        if current['runtime_state'] != 'idle' or not current['pending_settings_json']:
+            return
+        settings = json.loads(current['pending_settings_json'])
+        model = settings.get('model') or self.execution_model
+        mode = settings['mode']
+        goal = json.loads(current['goal_json'] or 'null')
+        try:
+            if mode != 'goal' and goal and goal['status'] == 'active':
+                self.rpc.call('thread/goal/set', {'threadId': self.task['thread_codex'], 'status': 'paused'})
+            self.rpc.call('thread/settings/update', {
+                'threadId': self.task['thread_codex'],
+                'collaborationMode': {'mode': 'plan' if mode == 'plan' else 'default',
+                                      'settings': {'model': model, 'reasoning_effort': settings.get('effort'),
+                                                   'developer_instructions': None}}})
+        except RpcError as exc:
+            db.reject_conversation_settings(self.task_id, current['pending_settings_json'], '設定未套用：' + str(exc))
+            db.event(self.task_id, 'error', 'Codex 設定未套用：' + str(exc))
+            return
+        self.execution_model = model
+        self.task['codex_model'], self.task['codex_effort'] = model, settings.get('effort')
+        self.task['codex_mode'] = mode
+        applied = {'model': model, 'effort': settings.get('effort'), 'mode': mode}
+        db.accept_conversation_settings(self.task_id, current['pending_settings_json'], applied)
+        db.record_conversation_mode(self.task_id, mode == 'plan')
+
     def notify(self, event):
         params = event.get("params", {})
         if params.get("threadId") != self.task.get("thread_codex"):
             return
         name = event["method"]
         task_id = self.task_id
+        if name == 'serverRequest/resolved':
+            expire_requests(task_id, rpc_id=params['requestId'], state='resolved')
+        elif name in {'item/agentMessage/delta', 'item/plan/delta', 'item/commandExecution/outputDelta'}:
+            kind = {'item/agentMessage/delta': 'agentMessage', 'item/plan/delta': 'plan',
+                    'item/commandExecution/outputDelta': 'commandExecution'}[name]
+            db.conversation_item(task_id, self.task['thread_codex'], params.get('turnId'),
+                                 {'id': params['itemId'], 'type': kind, 'status': 'inProgress'},
+                                 delta=params['delta'], field='aggregatedOutput' if kind == 'commandExecution' else 'text')
+        elif name in {'item/started', 'item/completed'}:
+            item = dict(params['item'])
+            if item.get('type') != 'reasoning':
+                item['_complete'] = name == 'item/completed' and item.get('status') != 'inProgress'
+                if item['_complete']:
+                    item.setdefault('status', 'completed')
+                db.conversation_item(task_id, self.task['thread_codex'], params.get('turnId'), item)
+        elif name == 'turn/diff/updated':
+            db.conversation_item(task_id, self.task['thread_codex'], params.get('turnId'),
+                                 {'id': 'diff:' + params['turnId'], 'type': 'turnDiff', 'diff': params['diff'], '_complete': True})
+        elif name == 'turn/plan/updated':
+            db.conversation_item(task_id, self.task['thread_codex'], params.get('turnId'),
+                                 {'id': 'plan:' + params['turnId'], 'type': 'turnPlan',
+                                  'plan': params['plan'], 'status': 'inProgress', '_complete': False})
+        elif name == 'item/mcpToolCall/progress':
+            db.conversation_item(task_id, self.task['thread_codex'], params.get('turnId'),
+                                 {'id': params['itemId'], 'type': 'mcpToolCall', 'status': 'inProgress'},
+                                 delta=params.get('message', '') + '\n', field='aggregatedOutput')
         if name == 'thread/goal/updated':
             self.save_goal(params['goal'])
         elif name == 'thread/goal/cleared':
@@ -312,10 +403,14 @@ class Controller:
         elif name == 'thread/settings/updated':
             settings = params['threadSettings']
             self.execution_model = settings['model']
+            self.task['codex_effort'] = settings['collaborationMode'].get('settings', {}).get('reasoning_effort', self.task.get('codex_effort'))
             mode = settings['collaborationMode']['mode']
             set_state(task_id, native_mode='plan' if mode == 'plan' else 'direct')
             db.record_conversation_mode(task_id, mode == 'plan')
             db.event(task_id, 'native_settings', json.dumps(settings, ensure_ascii=False))
+            applied = {'model': self.execution_model, 'effort': self.task['codex_effort'],
+                       'mode': 'plan' if mode == 'plan' else 'direct'}
+            set_state(task_id, applied_settings_json=json.dumps(applied))
         elif name == "turn/started":
             turn_id = params["turn"]["id"]
             if row(task_id)["state"] not in {"closing", "closed"}:
@@ -326,7 +421,7 @@ class Controller:
             if role:
                 text = item.get("text", "") if role == "assistant" else "\n".join(x.get("text", "") for x in item.get("content", []) if x.get("type") == "text")
                 with db.connect() as conn:
-                    conn.execute("INSERT OR IGNORE INTO conversation_messages(task_id,client_id,role,text,state,turn_id,item_id,created_at) VALUES (?,?,?,?,?,?,?,?)",
+                    conn.execute("INSERT INTO conversation_messages(task_id,client_id,role,text,state,turn_id,item_id,created_at) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(task_id,client_id) DO UPDATE SET text=excluded.text,state=excluded.state",
                                  (task_id, "codex:" + item["id"], role, text, "received", params.get("turnId"), item["id"], db.now()))
                 if role == "assistant":
                     from runner import clean_output
@@ -336,6 +431,8 @@ class Controller:
                     db.record_task_output(task_id, cleaned)
         elif name == "turn/completed":
             turn = params["turn"]
+            expire_requests(task_id, turn_id=turn['id'])
+            db.complete_conversation_items(task_id, turn['id'], turn.get('status'))
             self.finished.append(turn)
             if row(task_id)['turn_id'] in {None, turn['id']}:
                 set_state(task_id, runtime_state="finalizing")
@@ -392,8 +489,13 @@ class Controller:
                 if not cursor:
                     break
         for turn in turns:
-            for item in turn.get("items", []):
-                self.notify({"method": "item/completed", "params": {"threadId": thread["id"], "turnId": turn["id"], "item": item}})
+            turn_items = turn.get('items', [])
+            for index, item in enumerate(turn_items):
+                streaming = (turn['status'] == 'inProgress' and
+                             (item.get('status') == 'inProgress' or
+                              index == len(turn_items) - 1 and item.get('type') in {'agentMessage', 'plan'}))
+                self.notify({"method": "item/started" if streaming else "item/completed",
+                             "params": {"threadId": thread["id"], "turnId": turn["id"], "item": item}})
         # Resolve messages whose transport result was uncertain by exact user text.
         user_items = [(t["id"], i) for t in turns for i in t.get("items", []) if i.get("type") == "userMessage"]
         with db.connect() as conn:
@@ -440,6 +542,7 @@ class Controller:
 
     def open(self):
         task_id = self.task_id
+        expire_requests(task_id)
         path = location(task_id)
         path.mkdir(parents=True, exist_ok=True, mode=0o700)
         with db.connect() as conn:
@@ -453,7 +556,7 @@ class Controller:
             raise RuntimeError("Codex server stopped; recover conversation explicitly")
         for _ in range(60):
             try:
-                self.rpc = Rpc(path / "codex.sock", self.notify)
+                self.rpc = Rpc(path / "codex.sock", self.notify, self.request)
                 break
             except (OSError, TimeoutError):
                 time.sleep(.25)
@@ -469,7 +572,7 @@ class Controller:
             launch_unit(task_id, "server", ["codex", "app-server", "--listen", "unix://" + str(path / "codex.sock"), "-c", "hooks=" + hook_config(), "-c", "hooks.state=" + state_toml])
             for _ in range(60):
                 try:
-                    self.rpc = Rpc(path / "codex.sock", self.notify)
+                    self.rpc = Rpc(path / "codex.sock", self.notify, self.request)
                     break
                 except (OSError, TimeoutError):
                     time.sleep(.25)
@@ -524,7 +627,8 @@ class Controller:
             return
         import slash_commands
         argument = slash_commands.parse(msg['text'])[1] if msg['command'] else msg['text']
-        goal_request = msg['command'] == 'goal' or (msg['client_id'] == 'initial' and self.task['codex_mode'] == 'goal')
+        goal_request = (msg['command'] == 'goal' or (msg['client_id'] == 'initial' and self.task['codex_mode'] == 'goal')
+                        or (not msg['command'] and current['native_mode'] == 'goal' and current['runtime_state'] == 'idle'))
         goal_control = goal_request and msg['command'] == 'goal' and argument.lower() in {'', 'pause', 'resume', 'clear'}
         mode = 'plan' if msg['command'] == 'plan' else 'direct' if msg['command'] == 'default' else current['native_mode']
         plan_only = mode == 'plan'
@@ -653,6 +757,7 @@ class Controller:
         for item in turn.get("items", []):
             self.notify({"method": "item/completed", "params": {
                 "threadId": self.task["thread_codex"], "turnId": turn["id"], "item": item}})
+        db.complete_conversation_items(task_id, turn['id'], turn['status'])
         task = db.one("SELECT * FROM tasks WHERE id=?", (task_id,))
         plan_only = bool(db.one(
             'SELECT id FROM conversation_messages WHERE task_id=? AND turn_id=? AND plan_only=1', (task_id, turn['id'])))
@@ -696,6 +801,7 @@ class Controller:
 
     def close(self):
         task_id = self.task_id
+        expire_requests(task_id)
         current = row(task_id)
         if self.rpc and current["turn_id"]:
             try:
@@ -732,6 +838,8 @@ class Controller:
                         self.reconcile_history()
                 while self.finished:
                     self.finalize(self.finished.pop(0))
+                self.respond_requests()
+                self.apply_pending_settings()
                 self.dispatch()
                 self.rpc.poll()
         except Exception as exc:
@@ -746,6 +854,7 @@ class Controller:
             with db.connect() as conn:
                 conn.execute("UPDATE tasks SET worker_pid=NULL WHERE id=? AND worker_pid=?", (task_id, os.getpid()))
             if self.rpc:
+                expire_requests(task_id, connection_id=self.rpc.connection_id)
                 self.rpc.ws.close()
 
 

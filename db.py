@@ -70,6 +70,23 @@ def init():
           turn_id TEXT, item_id TEXT, created_at INTEGER NOT NULL,
           UNIQUE(task_id,client_id)
         );
+        CREATE TABLE IF NOT EXISTS conversation_items (
+          id INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT NOT NULL,
+          thread_id TEXT NOT NULL, turn_id TEXT, item_id TEXT NOT NULL,
+          payload TEXT NOT NULL, created_at INTEGER NOT NULL,
+          UNIQUE(task_id,item_id)
+        );
+        CREATE TABLE IF NOT EXISTS conversation_events (
+          id INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT NOT NULL,
+          payload TEXT NOT NULL, created_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS conversation_events_task ON conversation_events(task_id,id);
+        CREATE TABLE IF NOT EXISTS conversation_requests (
+          id TEXT PRIMARY KEY, task_id TEXT NOT NULL, connection_id TEXT NOT NULL,
+          rpc_id TEXT NOT NULL, method TEXT NOT NULL, params TEXT NOT NULL,
+          state TEXT NOT NULL DEFAULT 'pending', response TEXT, response_hash TEXT, created_at INTEGER NOT NULL,
+          UNIQUE(task_id,connection_id,rpc_id)
+        );
         CREATE TABLE IF NOT EXISTS workspace_locks (
           task_id TEXT PRIMARY KEY, cwd TEXT NOT NULL, turn_id TEXT,
           acquired_at INTEGER NOT NULL
@@ -231,7 +248,8 @@ def init():
         if "controller_protocol" not in {row["name"] for row in db.execute("PRAGMA table_info(conversations)")}:
             db.execute("ALTER TABLE conversations ADD COLUMN controller_protocol INTEGER NOT NULL DEFAULT 0")
         chat_columns = {row["name"] for row in db.execute("PRAGMA table_info(conversations)")}
-        for name, definition in (("native_mode", "TEXT NOT NULL DEFAULT 'direct'"), ("goal_json", "TEXT")):
+        for name, definition in (("native_mode", "TEXT NOT NULL DEFAULT 'direct'"), ("goal_json", "TEXT"),
+                                 ("pending_settings_json", "TEXT"), ("applied_settings_json", "TEXT")):
             if name not in chat_columns:
                 db.execute(f"ALTER TABLE conversations ADD COLUMN {name} {definition}")
                 if name == 'native_mode':
@@ -868,3 +886,249 @@ def revoke_event_grant(conn, token_hash):
                      (row['client_id'], row['user_id']))
         conn.execute('UPDATE mcp_subscriptions SET active=0 WHERE client_id=? AND user_id=?',
                      (row['client_id'], row['user_id']))
+
+
+def conversation_event(conn, task_id, payload):
+    """Commit a replayable UI event in the same transaction as its projection."""
+    return conn.execute(
+        'INSERT INTO conversation_events(task_id,payload,created_at) VALUES (?,?,?)',
+        (task_id, json.dumps(payload, ensure_ascii=False), now())).lastrowid
+
+
+def conversation_item(task_id, thread_id, turn_id, item, *, delta=None, field='text'):
+    with connect() as conn:
+        conn.execute('BEGIN IMMEDIATE')
+        previous = conn.execute('SELECT * FROM conversation_items WHERE task_id=? AND item_id=?',
+                                (task_id, item['id'])).fetchone()
+        payload = json.loads(previous['payload']) if previous else {}
+        if delta is not None:
+            # Ignore late deltas after a canonical completion/history reconciliation.
+            if payload.get('_complete'):
+                return
+            payload.update({key: value for key, value in item.items() if key not in payload})
+            payload[field] = payload.get(field, '') + delta
+            event_payload = {'type': 'delta', 'item_id': item['id'], 'field': field,
+                             'delta': delta, 'item_type': payload.get('type'), 'turn_id': turn_id}
+        else:
+            # A final item is authoritative, except output omitted by Codex is retained.
+            payload.update(item)
+            event_payload = {'type': 'item', 'turn_id': turn_id, 'item': payload}
+        serialized = json.dumps(payload, ensure_ascii=False)
+        if previous and previous['payload'] == serialized:
+            return
+        conn.execute('''INSERT INTO conversation_items(task_id,thread_id,turn_id,item_id,payload,created_at)
+                        VALUES (?,?,?,?,?,?) ON CONFLICT(task_id,item_id) DO UPDATE
+                        SET payload=excluded.payload,turn_id=excluded.turn_id''',
+                     (task_id, thread_id, turn_id, item['id'], serialized, now()))
+        conversation_event(conn, task_id, event_payload)
+
+
+def conversation_snapshot(task_id):
+    """One SQLite read snapshot: the event cursor cannot skip a concurrent delta."""
+    with connect() as conn:
+        conn.execute('BEGIN')
+        cursor = conn.execute('SELECT COALESCE(MAX(id),0) FROM conversation_events WHERE task_id=?',
+                              (task_id,)).fetchone()[0]
+        items = [dict(row) for row in conn.execute('SELECT * FROM conversation_items WHERE task_id=? ORDER BY id', (task_id,))]
+        requests = [dict(row) for row in conn.execute('SELECT * FROM conversation_requests WHERE task_id=? ORDER BY created_at,id', (task_id,))]
+        messages = [dict(row) for row in conn.execute('SELECT * FROM conversation_messages WHERE task_id=? ORDER BY id', (task_id,))]
+    for item in items:
+        item['item'] = json.loads(item.pop('payload'))
+    for request in requests:
+        request['params'] = json.loads(request['params'])
+        # Answers can contain secrets; never return the persisted response to the browser.
+        for key in ('response', 'response_hash', 'connection_id', 'rpc_id'):
+            request.pop(key, None)
+    return {'cursor': cursor, 'items': items, 'requests': requests, 'messages': messages}
+
+
+def conversation_replay(task_id, after, limit=200):
+    return [{'id': row['id'], 'payload': json.loads(row['payload'])} for row in
+            many('SELECT id,payload FROM conversation_events WHERE task_id=? AND id>? ORDER BY id LIMIT ?',
+                 (task_id, after, limit))]
+
+
+def conversation_request_update(conn, request_id, state, *, clear_response=False):
+    conn.execute("UPDATE conversation_requests SET state=?" + (",response=NULL" if clear_response else "") + " WHERE id=?",
+                 (state, request_id))
+    request = dict(conn.execute('SELECT * FROM conversation_requests WHERE id=?', (request_id,)).fetchone())
+    request['params'] = json.loads(request['params'])
+    for key in ('response', 'response_hash', 'connection_id', 'rpc_id'):
+        request.pop(key, None)
+    conversation_event(conn, request['task_id'], {'type': 'request', 'request': request})
+
+
+def expire_conversation_requests(task_id, *, connection_id=None, turn_id=None, rpc_id=None, state='expired'):
+    with connect() as conn:
+        conn.execute('BEGIN IMMEDIATE')
+        for request in conn.execute("SELECT * FROM conversation_requests WHERE task_id=? AND state IN ('pending','answered','sending','sent')", (task_id,)).fetchall():
+            if connection_id is not None and request['connection_id'] != connection_id:
+                continue
+            if turn_id is not None and json.loads(request['params']).get('turnId') != turn_id:
+                continue
+            if rpc_id is not None and json.loads(request['rpc_id']) != rpc_id:
+                continue
+            conversation_request_update(conn, request['id'], state, clear_response=True)
+
+
+def answer_conversation_request(task_id, request_id, result):
+    import hashlib
+    serialized = json.dumps(result, ensure_ascii=False, sort_keys=True)
+    if len(serialized) > 60000:
+        raise ValueError('回答過長')
+    response_hash = hashlib.sha256(serialized.encode()).hexdigest()
+    with connect() as conn:
+        conn.execute('BEGIN IMMEDIATE')
+        request = conn.execute('SELECT * FROM conversation_requests WHERE task_id=? AND id=?', (task_id, request_id)).fetchone()
+        if not request:
+            raise KeyError(request_id)
+        if request['state'] != 'pending':
+            if request['state'] in {'answered', 'sending', 'sent', 'resolved'} and request['response_hash'] == response_hash:
+                return {'state': request['state']}
+            raise ValueError('此提問已回答或失效，請更新對話')
+        current = conn.execute('SELECT state,runtime_state FROM conversations WHERE task_id=?', (task_id,)).fetchone()
+        if current['state'] != 'open' or current['runtime_state'] in {'interrupt_requested', 'stopped'}:
+            raise ValueError('對話已停止，無法回答此提問')
+        params = json.loads(request['params'])
+        method = request['method']
+        if method == 'item/tool/requestUserInput':
+            answers = result.get('answers')
+            questions = params['questions']
+            if not isinstance(answers, dict) or set(answers) != {q['id'] for q in questions}:
+                raise ValueError('請回答所有問題')
+            for answer in answers.values():
+                values = answer.get('answers') if isinstance(answer, dict) else None
+                if not isinstance(values, list) or not values or not all(isinstance(x, str) and x.strip() for x in values):
+                    raise ValueError('回答不能空白')
+        elif method in {'item/commandExecution/requestApproval', 'item/fileChange/requestApproval'}:
+            allowed = params.get('availableDecisions') or ['accept', 'acceptForSession', 'decline', 'cancel']
+            if result.get('decision') not in allowed or result.get('decision') not in {'accept', 'acceptForSession', 'decline', 'cancel'}:
+                raise ValueError('無效的核准選擇')
+            result = {'decision': result['decision']}
+        elif method == 'item/permissions/requestApproval':
+            # The browser can grant exactly the requested permissions or decline, never expand them.
+            if result.get('decision') not in {'accept', 'decline'}:
+                raise ValueError('無效的權限選擇')
+            result = {'permissions': params.get('permissions', {}) if result['decision'] == 'accept' else {}, 'scope': 'turn'}
+        elif method == 'mcpServer/elicitation/request':
+            if result.get('action') not in {'accept', 'decline', 'cancel'}:
+                raise ValueError('無效的回答')
+            if result['action'] == 'accept' and params.get('mode') == 'form':
+                validate_elicitation(params['requestedSchema'], result.get('content'))
+            result = {'action': result['action'], 'content': result.get('content') if result['action'] == 'accept' else None}
+        conn.execute('UPDATE conversation_requests SET response=?,response_hash=? WHERE id=?',
+                     (json.dumps(result, ensure_ascii=False), response_hash, request_id))
+        conversation_request_update(conn, request_id, 'answered')
+    return {'state': 'answered'}
+
+
+def validate_elicitation(schema, content):
+    if not isinstance(content, dict) or not set(schema.get('required') or []) <= content.keys():
+        raise ValueError('請填寫必要欄位')
+    properties = schema.get('properties', {})
+    if not content.keys() <= properties.keys():
+        raise ValueError('包含未知欄位')
+    for key, value in content.items():
+        spec = properties[key]
+        kind = spec.get('type')
+        valid = ((kind == 'string' and isinstance(value, str)) or
+                 (kind == 'boolean' and isinstance(value, bool)) or
+                 (kind == 'number' and type(value) in {float, int}) or
+                 (kind == 'integer' and type(value) is int) or
+                 (kind == 'array' and isinstance(value, list) and all(isinstance(x, str) for x in value)))
+        if not valid:
+            raise ValueError('欄位格式不符：' + key)
+        choices = spec.get('enum') or [x['const'] for x in spec.get('oneOf', [])]
+        if choices and value not in choices:
+            raise ValueError('欄位選擇無效：' + key)
+        if kind == 'string' and not spec.get('minLength', 0) <= len(value) <= spec.get('maxLength', 60000):
+            raise ValueError('欄位長度不符：' + key)
+        if kind in {'number', 'integer'} and not spec.get('minimum', float('-inf')) <= value <= spec.get('maximum', float('inf')):
+            raise ValueError('欄位範圍不符：' + key)
+        if kind == 'array':
+            item = spec.get('items', {})
+            choices = item.get('enum') or [x['const'] for x in item.get('anyOf', [])]
+            if (choices and any(x not in choices for x in value)) or not spec.get('minItems', 0) <= len(value) <= spec.get('maxItems', 1000):
+                raise ValueError('欄位選擇無效：' + key)
+
+
+def queue_conversation_settings(task_id, settings):
+    with connect() as conn:
+        conn.execute('BEGIN IMMEDIATE')
+        current = conn.execute('SELECT state FROM conversations WHERE task_id=?', (task_id,)).fetchone()
+        if not current:
+            raise KeyError(task_id)
+        if current['state'] in {'closing', 'closed'}:
+            raise ValueError('對話已結束')
+        conn.execute('UPDATE conversations SET pending_settings_json=? WHERE task_id=?',
+                     (json.dumps(settings, ensure_ascii=False), task_id))
+        conversation_event(conn, task_id, {'type': 'settings', 'pending_settings': settings})
+    return {'pending_settings': settings}
+
+
+def register_conversation_request(task_id, connection_id, rpc_id, method, params):
+    with connect() as conn:
+        conn.execute('BEGIN IMMEDIATE')
+        request_id = secrets.token_hex(16)
+        conn.execute('''INSERT OR IGNORE INTO conversation_requests
+                        (id,task_id,connection_id,rpc_id,method,params,created_at)
+                        VALUES (?,?,?,?,?,?,?)''',
+                     (request_id, task_id, connection_id, json.dumps(rpc_id),
+                      method, json.dumps(params, ensure_ascii=False), now()))
+        request = conn.execute('SELECT id FROM conversation_requests WHERE task_id=? AND connection_id=? AND rpc_id=?',
+                               (task_id, connection_id, json.dumps(rpc_id))).fetchone()
+        if request['id'] == request_id:
+            conversation_request_update(conn, request_id, 'pending')
+
+
+def answered_conversation_requests(task_id, connection_id):
+    return many("SELECT * FROM conversation_requests WHERE task_id=? AND connection_id=? AND state='answered'",
+                (task_id, connection_id))
+
+
+def claim_conversation_answer(request_id):
+    with connect() as conn:
+        return bool(conn.execute("UPDATE conversation_requests SET state='sending' WHERE id=? AND state='answered'",
+                                 (request_id,)).rowcount)
+
+
+def finish_conversation_answer(request_id, state):
+    with connect() as conn:
+        conversation_request_update(conn, request_id, state, clear_response=True)
+
+
+def reject_conversation_settings(task_id, original, error):
+    with connect() as conn:
+        conn.execute('BEGIN IMMEDIATE')
+        conn.execute('UPDATE conversations SET pending_settings_json=NULL WHERE task_id=? AND pending_settings_json=?',
+                     (task_id, original))
+        pending = conn.execute('SELECT pending_settings_json FROM conversations WHERE task_id=?', (task_id,)).fetchone()[0]
+        conversation_event(conn, task_id, {'type': 'settings', 'error': error,
+                           'pending_settings': json.loads(pending or 'null')})
+
+
+def accept_conversation_settings(task_id, original, applied):
+    with connect() as conn:
+        conn.execute('BEGIN IMMEDIATE')
+        # Preserve newer settings queued while the controller awaited Codex RPC.
+        conn.execute('''UPDATE conversations SET applied_settings_json=?,native_mode=?,
+                        pending_settings_json=CASE WHEN pending_settings_json=? THEN NULL ELSE pending_settings_json END
+                        WHERE task_id=?''',
+                     (json.dumps(applied), applied['mode'], original, task_id))
+        conn.execute('UPDATE tasks SET codex_model=?,codex_effort=? WHERE id=?',
+                     (applied['model'], applied['effort'], task_id))
+        pending = conn.execute('SELECT pending_settings_json FROM conversations WHERE task_id=?', (task_id,)).fetchone()[0]
+        conversation_event(conn, task_id, {'type': 'settings', 'applied_settings': applied,
+                           'pending_settings': json.loads(pending or 'null')})
+
+
+def complete_conversation_items(task_id, turn_id, status):
+    with connect() as conn:
+        conn.execute('BEGIN IMMEDIATE')
+        for saved in conn.execute('SELECT item_id,payload FROM conversation_items WHERE task_id=? AND turn_id=?', (task_id, turn_id)).fetchall():
+            item = json.loads(saved['payload'])
+            if not item.get('_complete'):
+                item.update(_complete=True, status='interrupted' if status == 'interrupted' else 'failed' if status == 'failed' else 'completed')
+                conn.execute('UPDATE conversation_items SET payload=? WHERE task_id=? AND item_id=?',
+                             (json.dumps(item, ensure_ascii=False), task_id, saved['item_id']))
+                conversation_event(conn, task_id, {'type': 'item', 'turn_id': turn_id, 'item': item})

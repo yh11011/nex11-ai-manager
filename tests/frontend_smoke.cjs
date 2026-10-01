@@ -7,16 +7,23 @@ function expect(locator){
  return {toBeVisible:()=>check(()=>locator.isVisible()),toHaveText:(text,opts)=>check(async()=>await locator.textContent()===text,opts),toContainText:(text,opts)=>check(async()=>(await locator.textContent()).includes(text),opts),not:{toContainText:(text)=>check(async()=>!(await locator.textContent()).includes(text))}};
 } 
 (async()=>{
+ const smokeOrigin=process.env.AI_MANAGER_SMOKE_ORIGIN||'https://aim.test';
  const browser=await chromium.launch({headless:true});
  const page=await browser.newPage({viewport:{width:1440,height:1000}});
  const errors=[];page.on('pageerror',e=>errors.push(e.message));
+ await page.addInitScript(()=>{
+   window.__streams=[];
+   window.EventSource=class {constructor(url){this.url=url;this.listeners={};this.closed=false;window.__streams.push(this);setTimeout(()=>this.onopen?.(),0)}addEventListener(name,callback){this.listeners[name]=callback}close(){this.closed=true}};
+   window.__chatEvent=(payload,id='')=>{const stream=window.__streams.filter(x=>!x.closed).at(-1);stream?.listeners.update?.({data:JSON.stringify(payload),lastEventId:String(id)})};
+ });
+ await page.route('https://aim.test/ai/assets/*',r=>{const name=new URL(r.request().url()).pathname.split('/').at(-1);return r.fulfill({contentType:name.endsWith('.css')?'text/css':'application/javascript',body:fs.readFileSync(require('path').resolve(__dirname,'../static',name),'utf8')})});
  const now=Math.floor(Date.now()/1000);
  let task={id:'a123',title:'修正後續對話回傳',status:'waiting_input',phase:'work',machine:'vps',provider:'codex',cwd:'/tmp/demo',attempts:1,created_at:now-1000,updated_at:now,output:'首輪結果',error:null,interactive:true,backup:true,codex_model:'gpt-6-sol',codex_effort:'high',github_url:'https://github.com/example/demo',prompt:'修正後續對話',review:false};
  Object.assign(task,{tmux_session:'ai-task-a123',attach_command:'tmux -S /tmp/demo.sock attach -t ai-task-a123',worker_pid:12345,ai_pid:12346,controller_seen:now,max_concurrency:4,pane:{pane_dead:false}});
- const tasks=[task,{...task,id:'b123',title:'正在改善控制台',status:'running',interactive:false},{...task,id:'c123',title:'準備新增功能',status:'queued'},{...task,id:'d123',title:'驗證部署失敗',status:'failed',error:'失敗原因',output:'部分成果'}];
+ const tasks=[task,{...task,id:'b123',title:'正在改善控制台',status:'running',interactive:false},{...task,id:'c123',title:'準備新增功能',status:'queued'},{...task,id:'d123',title:'驗證部署失敗',status:'failed',interactive:false,error:'失敗原因',output:'部分成果'}];
  tasks.push({...task,id:'approved',title:'本人已確認',status:'delivered',human_approved:1,cwd:'/home/ubuntu/tw-stock-agent'}, {...task,id:'auto-delivered',title:'自動交付待審',status:'delivered',human_approved:0,cwd:''});
  let messages=Array.from({length:20},(_,i)=>({id:i,client_id:'message-'+i,role:i%2?'assistant':'user',text:'既有對話內容\n'.repeat(7),state:'received',created_at:now-i,turn_id:'first'}));
- let nativeGoal=null;
+ let nativeGoal=null,pendingSettings=null,answerPosts=0,stopPosts=0,settingsPosts=0;
  let round=1,events=[{id:1,kind:'created',message:'任務已排隊',created_at:now-1000},{id:2,kind:'start',message:'AI 開始',created_at:now-999},{id:3,kind:'progress',message:'驗證：測試成功',created_at:now-1},{id:4,kind:'finished',message:'本回合完成',created_at:now}];
  const commandCatalog=[{name:'plan',description:'只產生執行計畫，不修改程式',available:true,requires_confirmation:false},{name:'status',description:'查詢任務狀態',available:true,requires_confirmation:false},{name:'help',description:'列出指令',available:true,requires_confirmation:false}];
  const draft={id:'project1',title:'整理股票代理文件',idea:'整理文件',status:'draft',jobs:[],plan:'',review_round:0};
@@ -43,7 +50,10 @@ function expect(locator){
    else if(path==='/quota')value={available:false,error:'test'};
    else if(path==='/tasks/a123')value=task;
    else if(path==='/tasks/a123/events'){const after=Number(new URL(req.url()).searchParams.get('after'));value=events.filter(e=>e.id>after)}
-   else if(path==='/tasks/a123/conversation')value={state:'open',runtime_state:task.status==='running'?'running':'idle',messages,turn_plan_only:task.phase==='plan',goal:nativeGoal,attach_command:'tmux attach',terminal_alive:true};
+   else if(path==='/tasks/a123/conversation/settings'){settingsPosts++;pendingSettings=req.postDataJSON();value={pending_settings:pendingSettings}}
+   else if(path==='/tasks/a123/conversation/interrupt'){stopPosts++;task.status='waiting_input';value={runtime_state:'interrupt_requested'}}
+   else if(path.includes('/conversation/requests/')){answerPosts++;const result=req.postDataJSON().result;if(!result.answers?.direction?.answers?.[0])throw Error('missing answer');value={state:'answered'}}
+   else if(path==='/tasks/a123/conversation')value={state:'open',runtime_state:task.status==='running'?'running':'idle',messages,turn_plan_only:task.phase==='plan',goal:nativeGoal,pending_settings:pendingSettings,attach_command:'tmux attach',terminal_alive:true};
    else if(path==='/tasks/a123/messages'){
       const data=req.postDataJSON();round++;task.status='running';task.phase='work';messages.push({id:messages.length,client_id:data.client_id,role:'user',text:data.text,state:'submitted',created_at:now});value={state:'submitted'};
       setTimeout(()=>{task.status='waiting_input';task.output='後續結果 '+round;messages.push({id:messages.length,client_id:'answer-'+round,role:'assistant',text:task.output,state:'received',created_at:now});events.push({id:events.length+1,kind:'finished',message:task.output,created_at:now})},300);
@@ -53,7 +63,7 @@ function expect(locator){
    await route.fulfill({json:value});
  });
  await page.route('https://aim.test/ai/',r=>r.fulfill({contentType:'text/html',body:fs.readFileSync(require('path').resolve(__dirname,'../static/index.html'),'utf8')}));
- await page.goto('https://aim.test/ai/');
+ await page.goto(smokeOrigin+'/ai/');
  await expect(page.locator('#taskCategories')).toContainText('正在改善控制台');
  await expect(page.locator('#taskCategories')).toContainText('整理股票代理文件');
  await expect(page.locator('#taskCategories')).toContainText('修正後續對話回傳');
@@ -106,6 +116,7 @@ function expect(locator){
  await page.locator('#navTasks').click();
  await page.locator('#taskCategories button').filter({hasText:'修正後續對話回傳'}).click();
  await expect(page.locator('#conversationPanel')).toBeVisible();
+ await page.locator('#chatInfoToggle').click();
  await expect(page.locator('#runtimePanel')).toBeVisible();
  await expect(page.locator('#runtimeState')).toContainText('ai-task-a123');
  await expect(page.locator('#runtimeState')).toContainText('worker PID 12345');
@@ -151,6 +162,7 @@ function expect(locator){
  await expect(page.locator('#taskOverview')).toContainText('goal');
  await expect(page.locator('#conversationState')).toContainText('Goal complete');
  await expect(page.locator('#conversationState')).toContainText('23 tokens');
+ await page.locator('#chatInfoClose').click();
  await page.setViewportSize({width:390,height:844});
  await page.locator('#comment').fill('/');await expect(page.locator('#commentCommands')).toBeVisible();
  await page.locator('#commentCommands button').filter({hasText:'/plan'}).click();
@@ -159,6 +171,63 @@ function expect(locator){
  await page.screenshot({path:'/tmp/ai-manager-slash-mobile.png',fullPage:true});
  await page.setViewportSize({width:1440,height:1000});
  await page.screenshot({path:'/tmp/ai-manager-conversation-desktop.png',fullPage:true});
+ // Structured streaming, AI prompts and native composer controls, without live API calls.
+ await page.evaluate(()=>window.__chatEvent({type:'state',state:'open',runtime_state:'running',native_mode:'direct',goal:null}));
+ await page.evaluate(()=>window.__chatEvent({type:'item',turn_id:'live',item:{id:'live-answer',type:'agentMessage',text:'',_complete:false}},1000));
+ await page.evaluate(()=>window.__chatEvent({type:'delta',item_id:'live-answer',item_type:'agentMessage',turn_id:'live',field:'text',delta:'**即時生成**\n\n```python\nprint("hello")\n```'},1001));
+ await expect(page.locator('[data-role="assistant"]').last()).toContainText('即時生成');
+ await expect(page.locator('.chat-message.streaming').last()).toBeVisible();
+ if(await page.locator('.chat-message.streaming strong').filter({hasText:'即時生成'}).count()!==1)throw Error('Markdown emphasis missing');
+ await expect(page.locator('.code-block pre').last()).toContainText('print("hello")');
+ const request={id:'request-test',method:'item/tool/requestUserInput',state:'pending',params:{questions:[{id:'direction',header:'方向',question:'選擇實作方向',options:[{label:'方案 A',description:'保留既有資料'},{label:'方案 B',description:'建立新資料'}]}]}};
+ await page.evaluate(request=>window.__chatEvent({type:'request',request},1002),request);
+ await expect(page.locator('#chatRequests')).toContainText('選擇實作方向');
+ if(await page.locator('#chatRequests input:checked').count())throw Error('AI prompt silently selected an answer');
+ await page.locator('#chatRequests textarea').fill('我的方向');
+ await page.evaluate(()=>window.__chatEvent({type:'delta',item_id:'live-answer',item_type:'agentMessage',field:'text',delta:'\n持續生成'},1003));
+ if(await page.locator('#chatRequests textarea').inputValue()!=='我的方向')throw Error('streaming erased draft answer');
+ await page.locator('#chatRequests button.primary').click();
+ await expect(page.locator('#chatStatus')).toContainText('正在工作');
+ if(answerPosts!==1||await page.locator('#chatRequests form').count())throw Error('AI answer not submitted exactly once');
+ await page.evaluate(()=>window.__chatEvent({type:'item',turn_id:'live',item:{id:'live-answer',type:'agentMessage',text:'正式回覆 <img src=x onerror="window.__unsafe=1">\n[危險連結](javascript:alert(1))',_complete:true,status:'completed'}},1004));
+ await expect(page.locator('[data-role="assistant"]').last()).toContainText('正式回覆');
+ if(await page.locator('.chat-message.streaming').count())throw Error('final text remained streaming');
+ if(await page.locator('#conversationMessages img').count()||await page.locator('#conversationMessages a[href^="javascript:"]').count()||await page.evaluate(()=>!!window.__unsafe))throw Error('unsafe Markdown executed');
+ await page.evaluate(()=>window.__chatEvent({type:'delta',item_id:'live-answer',item_type:'agentMessage',field:'text',delta:'重複內容'},1003));
+ if((await page.locator('#conversationMessages').textContent()).includes('重複內容'))throw Error('replayed delta duplicated');
+ await page.evaluate(()=>window.__chatEvent({type:'item',turn_id:'live',item:{id:'live-command',type:'commandExecution',command:'python -m unittest',aggregatedOutput:'checks passed',status:'completed',_complete:true}},1005));
+ await page.locator('.chat-tool summary').last().click();
+ await expect(page.locator('.chat-tool pre').last()).toContainText('checks passed');
+ await page.locator('#chatMode').selectOption('plan');
+ await expect(page.locator('#chatSettingsState')).toContainText('下一回合套用');
+ if(settingsPosts!==1||pendingSettings.mode!=='plan')throw Error('mode setting not queued');
+ await page.locator('#chatStop').click();
+ if(stopPosts!==1)throw Error('stop not dispatched');
+ await page.locator('#comment').fill('換行測試');await page.locator('#comment').press('Shift+Enter');
+ if(!(await page.locator('#comment').inputValue()).includes('\n'))throw Error('Shift+Enter did not insert newline');
+ const countBefore=messages.length;
+ await page.locator('#comment').dispatchEvent('keydown',{key:'Enter',code:'Enter',isComposing:true});
+ if(messages.length!==countBefore)throw Error('IME composition sent a message');
+ await page.locator('#comment').fill('鍵盤送出');await page.locator('#comment').press('Enter');
+ await page.waitForFunction(()=>document.getElementById('comment').value==='');
+ if(!messages.some(m=>m.text==='鍵盤送出'))throw Error('Enter did not send message');
+ await page.locator('#comment').fill('');
+ await page.evaluate(()=>{
+   const stream=window.__streams.filter(x=>!x.closed).at(-1);
+   stream.listeners.snapshot({data:JSON.stringify({cursor:2000,messages:[{id:501,client_id:'demo',role:'user',text:'把任務對話改成即時串流，保留既有驗收流程。',state:'submitted',created_at:0}],requests:[],items:[
+     {item_id:'demo-user',created_at:0,item:{id:'demo-user',type:'userMessage',content:[{type:'text',text:'[AI Manager message demo]\n把任務對話改成即時串流'}]}},
+     {item_id:'demo-command',created_at:1,item:{id:'demo-command',type:'commandExecution',command:'python -m unittest discover -s tests -v',aggregatedOutput:'All regression checks passed.',status:'completed',_complete:true}},
+     {item_id:'demo-answer',created_at:2,item:{id:'demo-answer',type:'agentMessage',text:'已完成任務對話更新。\n\n- 回覆會即時顯示，執行中可以補充指示。\n- 命令與檔案修改可展開查看。\n- 重整頁面後，仍能接續同一個 VPS Codex 對話。\n\n原有審查、備份與人工驗收流程均已保留。',_complete:true,status:'completed'}}
+   ]})});
+   window.__chatEvent({type:'state',state:'open',runtime_state:'idle',native_mode:'direct',pending_settings:null});
+ });
+ await expect(page.locator('#conversationMessages')).toContainText('已完成任務對話更新');
+ await page.screenshot({path:'/tmp/ai-manager-chat-desktop.png',fullPage:true});
+ await page.setViewportSize({width:390,height:844});
+ await page.screenshot({path:'/tmp/ai-manager-chat-mobile.png',fullPage:true});
+ if(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth))throw Error('streaming mobile view overflow');
+ await page.setViewportSize({width:1440,height:1000});
+
  await page.locator('#navTasks').click();
  await expect(page.locator('#dashboardView')).toBeVisible();
  await page.locator('#taskCategories button').filter({hasText:'整理股票代理文件'}).click();
@@ -193,13 +262,13 @@ function expect(locator){
  await expect(page.locator('#historyPageItems')).toContainText('強化任務總覽');
  await page.locator('#historyPageItems .task').filter({hasText:'修正後續對話回傳'}).click();
  await expect(page.locator('#detailTitle')).toHaveText(task.title);
- await page.locator('#mobileDetailBack').click();await expect(page.locator('#historyPageTitle')).toHaveText('demo');
+ await page.locator('#chatBack').click();await expect(page.locator('#historyPageTitle')).toHaveText('demo');
  await page.locator('#historyBack').click();await expect(page.locator('#historyPageTitle')).toHaveText('選擇專案／workspace');
  for(const [nav,view] of [['navProjects','projectsView'],['navSchedules','schedulesView']]){await page.locator('#mobileMenu').click();await page.locator('#'+nav).click();await expect(page.locator('#'+view)).toBeVisible()}
  await page.locator('#mobileMenu').click();await page.locator('#navTasks').click();
  await page.screenshot({path:'/tmp/ai-manager-dashboard-mobile.png',fullPage:true});
  if(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth))throw Error('mobile horizontal overflow');
  if(errors.length)throw Error(errors.join('\n'));
- console.log('PASS: workspace flyout hover/click/keyboard/outside close and viewport bounds, compact legacy titles/full-title search, mobile focused console/grouped history/back/menu navigation; desktop/mobile dashboard, draft navigation, timeline, separate output/error, first result → two followups → /plan rounds; slash menu, keyboard/mouse/Escape, unknown commands and regular slashes; no JS exceptions');
+ console.log('PASS: streaming text/final correction, AI questions and draft preservation, safe Markdown, next-turn settings, stop, Enter/Shift+Enter/IME; workspace flyout hover/click/keyboard/outside close and viewport bounds, compact legacy titles/full-title search, mobile focused console/grouped history/back/menu navigation; desktop/mobile dashboard, draft navigation, timeline, separate output/error, first result → two followups → /plan rounds; slash menu, keyboard/mouse/Escape, unknown commands and regular slashes; no JS exceptions');
  await browser.close();
 })().catch(e=>{console.error(e);process.exit(1)});

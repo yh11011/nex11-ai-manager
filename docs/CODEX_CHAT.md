@@ -1,0 +1,45 @@
+# Codex 任務即時對話
+
+VPS Codex 持續對話任務使用 Codex 桌面版風格的任務內頁。首頁、任務建立、其他 AI 與 Windows 執行流程沿用原介面。VPS Codex 的持續對話預設值沒有改變。
+
+## 畫面與操作
+
+- 中央為連續對話，底部固定輸入框。Enter 送出、Shift+Enter 換行；中文輸入法組字不會送出。
+- 模型、推理強度與 Direct／Plan／Goal 位於輸入框工具列。設定在空閒邊界套用；執行中顯示「下一回合套用」。送訊息前先等待設定保存。
+- AI 回覆逐段呈現；命令、工具進度、工作計畫與檔案修改可展開。Markdown 使用 DOM 安全呈現，程式碼可複製，不執行回覆中的 HTML。
+- AI 問題可選答案或自行輸入；不預選、不自動提交。核准請求遵守 Codex 提供的選項；權限核准僅能允許原請求的範圍。
+- 停止按鈕停止目前回合並保留已生成內容。關閉整個對話、恢復、人工驗收、備份、成果與 SSH 接手位於「任務資訊」。
+- 左側導覽可收合，手機使用抽屜。閱讀舊訊息時不搶捲動，可按「回到最新訊息」。
+- 網頁與終端共用同一個 Codex thread；關閉瀏覽器不會停止 VPS 任務。
+
+## 接口與持久化
+
+`GET /ai/api/tasks/{task_id}/conversation` 包含既有狀態及 messages，並增加 items、requests、cursor、pending_settings、applied_settings。
+
+`GET /ai/api/tasks/{task_id}/conversation/stream?after={cursor}` 使用 SSE：
+
+- cursor 為 0 時，先發 `snapshot`（items、requests、messages、cursor）。快照和 cursor 在同一個 SQLite 讀取交易取得。
+- `update` 包含 item、delta、request、settings 或 state。持久事件帶遞增 `id`；state 為目前狀態投影，沒有事件 ID。
+- 重連取 query cursor 與 `Last-Event-ID` 較大值補讀；客戶端忽略已套用事件。完成 item 校正增量文字，重複完成通知不新增事件。
+- 每 15 秒 heartbeat 並重新驗證登入；認證失效發 `auth-expired`。所有讀寫接口沿用 owner 驗證與瀏覽器來源限制。
+- 禁止代理緩衝及快取，使用 `X-Accel-Buffering: no`。
+
+`POST /ai/api/tasks/{task_id}/conversation/requests/{request_id}/answer` 接收 `{ "result": ... }`。提問使用 Codex 原生 answers 格式；命令／檔案核准使用 decision；權限核准使用 accept／decline，伺服器轉換成原請求權限；MCP elicitation 使用 action／content。
+
+`PUT /ai/api/tasks/{task_id}/conversation/settings` 接收 model（nullable）、effort（nullable）與 mode（direct／plan／goal）。可用清單存在時檢查模型與推理強度；RPC 拒絕設定時保留可用對話並回報錯誤。切換離開仍活動的 Goal 時，在空閒邊界先暫停 Goal。
+
+新增 conversation_items、conversation_events、conversation_requests 及 conversations 的設定欄位，採新增式 migration。資料仍存於 AI_MANAGER_DATA；不改備份範圍，不加入 Git。
+
+## 復原與請求狀態
+
+提問依 pending → answered → sending → sent → resolved 處理。回答 ID 可重送相同內容，但不重送 Codex RPC。連線、回合或對話失效時標為 expired；送出失敗且結果不明時標為 uncertain，不自動重試。
+
+互動請求綁定 task、thread、turn 與控制器連線。終端回答後收到 serverRequest/resolved，網頁移除舊問題。快照與串流不包含回答內容；控制器送出回答後清除暫存 response。
+
+CONTROLLER_PROTOCOL 4 使用既有 idle 邊界升級機制，運行中控制器不被重啟。舊對話從 Codex 歷史重建 items；已接受的回合不重新執行。模型內部原始思考不作為對話項目保存或顯示。
+
+## 驗證
+
+- `.venv/bin/python -m unittest discover -s tests -v`：含 tests/test_chat_stream.py 的串流、真實 HTTP SSE、重連、請求回答、設定競態與認證回歸；全部使用暫存資料與 mock AI。
+- `NODE_PATH=/home/ubuntu/nex11/word/node_modules node tests/frontend_smoke.cjs`：隔離 API 與 EventSource，驗證桌面／手機、串流、提問、Markdown 安全、鍵盤與既有流程。截圖寫入 /tmp/ai-manager-chat-desktop.png 與 /tmp/ai-manager-chat-mobile.png。
+- `.venv/bin/python tests/chat_runtime_smoke.py --live`：選用真實 Codex 與既有 CLI 登入，僅使用暫存資料／工作目錄，確認回合結束前收到增量、Plan 提問可由控制器回答，以及 thread 保留。無正式任務或 GitHub 備份副作用。
