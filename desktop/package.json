@@ -1,0 +1,48 @@
+{
+  "name": "ai-manager-desktop",
+  "productName": "AI Manager",
+  "version": "0.1.0",
+  "description": "AI Manager Windows desktop companion",
+  "main": "main.cjs",
+  "author": "nex11",
+  "license": "UNLICENSED",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "make": "electron-forge make",
+    "test": "node --test tests/*.test.cjs",
+    "smoke": "electron tests/runtime-smoke.cjs"
+  },
+  "devDependencies": {
+    "electron": "44.5.1",
+    "@electron-forge/cli": "8.0.1",
+    "@electron-forge/maker-squirrel": "8.0.1"
+  },
+  "config": {
+    "forge": {
+      "packagerConfig": {
+        "asar": true,
+        "extraResource": [
+          "worker/ai-manager-worker.exe"
+        ],
+        "ignore": [
+          "^/tests",
+          "^/worker",
+          "^/out"
+        ],
+        "icon": "icon.ico"
+      },
+      "makers": [
+        {
+          "name": "@electron-forge/maker-squirrel",
+          "config": {
+            "name": "ai_manager"
+          }
+        }
+      ]
+    }
+  },
+  "dependencies": {
+    "electron-squirrel-startup": "1.0.1"
+  }
+}

@@ -187,3 +187,7 @@ or project publication. VPS choices come from the immediate folders in
 used directories; symlink aliases are merged into their real paths. Other
 machines list previously used directories. A manual path option remains available. Changes to a
 preset apply to newly created tasks; existing tasks retain their saved settings.
+
+## Windows desktop
+
+Download the Windows desktop installer from the web console’s Devices page. Signing in automatically registers the computer; no pairing code or Python installation is required. VPS-first tool inventories, GitHub-pinned desktop steps, and private artifact downloads are described in [docs/DESKTOP.md](docs/DESKTOP.md).

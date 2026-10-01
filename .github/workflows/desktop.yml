@@ -1,0 +1,37 @@
+name: Windows desktop installer
+on:
+  push:
+    branches: [main]
+    paths: ['desktop/**', 'desktop_worker.py', 'agent.py', 'runner.py', 'db.py', 'client.py', 'backup.py', 'quota.py', 'environment.py', 'tool_inventory.py', 'cli_paths.py', 'requirements.txt', '.github/workflows/desktop.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  installer:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - run: python -m pip install -r requirements.txt pyinstaller
+      - run: python -m PyInstaller --noconfirm --onefile --name ai-manager-worker --distpath desktop/worker --collect-all websockets --hidden-import agent --hidden-import client desktop_worker.py
+      - run: desktop/worker/ai-manager-worker.exe --self-test
+      - run: npm ci
+        working-directory: desktop
+      - run: npm test
+        working-directory: desktop
+      - run: npm run smoke
+        working-directory: desktop
+      - run: npm run make
+        working-directory: desktop
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ai-manager-windows-x64-${{ github.sha }}
+          path: desktop/out/make/squirrel.windows/x64/*
+          retention-days: 30

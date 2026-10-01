@@ -3,3 +3,9 @@ __pycache__/
 .pytest_cache/
 data/
 *.pyc
+
+desktop/node_modules/
+desktop/out/
+desktop/worker/
+build/
+*.spec

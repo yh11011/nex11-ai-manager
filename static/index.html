@@ -82,6 +82,7 @@
             </header>
             <div class="detail-layout">
               <div class="dialogue-column">
+                <section id="desktopJobsPanel" class="card section-card" hidden><h2>跨機器步驟與成品</h2><div id="desktopJobs"></div></section>
                 <section id="conversationPanel" class="card section-card content-block wide" hidden>
                   <div class="thread-status"><span id="chatStatus" role="status">正在連線</span><span id="chatConnection" class="muted"></span></div>
                   <p id="conversationState" class="muted"></p>
@@ -272,7 +273,7 @@
           <div class="page-head"><div><div class="eyebrow">SETTINGS</div><h1>裝置與 CLI</h1><p>核准管理 CLI，或為 Windows 代理程式新增執行機器。</p></div></div>
           <div class="device-grid">
             <section class="card section-card"><h2>核准 CLI</h2><p>在管理 CLI 執行 <code>taskctl login</code>，再輸入顯示的驗證碼。</p><label for="deviceCode">驗證碼</label><div class="inline-form"><input id="deviceCode" placeholder="輸入 CLI 驗證碼"><button id="approveDevice" class="primary" type="button">核准</button></div></section>
-            <section class="card section-card"><h2>新增 Windows 機器</h2><p>配對後請立即複製 token；它只會顯示一次。</p><label for="machineName">機器名稱</label><div class="inline-form"><input id="machineName" placeholder="例如 windows"><button id="addMachine" class="primary" type="button">新增機器</button></div><pre id="machineToken" class="token" hidden></pre></section>
+            <section class="card section-card"><h2>Windows 桌面版</h2><p>下載安裝並登入後，這台電腦會自動連接，不需要配對碼。</p><p><a href="/ai/api/desktop/installer">下載 Windows 安裝程式</a> · <button type="button" id="showTools">查看兩邊工具清單</button></p><div id="toolsInventory" hidden></div><h3>舊版代理手動配對</h3><p>配對後請立即複製 token；它只會顯示一次。</p><label for="machineName">機器名稱</label><div class="inline-form"><input id="machineName" placeholder="例如 windows"><button id="addMachine" class="primary" type="button">新增機器</button></div><pre id="machineToken" class="token" hidden></pre></section>
           </div>
         </section>
         <div id="error" class="error" role="alert" aria-live="polite"></div>
@@ -991,7 +992,7 @@ function renderDashboard(tasks,machines,projects,schedules){
       $('taskCategories').append(section);
     }
   }
-  $('machineSummary').replaceChildren();for(const m of machines){const p=document.createElement('p');p.className='muted';p.textContent=`${m.name} · ${m.disabled?'已停用':m.name==='vps'?'本機（API 可用）':m.last_seen&&Date.now()/1000-m.last_seen<=60?'最近有心跳':'未連線／心跳逾時'} · 最後回報 ${dateText(m.last_seen)} · 執行中 ${tasks.filter(t=>t.machine===m.name&&t.status==='running').length}`;$('machineSummary').append(p)}
+  $('machineSummary').replaceChildren();for(const m of machines){const p=document.createElement('p');p.className='muted';p.textContent=`${m.name} · ${m.disabled?'已停用':m.name==='vps'?'本機（API 可用）':m.last_seen&&Date.now()/1000-m.last_seen<=60?'最近有心跳':'未連線／心跳逾時'} · 最後回報 ${dateText(m.last_seen)} · 執行中 ${tasks.filter(t=>t.machine===m.name&&t.status==='running').length}`;if(m.name!=='vps'){const b=document.createElement('button');b.type='button';b.className='text-button';b.textContent=m.disabled?'重新授權':'撤銷授權';b.onclick=async()=>{try{await api(m.disabled?'/desktop/machines/'+encodeURIComponent(m.name)+'/enable':'/machines/'+encodeURIComponent(m.name)+'/disable','POST',{});await refresh()}catch(e){msg(e)}};p.append(document.createElement('br'),b)}$('machineSummary').append(p)}
   $('workflowSummary').textContent=`專案 ${projects.length}（最近 200 筆） · 需要處理 ${projects.filter(p=>['awaiting_direction','needs_attention'].includes(p.status)).length} · 排程 ${schedules.length} · 啟用 ${schedules.filter(s=>s.enabled).length}`;
   const next=schedules.filter(s=>s.enabled&&s.next_at).sort((a,b)=>a.next_at-b.next_at)[0];if(next)$('workflowSummary').textContent+=` · 下次：${next.title} ${dateText(next.next_at)}`;
   $('dashboardFreshness').textContent='每 5 秒更新 · 最近 200 筆任務 · 最後更新 '+new Date().toLocaleTimeString();
@@ -1143,6 +1144,19 @@ async function show(id,reset=true){
     if(t.github_url&&t.github_url.startsWith('https://github.com/')){
       const a=document.createElement('a');a.href=t.github_url;a.target='_blank';a.rel='noopener noreferrer';a.className='github-link';a.textContent='查看私人 GitHub 備份 ↗';$('github').append(a);
     }
+    const desktopJobs=await api('/tasks/'+id+'/desktop-jobs');
+    if(selected!==id||generation!==detailGeneration)return;
+    $('desktopJobsPanel').hidden=!desktopJobs.length;$('desktopJobs').replaceChildren();
+    const desktopStates={queued:'等待執行',running:'本機執行中',needs_recovery:'等待復原',completed:'步驟完成',failed:'步驟失敗',canceled:'已取消'};
+    for(const job of desktopJobs){
+      const block=document.createElement('div'),label=document.createElement('p'),reason=document.createElement('p');
+      label.textContent=`${job.machine} · ${desktopStates[job.status]||job.status}${job.waiting_reason?' · '+job.waiting_reason:''}`;
+      reason.textContent=job.reason;block.append(label,reason);
+      if(job.error){const error=document.createElement('p');error.textContent=job.error;block.append(error)}
+      if(job.output){const details=document.createElement('details'),summary=document.createElement('summary'),pre=document.createElement('pre');summary.textContent='步驟結果';pre.textContent=job.output;details.append(summary,pre);block.append(details)}
+      for(const artifact of job.artifacts||[]){const a=document.createElement('a');a.href='/ai/api/desktop/artifacts/'+encodeURIComponent(artifact.id);a.textContent='下載 '+artifact.filename+' · '+Math.ceil(artifact.size/1024)+' KB';a.className='github-link';a.download=artifact.filename;block.append(a,document.createElement('br'))}
+      $('desktopJobs').append(block);
+    }
     $('detailPrompt').textContent=t.prompt;
     $('runtimePanel').hidden=t.machine!=='vps';
     $('runtimeState').textContent=`tmux ${t.tmux_session||'尚未建立'} · ${t.pane?(t.pane.pane_dead?'程序已結束':'終端運行中'):'終端未開啟'} · worker PID ${t.worker_pid||'—'} · AI PID ${t.ai_pid||'—'} · ${t.worker_unit||'worker 尚未啟動'} · lease ${t.lease_owner||'—'} · 並行上限 ${t.max_concurrency||'—'}${t.controller_seen?' · 控制器回報 '+dateText(t.controller_seen):''}${t.queue_reason?' · '+t.queue_reason:''}`;
@@ -1194,6 +1208,7 @@ async function show(id,reset=true){
     if(!$('events').children.length){$('events').textContent='尚無階段進度';$('events').dataset.empty='true'}
   }catch(e){msg(e)}
 }
+$('showTools').onclick=async()=>{try{const list=await api('/tools');$('toolsInventory').hidden=false;$('toolsInventory').replaceChildren();for(const item of list){const details=document.createElement('details'),title=document.createElement('summary'),pre=document.createElement('pre');title.textContent=item.machine+' · '+dateText(item.checked_at);pre.textContent=item.markdown;details.append(title,pre);$('toolsInventory').append(details)}}catch(e){msg(e)}};
 $('loginForm').onsubmit=async e=>{e.preventDefault();try{await api('/login','POST',{username:$('username').value,password:$('password').value});$('login').style.display='none';$('app').classList.add('ready');$('password').value='';refresh().then(loadPresets).then(()=>{if(!$('projectsView').hidden)return loadProjects();if(!$('schedulesView').hidden)return loadSchedules();if(!$('settingsView').hidden)return loadSettings()}).catch(msg);quota();loadCodexCatalog()}catch(x){alert(x)}};
 $('commentForm').onsubmit=async e=>{
   e.preventDefault();if(!selected)return;

@@ -49,6 +49,7 @@ function expect(locator){
    else if(path==='/codex/models')value={available:false,models:[]};
    else if(path==='/quota')value={available:false,error:'test'};
    else if(path==='/tasks/a123')value=task;
+   else if(path==='/tasks/a123/desktop-jobs')value=[{id:'step1',machine:'windows',status:'queued',waiting_reason:'等待電腦上線',reason:'Android SDK 在本機',artifacts:[]}];
    else if(path==='/tasks/a123/events'){const after=Number(new URL(req.url()).searchParams.get('after'));value=events.filter(e=>e.id>after)}
    else if(path==='/tasks/a123/conversation/settings'){settingsPosts++;pendingSettings=req.postDataJSON();value={pending_settings:pendingSettings}}
    else if(path==='/tasks/a123/conversation/interrupt'){stopPosts++;task.status='waiting_input';value={runtime_state:'interrupt_requested'}}
@@ -123,6 +124,10 @@ function expect(locator){
  await expect(page.locator('#runtimeAttach')).toContainText('tmux -S /tmp/demo.sock attach -t ai-task-a123');
  await expect(page.locator('#taskOverview')).toContainText('Attempts');
  await expect(page.locator('#taskFlow')).toContainText('Started');
+ await expect(page.locator('#desktopJobsPanel')).toBeVisible();
+ await expect(page.locator('#desktopJobs')).toContainText('等待電腦上線');
+ await expect(page.locator('#desktopJobs')).toContainText('Android SDK 在本機');
+ await page.screenshot({path:'/tmp/ai-manager-desktop-handoff.png',fullPage:true});
  await expect(page.locator('#output')).toHaveText('首輪結果');
  await page.locator('#conversationMessages').evaluate(el=>el.scrollTop=90);
  messages.push({id:messages.length,client_id:'background',role:'assistant',text:'背景訊息',state:'received',created_at:now});

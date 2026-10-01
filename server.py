@@ -714,6 +714,7 @@ def cancel(task_id: str, _=Depends(owner)):
     if row["status"] in {"delivered", "failed", "canceled"}:
         return row
     updated = db.update(task_id, row["version"], status="canceled")
+    db.cancel_desktop_jobs(task_id)
     db.event(task_id, "canceled", "使用者取消任務")
     return updated
 
@@ -979,5 +980,8 @@ async def oauth_authenticate(username: str, password: str):
 
 oauth.register_oauth_routes(app, oauth_authenticate)
 mcp = create_mcp(sys.modules[__name__])
+import desktop_api
+desktop_api.register_routes(app, owner, machine_auth)
+
 # Explicit parent lifespan runs the mounted MCP session manager.
 app.mount("/ai", EventMcpTransport(mcp))

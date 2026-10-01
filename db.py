@@ -37,6 +37,27 @@ def connect():
 def init():
     with connect() as db:
         db.executescript("""
+        CREATE TABLE IF NOT EXISTS desktop_devices (
+          installation_id TEXT PRIMARY KEY, machine TEXT NOT NULL UNIQUE
+        );
+        CREATE TABLE IF NOT EXISTS tool_inventories (
+          machine TEXT PRIMARY KEY, markdown TEXT NOT NULL, checked_at INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS desktop_jobs (
+          id TEXT PRIMARY KEY, task_id TEXT NOT NULL, request_key TEXT NOT NULL,
+          machine TEXT NOT NULL, repository TEXT NOT NULL, commit_sha TEXT NOT NULL,
+          instruction TEXT NOT NULL, reason TEXT NOT NULL, artifacts_json TEXT NOT NULL,
+          status TEXT NOT NULL DEFAULT 'queued', run_id TEXT, lease_until INTEGER,
+          output TEXT NOT NULL DEFAULT '', error TEXT, result_commit TEXT,
+          created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+          UNIQUE(task_id,request_key)
+        );
+        CREATE INDEX IF NOT EXISTS desktop_jobs_machine ON desktop_jobs(machine,status);
+        CREATE TABLE IF NOT EXISTS desktop_artifacts (
+          id TEXT PRIMARY KEY, job_id TEXT NOT NULL, run_id TEXT NOT NULL,
+          filename TEXT NOT NULL, size INTEGER NOT NULL, sha256 TEXT NOT NULL,
+          created_at INTEGER NOT NULL, UNIQUE(job_id,run_id,filename)
+        );
         CREATE TABLE IF NOT EXISTS oauth_clients (
           client_id TEXT PRIMARY KEY, payload TEXT NOT NULL, created REAL NOT NULL
         );
@@ -301,6 +322,8 @@ def approve_task(task_id):
         pending = conn.execute("SELECT 1 FROM conversation_messages WHERE task_id=? AND state IN ('queued','submitting')", (task_id,)).fetchone()
         if not row or row['status'] not in {'waiting_review', 'waiting_input', 'delivered'} or row['error'] or pending:
             raise ValueError("Task has no completed result ready for approval")
+        if conn.execute("SELECT id FROM desktop_jobs WHERE task_id=? AND status IN ('queued','running','needs_recovery')", (task_id,)).fetchone():
+            raise ValueError("Desktop step has not completed")
         chat = conn.execute("SELECT runtime_state,state FROM conversations WHERE task_id=?", (task_id,)).fetchone()
         if chat and (chat['runtime_state'] not in {'idle', 'stopped'} or chat['state'] in {'opening', 'closing', 'interrupted'}):
             raise ValueError("Conversation is still active or needs recovery")
@@ -434,6 +457,8 @@ def claim(machine, owner, lease_seconds=90):
     ts = now()
     with connect() as db:
         db.execute("BEGIN IMMEDIATE")
+        if machine != 'vps' and db.execute("SELECT id FROM desktop_jobs WHERE machine=? AND status IN ('running','needs_recovery')", (machine,)).fetchone():
+            return None
         candidates = db.execute("""SELECT * FROM tasks WHERE machine=? AND NOT EXISTS (SELECT 1 FROM conversations c WHERE c.task_id=tasks.id) AND
             ((status='queued') OR (status='upload_pending' AND resume_at<=?)
               OR (status='waiting_quota' AND resume_at<=?))
@@ -465,6 +490,9 @@ def finish(task_id, owner, status, output="", error=None, resume_at=None, phase=
     if status not in {"delivered", "waiting_review", "waiting_quota", "upload_pending", "failed", "paused", "canceled"}:
         raise ValueError("Invalid terminal status")
     with connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        if status in ('delivered', 'waiting_review') and db.execute("SELECT id FROM desktop_jobs WHERE task_id=? AND status IN ('queued','running','needs_recovery')", (task_id,)).fetchone():
+            raise ValueError('本機步驟尚未完成，不能交付原任務')
         result = db.execute("""UPDATE tasks SET status=?,output=?,error=?,resume_at=?,
             phase=COALESCE(?,phase),lease_owner=NULL,lease_until=NULL,
             version=version+1,updated_at=? WHERE id=? AND lease_owner=? AND status='running'""",
@@ -1132,3 +1160,193 @@ def complete_conversation_items(task_id, turn_id, status):
                 conn.execute('UPDATE conversation_items SET payload=? WHERE task_id=? AND item_id=?',
                              (json.dumps(item, ensure_ascii=False), task_id, saved['item_id']))
                 conversation_event(conn, task_id, {'type': 'item', 'turn_id': turn_id, 'item': item})
+
+
+# Desktop state is independent of parent execution leases: a VPS worker can wait
+# for a child without handing its task/conversation to another machine.
+def register_desktop(installation_id, label):
+    import hashlib
+    token = secrets.token_urlsafe(48)
+    with connect() as conn:
+        conn.execute('BEGIN IMMEDIATE')
+        existing = conn.execute('SELECT machine FROM desktop_devices WHERE installation_id=?', (installation_id,)).fetchone()
+        name = existing['machine'] if existing else f"{label[:45]}-{installation_id[:8]}"
+        machine = conn.execute('SELECT disabled FROM machines WHERE name=?', (name,)).fetchone()
+        if machine and machine['disabled']:
+            raise ValueError('This computer was revoked; enable it explicitly before reconnecting')
+        conn.execute('INSERT INTO machines(name,token_hash,last_seen) VALUES(?,?,?) ON CONFLICT(name) DO UPDATE SET token_hash=excluded.token_hash,last_seen=excluded.last_seen',
+                     (name, hashlib.sha256(token.encode()).hexdigest(), now()))
+        conn.execute('INSERT OR IGNORE INTO desktop_devices VALUES(?,?)', (installation_id, name))
+    return {'machine_name': name, 'machine_token': token}
+
+
+def save_tool_inventory(machine, markdown):
+    with connect() as conn:
+        conn.execute('INSERT INTO tool_inventories VALUES(?,?,?) ON CONFLICT(machine) DO UPDATE SET markdown=excluded.markdown,checked_at=excluded.checked_at', (machine, markdown, now()))
+        conn.execute('UPDATE machines SET last_seen=? WHERE name=?', (now(), machine))
+
+
+def desktop_parent_active(conn, task_id):
+    return conn.execute("SELECT id FROM tasks WHERE id=? AND status NOT IN ('canceled','failed','delivered','waiting_review') AND NOT EXISTS (SELECT 1 FROM conversations c WHERE c.task_id=tasks.id AND (c.state IN ('closing','closed') OR c.runtime_state='interrupt_requested'))", (task_id,)).fetchone() is not None
+
+
+def create_desktop_job(task_id, request_key, machine, repository, commit_sha, instruction, reason, artifacts):
+    with connect() as conn:
+        conn.execute('BEGIN IMMEDIATE')
+        parent = conn.execute('SELECT * FROM tasks WHERE id=?', (task_id,)).fetchone()
+        if not parent or not desktop_parent_active(conn, task_id):
+            raise ValueError('Parent task is not active')
+        conversation = conn.execute('SELECT turn_plan_only,native_mode FROM conversations WHERE task_id=?', (task_id,)).fetchone()
+        if parent['plan_only'] or (conversation and (conversation['turn_plan_only'] or conversation['native_mode'] == 'plan')):
+            raise ValueError('Planning tasks cannot dispatch desktop work')
+        target = conn.execute('SELECT name FROM machines WHERE name=? AND name!=? AND disabled=0', (machine, 'vps')).fetchone()
+        if not target:
+            raise ValueError('Unknown or disabled desktop')
+        old = conn.execute('SELECT * FROM desktop_jobs WHERE task_id=? AND request_key=?', (task_id, request_key)).fetchone()
+        if old:
+            expected = (machine, repository, commit_sha, instruction, reason, json.dumps(artifacts))
+            actual = tuple(old[k] for k in ('machine', 'repository', 'commit_sha', 'instruction', 'reason', 'artifacts_json'))
+            if actual != expected:
+                raise ValueError('Request key already used with different work')
+            return dict(old)
+        job_id = secrets.token_hex(16)
+        conn.execute('INSERT INTO desktop_jobs(id,task_id,request_key,machine,repository,commit_sha,instruction,reason,artifacts_json,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
+                     (job_id, task_id, request_key, machine, repository, commit_sha, instruction, reason, json.dumps(artifacts), now(), now()))
+        conn.execute('INSERT INTO events(task_id,kind,message,created_at) VALUES(?,?,?,?)', (task_id, 'desktop', f'派送至 {machine}：{reason}', now()))
+        return dict(conn.execute('SELECT * FROM desktop_jobs WHERE id=?', (job_id,)).fetchone())
+
+
+def cancel_desktop_jobs(task_id):
+    with connect() as conn:
+        conn.execute("UPDATE desktop_jobs SET status='canceled',updated_at=? WHERE task_id=? AND status IN ('queued','running','needs_recovery')", (now(), task_id))
+
+
+def claim_desktop_job(machine):
+    with connect() as conn:
+        conn.execute('BEGIN IMMEDIATE')
+        conn.execute('UPDATE machines SET last_seen=? WHERE name=?', (now(), machine))
+        conn.execute("UPDATE desktop_jobs SET status='canceled',updated_at=? WHERE status IN ('queued','running','needs_recovery') AND EXISTS (SELECT 1 FROM tasks WHERE tasks.id=desktop_jobs.task_id AND status IN ('canceled','failed','delivered','waiting_review'))", (now(),))
+        # An expired attempt is not automatically rerun. Only the machine journal
+        # can recover it, so side effects are not duplicated after a lost reply.
+        conn.execute("UPDATE desktop_jobs SET status='needs_recovery' WHERE machine=? AND status='running' AND lease_until<?", (machine, now()))
+        if conn.execute("SELECT id FROM desktop_jobs WHERE machine=? AND status IN ('running','needs_recovery')", (machine,)).fetchone():
+            return None
+        # Legacy tasks and new steps share a single desktop execution slot.
+        if conn.execute("SELECT id FROM tasks WHERE machine=? AND status='running'", (machine,)).fetchone():
+            return None
+        row = conn.execute("SELECT * FROM desktop_jobs WHERE machine=? AND status='queued' ORDER BY created_at,id LIMIT 1", (machine,)).fetchone()
+        if not row:
+            return None
+        run_id = secrets.token_hex(16)
+        conn.execute("UPDATE desktop_jobs SET status='running',run_id=?,lease_until=?,updated_at=? WHERE id=?", (run_id, now() + 90, now(), row['id']))
+        return dict(conn.execute('SELECT * FROM desktop_jobs WHERE id=?', (row['id'],)).fetchone())
+
+
+def desktop_attempt(conn, job_id, machine, run_id):
+    row = conn.execute('SELECT * FROM desktop_jobs WHERE id=? AND machine=? AND run_id=?', (job_id, machine, run_id)).fetchone()
+    if not row or row['status'] not in ('running', 'needs_recovery') or not desktop_parent_active(conn, row['task_id']):
+        raise ValueError('Desktop execution is no longer active')
+    return row
+
+
+def heartbeat_desktop(job_id, machine, run_id, message=''):
+    with connect() as conn:
+        conn.execute('BEGIN IMMEDIATE')
+        row = desktop_attempt(conn, job_id, machine, run_id)
+        conn.execute("UPDATE desktop_jobs SET status='running',lease_until=?,updated_at=? WHERE id=?", (now() + 90, now(), job_id))
+        conn.execute('UPDATE machines SET last_seen=? WHERE name=?', (now(), machine))
+        if message:
+            conn.execute('INSERT INTO events(task_id,kind,message,created_at) VALUES(?,?,?,?)', (row['task_id'], 'desktop', message[:40000], now()))
+
+
+def finish_desktop(job_id, machine, run_id, status, output, error=None, result_commit=None):
+    if status not in ('completed', 'failed'):
+        raise ValueError('Invalid result state')
+    with connect() as conn:
+        conn.execute('BEGIN IMMEDIATE')
+        old = conn.execute('SELECT * FROM desktop_jobs WHERE id=? AND machine=? AND run_id=?', (job_id, machine, run_id)).fetchone()
+        if old and old['status'] == status:
+            if (old['output'], old['error'], old['result_commit']) == (output, error, result_commit):
+                return  # A lost HTTP reply can be retried safely.
+            raise ValueError('Conflicting duplicate result')
+        row = desktop_attempt(conn, job_id, machine, run_id)
+        if status == 'completed' and json.loads(row['artifacts_json']) and not conn.execute('SELECT id FROM desktop_artifacts WHERE job_id=? AND run_id=?', (job_id, run_id)).fetchone():
+            raise ValueError('Expected artifacts have not been uploaded')
+        conn.execute('UPDATE desktop_jobs SET status=?,output=?,error=?,result_commit=?,lease_until=NULL,updated_at=? WHERE id=?',
+                     (status, output, error, result_commit, now(), job_id))
+        conn.execute('INSERT INTO events(task_id,kind,message,created_at) VALUES(?,?,?,?)', (row['task_id'], 'desktop', f'{machine} · {status}：{error or output[:2000]}', now()))
+
+
+def record_desktop_artifact(job_id, machine, run_id, filename, size, sha256):
+    with connect() as conn:
+        conn.execute('BEGIN IMMEDIATE')
+        desktop_attempt(conn, job_id, machine, run_id)
+        old = conn.execute('SELECT * FROM desktop_artifacts WHERE job_id=? AND run_id=? AND filename=?', (job_id, run_id, filename)).fetchone()
+        if old:
+            if old['size'] != size or old['sha256'] != sha256:
+                raise ValueError('Artifact filename already contains different content')
+            return dict(old)
+        artifact_id = secrets.token_hex(16)
+        conn.execute('INSERT INTO desktop_artifacts VALUES(?,?,?,?,?,?,?)', (artifact_id, job_id, run_id, filename, size, sha256, now()))
+        return dict(conn.execute('SELECT * FROM desktop_artifacts WHERE id=?', (artifact_id,)).fetchone())
+
+
+def pending_desktop_jobs(task_id):
+    return many("SELECT id,status,machine FROM desktop_jobs WHERE task_id=? AND status IN ('queued','running','needs_recovery')", (task_id,))
+
+
+def enable_desktop(name):
+    with connect() as conn:
+        if name == 'vps' or conn.execute('UPDATE machines SET disabled=0 WHERE name=?', (name,)).rowcount != 1:
+            raise ValueError('Unknown desktop')
+
+
+def desktop_job(job_id, machine=None):
+    return one('SELECT * FROM desktop_jobs WHERE id=?' + (' AND machine=?' if machine else ''), (job_id, machine) if machine else (job_id,))
+
+
+def desktop_jobs_for_task(task_id):
+    return many('SELECT * FROM desktop_jobs WHERE task_id=? ORDER BY created_at,id', (task_id,))
+
+
+def desktop_active_jobs(machine):
+    return many("SELECT * FROM desktop_jobs WHERE machine=? AND status IN ('running','needs_recovery')", (machine,))
+
+
+def desktop_artifacts_for_job(job_id):
+    return many('SELECT id,filename,size,sha256 FROM desktop_artifacts WHERE job_id=?', (job_id,))
+
+
+def desktop_artifact(artifact_id):
+    return one('SELECT * FROM desktop_artifacts WHERE id=?', (artifact_id,))
+
+
+def tool_inventories():
+    return many('SELECT i.*,m.disabled,m.last_seen FROM tool_inventories i LEFT JOIN machines m ON m.name=i.machine ORDER BY i.machine')
+
+
+def desktop_presence(machine):
+    return one('SELECT last_seen,disabled FROM machines WHERE name=?', (machine,))
+
+
+def write_desktop_chunk(job_id, machine, run_id, partial, chunk, offset, total):
+    with connect() as conn:
+        conn.execute('BEGIN IMMEDIATE')
+        desktop_attempt(conn, job_id, machine, run_id)
+        if not partial.exists():
+            if offset != 0:
+                raise ValueError('Upload must start at zero')
+            partial.touch(mode=0o600)
+        received = partial.stat().st_size
+        size = len(chunk)
+        if offset > received or offset + size > total:
+            raise ValueError('Upload offset mismatch')
+        with partial.open('r+b') as output:
+            output.seek(offset)
+            if offset < received:
+                if offset + size > received or output.read(size) != chunk:
+                    raise ValueError('Conflicting duplicate chunk')
+            else:
+                output.write(chunk)
+        conn.execute('UPDATE desktop_jobs SET lease_until=?,updated_at=? WHERE id=?', (now()+90, now(), job_id))
+        return partial.stat().st_size

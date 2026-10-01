@@ -17,7 +17,7 @@ import terminals
 import workspaces
 
 CODEX_VERSION = "0.159.2"
-CONTROLLER_PROTOCOL = 4
+CONTROLLER_PROTOCOL = 5
 HERE = Path(__file__).resolve().parent
 
 
@@ -145,6 +145,8 @@ def control(task_id, action):
             conn.execute("UPDATE conversations SET state='opening',runtime_state=CASE WHEN runtime_state='finalize_failed' THEN 'finalizing' ELSE runtime_state END,error=NULL WHERE task_id=?", (task_id,))
         else:
             raise ValueError("Unknown conversation action")
+    if action in ('close', 'interrupt'):
+        db.cancel_desktop_jobs(task_id)
     return row(task_id)
 
 
@@ -709,6 +711,9 @@ class Controller:
         if msg["client_id"] == "initial":
             from runner import task_prompt, PROGRESS_INSTRUCTION
             text = f"[AI Manager message initial]\n" + task_prompt(task_id, msg["text"]) + PROGRESS_INSTRUCTION
+        if msg["client_id"] != "initial" and current["runtime_state"] == "idle":
+            from desktop_dispatch import instruction as desktop_instruction
+            text += desktop_instruction(self.task)
         params = {"threadId": self.task["thread_codex"], "input": [{"type": "text", "text": text}]}
         if current['runtime_state'] == 'idle':
             params.update(approvalPolicy='never', collaborationMode=self.mode_settings(mode))
@@ -789,6 +794,8 @@ class Controller:
                 db.record_task_backup(task_id, url)
                 db.event(task_id, "backup", f"回合完成後備份：{count} 個檔案")
             error = json.dumps(turn.get("error"), ensure_ascii=False) if turn.get("error") else None
+            if db.pending_desktop_jobs(task_id):
+                raise ValueError("本機步驟尚未完成；請等待結果後恢復回合整理")
             task_state(task_id, "waiting_input", error=error)
             set_state(task_id, runtime_state="idle", turn_id=None, error=error)
             db.event(task_id, "finished", "本回合完成，等待下一則訊息" if turn["status"] == "completed" else "本回合已中止或失敗，對話仍保留")

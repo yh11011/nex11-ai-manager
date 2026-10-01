@@ -121,7 +121,8 @@ def cli_command(provider: str, cwd: str, thread_id: str | None,
         if thread_id:
             command += [thread_id]
         command += ["-"]
-        return command
+        from cli_paths import resolve
+        return resolve(command)
     command = ["agy", "--input-format", "stream-json", "--output-format", "stream-json",
                "--dangerously-skip-permissions"]
     if plan_only:
@@ -133,7 +134,8 @@ def cli_command(provider: str, cwd: str, thread_id: str | None,
         command += ["--effort", effort]
     if thread_id:
         command += ["--conversation", thread_id]
-    return command
+    from cli_paths import resolve
+    return resolve(command)
 
 
 def run_ai(task_id: str, provider: str, prompt: str, cwd: str, thread_id: str | None = None, *, conversation_review=False):
@@ -249,6 +251,7 @@ def task_prompt(task_id: str, base: str, extra: str = ""):
     row = db.one("SELECT * FROM tasks WHERE id=?", (task_id,))
     shared = environment.manifest(row["execution_cwd"] or row["cwd"])
     from workspaces import instruction
+    from desktop_dispatch import instruction as desktop_instruction
     rule_paths = ", ".join(rule["path"] for rule in shared["rules"]) or "none"
     skill_names = ", ".join(skill["name"] for skill in shared["skills"]) or "none"
     comments = db.many("SELECT message FROM events WHERE task_id=? AND kind='comment' ORDER BY id", (task_id,))
@@ -259,6 +262,7 @@ def task_prompt(task_id: str, base: str, extra: str = ""):
             "Before acting, inspect the actual state and avoid repeating completed external operations. "
             "Record what was verified and what remains unfinished in your final answer."
             + instruction(row)
+            + desktop_instruction(row)
             + (" Do not modify files or perform external write operations." if row["plan_only"] and row['codex_mode'] == 'direct' else ""))
 
 

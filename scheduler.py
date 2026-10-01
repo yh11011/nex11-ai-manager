@@ -109,6 +109,16 @@ def main():
     for current in db.many("SELECT task_id FROM conversations WHERE state!='closed'"):
         if terminals.pane(current["task_id"]):
             terminals.record(current["task_id"])
+    import threading
+    import tool_inventory
+    def refresh_tools():
+        while True:
+            try:
+                db.save_tool_inventory('vps', tool_inventory.generate(db.DATA_DIR / 'tools'))
+            except Exception as exc:
+                print(f'tool inventory error: {exc}', file=sys.stderr, flush=True)
+            time.sleep(900)
+    threading.Thread(target=refresh_tools, daemon=True).start()
     while True:
         try:
             tick()

@@ -1,0 +1,10 @@
+<!doctype html><html lang="zh-Hant"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'none'"><title>本機設定</title><link rel="stylesheet" href="settings.css"></head><body>
+<h1>本機設定與工具</h1><p id="status" role="status"></p>
+<p>任務使用目前 Windows 帳號與 AI 最高權限模式。關閉主視窗後仍在背景接收工作；選擇「退出」才停止。</p>
+<label><input type="checkbox" id="startup">登入 Windows 後啟動</label>
+<p><button id="refresh">重新檢查工具</button> <button id="folder">開啟工作資料夾</button> <button id="reconnect">重新連接</button></p>
+<h2>工具清單</h2><pre id="tools"></pre>
+<h2>安裝與登入引導</h2><p>先安裝需要的工具，再開啟終端完成登入，最後按「重新檢查工具」。</p>
+<ul><li><button data-url="https://git-scm.com/downloads/win">Git</button></li><li><button data-url="https://cli.github.com/">GitHub CLI</button>：執行 gh auth login，再執行 gh auth setup-git。</li><li><button data-url="https://developers.openai.com/codex/cli/">Codex CLI</button>：完成 CLI 登入。</li><li><button data-url="https://developer.android.com/studio">Android Studio／SDK</button>：設定 SDK 與專案需要的建置版本。</li><li><button data-url="https://adoptium.net/temurin/releases/">Java JDK</button>：依專案要求選擇版本。</li></ul>
+<h2>特殊工具與操作說明</h2><p>人工補充會保留；請勿填入密碼、token 或憑證。</p><textarea id="notes" rows="8"></textarea><p><button id="save">儲存補充</button></p><p id="feedback" role="status"></p>
+<script src="settings.cjs"></script></body></html>
