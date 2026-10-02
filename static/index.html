@@ -4,7 +4,6 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>AI 任務管理</title>
-  <link rel="stylesheet" href="/ai/assets/chat.css">
   <style>
     :root{font:16px/1.6 system-ui,-apple-system,"Segoe UI",sans-serif;color-scheme:light;--page:#f4f5f1;--surface:#fcfcf9;--rail:#eef0eb;--soft:#f1f3ee;--field:#fff;--text:#2c382f;--muted:#5d6a60;--border:#dce3d9;--accent:#386b54;--accent-hover:#2c5945;--accent-text:#fff;--link:#35664f;--danger:#a34248;--focus:#7da88b;--shadow:none;background:var(--page);color:var(--text)}
     @media(prefers-color-scheme:dark){:root:not([data-theme="light"]){color-scheme:dark;--page:#1e2520;--surface:#28312a;--rail:#222b24;--soft:#303b32;--field:#29342c;--text:#e7eee5;--muted:#b6c2b6;--border:#465348;--accent:#bad9c2;--accent-hover:#d0e5d4;--accent-text:#1e3928;--link:#b8d8bf;--danger:#e5a3a4;--focus:#a7d1b0;--shadow:none}}
@@ -34,6 +33,7 @@
     .mobile-only{display:none}#historyPageItems{display:grid;gap:10px}#historyPageItems .task{max-width:none;min-width:0;background:var(--surface);border-color:var(--border)}
     @media(max-width:650px){.mobile-only{display:block}.sidebar{display:none}.menu-open .sidebar{display:flex;position:fixed;z-index:90;inset:58px 0 auto 0;max-height:calc(100dvh - 70px);overflow:auto;background:var(--surface);border-bottom:1px solid var(--border)}.menu-open .side-nav{display:grid;overflow:visible}.menu-open .nav-button{width:100%;min-height:44px}.sidebar .side-section,.sidebar-bottom{display:none}.topbar{position:sticky;top:0;z-index:91}.menu-open .topbar{background:var(--surface)}#dashboardStats,#dashboardView>.dashboard-grid{display:none}#mobileAttention h2{font-size:1rem;margin-top:20px}#mobileAttention .task{min-width:0;max-width:none;background:var(--surface);border:1px solid var(--border);margin-bottom:8px;min-height:55px}#historyBack{margin-bottom:16px}.history-flyout{display:none}}
   </style>
+  <link rel="stylesheet" href="/ai/assets/chat.css">
 </head>
 <body>
   <section id="login" class="login-wrap">
@@ -300,6 +300,7 @@ function setView(view){
   history.replaceState(null,'','#'+view);
   $('error').textContent='';
   window.scrollTo(0,0);
+  document.querySelector('.main').scrollTop=0;
   if(view==='create'&&$('app').classList.contains('ready'))loadPresets().catch(msg);
   if(view==='projects'&&$('app').classList.contains('ready'))loadProjects().catch(msg);
   if(view==='schedules'&&$('app').classList.contains('ready'))loadSchedules().catch(msg);
@@ -1167,7 +1168,7 @@ async function show(id,reset=true){
     $('output').textContent=t.output||'尚無成果';
     $('taskErrorPanel').hidden=!t.error;$('taskError').textContent=t.error||'';
     renderOverview(t);
-    conversationTask=Boolean(t.interactive);$('conversationPanel').hidden=!conversationTask;
+    conversationTask=Boolean(t.interactive);$('conversationPanel').hidden=false;
     $('messageTitle').textContent=conversationTask?'繼續對話':'補充要求';$('messageHelp').textContent=conversationTask?'執行中送出的補充會立即加入佇列，提交給正在工作的 AI；回覆後可繼續溝通。':'對目前任務提供後續指示。';
     $('actions').replaceChildren();
     if(conversationTask){
@@ -1182,7 +1183,7 @@ async function show(id,reset=true){
       if(c.state==='open'&&c.runtime_state==='running')action('停止目前回合','interrupt');
       if(c.state==='interrupted')action('恢復對話','recover');
       if(!['closed','closing'].includes(c.state))action('關閉 tmux／結束對話','close',true);
-    }else{ChatUI.close();$('comment').disabled=false;$('commentForm').querySelector('button.primary').disabled=false}
+    }else{ChatUI.openLegacy(t,observedEvents);$('comment').disabled=false;$('commentForm').querySelector('button.primary').disabled=false}
     if(!conversationTask&&!['delivered','failed','canceled'].includes(t.status)){
       const b=document.createElement('button');b.textContent='取消任務';b.className='danger';
       b.onclick=()=>api('/tasks/'+id+'/cancel','POST',{}).then(refresh).catch(msg);$('actions').append(b);
@@ -1204,6 +1205,7 @@ async function show(id,reset=true){
       if(!technical&&$('events').dataset.empty){$('events').replaceChildren();delete $('events').dataset.empty}
       $(technical?'technicalEvents':'events').append(renderEvent(e));lastEvent=e.id;observedEvents.push(e);
     }
+    if(!conversationTask)ChatUI.openLegacy(t,observedEvents);
     renderFlow(t);
     if(!$('events').children.length){$('events').textContent='尚無階段進度';$('events').dataset.empty='true'}
   }catch(e){msg(e)}

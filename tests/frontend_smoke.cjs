@@ -24,6 +24,7 @@ function expect(locator){
  tasks.push({...task,id:'approved',title:'本人已確認',status:'delivered',human_approved:1,cwd:'/home/ubuntu/tw-stock-agent'}, {...task,id:'auto-delivered',title:'自動交付待審',status:'delivered',human_approved:0,cwd:''});
  let messages=Array.from({length:20},(_,i)=>({id:i,client_id:'message-'+i,role:i%2?'assistant':'user',text:'既有對話內容\n'.repeat(7),state:'received',created_at:now-i,turn_id:'first'}));
  let nativeGoal=null,pendingSettings=null,answerPosts=0,stopPosts=0,settingsPosts=0;
+ let legacyCommentPosts=0;
  let round=1,events=[{id:1,kind:'created',message:'任務已排隊',created_at:now-1000},{id:2,kind:'start',message:'AI 開始',created_at:now-999},{id:3,kind:'progress',message:'驗證：測試成功',created_at:now-1},{id:4,kind:'finished',message:'本回合完成',created_at:now}];
  const commandCatalog=[{name:'plan',description:'只產生執行計畫，不修改程式',available:true,requires_confirmation:false},{name:'status',description:'查詢任務狀態',available:true,requires_confirmation:false},{name:'help',description:'列出指令',available:true,requires_confirmation:false}];
  const draft={id:'project1',title:'整理股票代理文件',idea:'整理文件',status:'draft',jobs:[],plan:'',review_round:0};
@@ -61,6 +62,9 @@ function expect(locator){
    }
    else if(path==='/tasks/d123')value=tasks[3];
    else if(path==='/tasks/d123/events')value=[];
+   else if(path==='/tasks/d123/comments'){legacyCommentPosts++;value={ok:true}}
+   else if(path==='/tasks/b123')value={...tasks[1],machine:'windows',provider:'agy'};
+   else if(path==='/tasks/b123/events')value=[{id:10,kind:'progress',message:'實作：桌面端進行中',created_at:now}];
    await route.fulfill({json:value});
  });
  await page.route('https://aim.test/ai/',r=>r.fulfill({contentType:'text/html',body:fs.readFileSync(require('path').resolve(__dirname,'../static/index.html'),'utf8')}));
@@ -255,8 +259,30 @@ function expect(locator){
 
  await page.locator('#navTasks').click();
  await page.evaluate(()=>show('d123'));
+ await expect(page.locator('#conversationMessages')).toContainText('部分成果');
+ if(await page.locator('#chatControls').isVisible())throw Error('legacy task exposes unsupported settings');
+ if(await page.evaluate(()=>window.__streams.some(s=>!s.closed)))throw Error('legacy task opens conversation stream');
+ await page.screenshot({path:'/tmp/ai-manager-legacy-task.png',fullPage:true});
+ await page.locator('#chatInfoToggle').click();
  await expect(page.locator('#output')).toHaveText('部分成果');
  await expect(page.locator('#taskError')).toHaveText('失敗原因');
+ await page.locator('#comment').fill('補充舊任務');await page.locator('#comment').press('Enter');
+ await page.waitForTimeout(200);if(legacyCommentPosts!==1)throw Error('legacy comment did not use existing API');
+ await page.evaluate(()=>show('b123'));
+ await expect(page.locator('#conversationMessages')).toContainText('實作：桌面端進行中');
+ await expect(page.locator('#conversationMessages')).toContainText('Antigravity');
+ if(await page.locator('#chatControls').isVisible())throw Error('desktop task exposes Codex settings');
+ await page.setViewportSize({width:390,height:844});
+ await page.screenshot({path:'/tmp/ai-manager-desktop-task-mobile.png',fullPage:true});
+ await page.locator('#chatInfoToggle').click();await expect(page.locator('#taskInfoPanel')).toBeVisible();
+ await page.locator('#chatInfoClose').click();await page.locator('#chatBack').click();
+ await page.setViewportSize({width:1440,height:1000});
+ for(const [nav,view] of [['navSettings','settingsView'],['navUsage','usageView'],['navDevices','devices'],['navCreate','newTaskView']]){
+   await page.locator('#'+nav).click();await expect(page.locator('#'+view)).toBeVisible();
+   const style=await page.evaluate(()=>({page:getComputedStyle(document.documentElement).getPropertyValue('--page').trim(),rail:getComputedStyle(document.querySelector('.sidebar')).width}));
+   if(!['#fff','#191919'].includes(style.page)||style.rail!=='248px')throw Error('shared design missing: '+nav);
+   await page.screenshot({path:'/tmp/ai-manager-'+view+'.png',fullPage:true});
+ }
  await page.setViewportSize({width:390,height:844});await page.locator('#mobileMenu').click();await page.locator('#navTasks').click();
  await expect(page.locator('#mobileConsole')).toBeVisible();
  if(await page.locator('#taskCategories').isVisible()||await page.locator('#workflowSummary').isVisible()||await page.locator('#tasks').isVisible())throw Error('mobile homepage has desktop/history information');

@@ -46,7 +46,7 @@ const ChatUI=(()=>{
   }
   function close(){
     if(source)source.close();source=null;streamTask=null;task=null;state=null;cursor=0;items.clear();requests.clear();nodes.clear();settingsSignature='';
-    document.body.classList.remove('chat-active','info-open','rail-collapsed');
+    document.body.classList.remove('chat-active','info-open','rail-collapsed','legacy-task');
     if(frame){cancelAnimationFrame(frame);frame=null}
   }
   function view(name){if(name!=='detail')close()}
@@ -55,7 +55,7 @@ const ChatUI=(()=>{
   function messageNode(entry){
     const {role,text,streaming,delivery}=entry;
     const card=el('article','chat-message '+role+(streaming?' streaming':''));card.dataset.role=role;
-    const head=el('div','chat-message-head');head.append(el('strong','',role==='user'?'你':'Codex'),el('span','',streaming?'正在生成':delivery||''));card.append(head);
+    const head=el('div','chat-message-head');head.append(el('strong','',role==='user'?'你':task?.provider==='agy'?'Antigravity':task?.provider==='both'?'AI':'Codex'),el('span','',streaming?'正在生成':delivery||''));card.append(head);
     if(role==='user')card.append(el('div','markdown',text));else card.append(markdown(text));return card;
   }
   function toolNode(item){
@@ -110,6 +110,7 @@ const ChatUI=(()=>{
     renderRequests();renderState();
   }
   function renderState(){
+    if(!task?.interactive)return;
     const running=state.runtime_state==='running';
     const pending=[...requests.values()].some(x=>x.state==='pending');
     const labels={starting:'準備對話中',idle:'等待你的訊息',running:'Codex 正在工作',finalizing:'整理成果與備份',finalize_failed:'整理成果失敗',interrupt_requested:'正在停止',stopped:'對話已結束'};
@@ -230,9 +231,39 @@ const ChatUI=(()=>{
       // A polling response can precede newer SSE events; don't overwrite newer projections.
       if((nextState.cursor||0)>=cursor){items=new Map((nextState.items||[]).map(x=>[x.item_id,x]));requests=new Map((nextState.requests||[]).map(x=>[x.id,x]));cursor=nextState.cursor||cursor;state=nextState}
     }
+    document.body.classList.remove('legacy-task');
+    byId('comment').placeholder='詢問 Codex，或描述接下來的工作…';
     document.body.classList.add('chat-active');byId('chatBack').textContent=detailReturnView==='history'?'← 歷史':'← 任務';byId('chatWorkspace').textContent=workspaceName(nextTask.cwd)||'VPS';
     if(changed||streamTask!==nextTask.id)connect(nextTask.id);
     render();resizeComposer();
+  }
+  function openLegacy(nextTask,events){
+    if(byId('detailView').hidden)return;
+    const changed=task?.id!==nextTask.id;
+    if(changed){close();byId('conversationMessages').replaceChildren();byId('chatRequests').replaceChildren()}
+    task=nextTask;
+    document.body.classList.add('chat-active','legacy-task');
+    byId('chatWorkspace').textContent=workspaceName(task.cwd)||task.machine;
+    byId('chatBack').textContent=detailReturnView==='history'?'← 歷史':'← 任務';
+    byId('chatStatus').textContent=statusLabels[task.status]||task.status;
+    byId('chatConnection').textContent='任務紀錄';
+    byId('conversationState').textContent=task.machine+' · '+task.provider;
+    byId('comment').placeholder='補充這項任務的要求…';
+    byId('chatStop').hidden=true;
+    const box=byId('conversationMessages'),follow=changed||nearBottom(),scroll=box.scrollTop;
+    const signature=JSON.stringify([task.prompt,task.output,task.error,events]);
+    if(box.dataset.legacySignature!==signature||changed){
+      box.replaceChildren(messageNode({role:'user',text:task.prompt}));
+      for(const event of events){
+        if(event.kind==='comment')box.append(messageNode({role:'user',text:event.message}));
+        else if(['start','progress','finished','error','canceled','resume','approved'].includes(event.kind))box.append(renderEvent(event));
+      }
+      if(task.output)box.append(messageNode({role:'assistant',text:task.output}));
+      if(task.error)box.append(el('p','request-error',task.error));
+      box.dataset.legacySignature=signature;
+    }
+    box.scrollTop=follow?box.scrollHeight:scroll;
+    byId('latestConversation').hidden=nearBottom();resizeComposer();
   }
   function resizeComposer(){const input=byId('comment');if(!document.body.classList.contains('chat-active'))return;input.style.height='auto';input.style.height=Math.min(180,Math.max(52,input.scrollHeight))+'px'}
   function info(open){document.body.classList.toggle('info-open',open);byId('chatInfoToggle').setAttribute('aria-expanded',String(open));if(!open)byId('chatInfoToggle').focus()}
@@ -241,7 +272,7 @@ const ChatUI=(()=>{
     byId('chatInfoToggle').onclick=()=>info(!document.body.classList.contains('info-open'));byId('chatInfoClose').onclick=()=>info(false);
     byId('chatRailToggle').onclick=()=>{if(matchMedia('(max-width:650px)').matches){document.body.classList.toggle('menu-open');byId('mobileMenu').setAttribute('aria-expanded',String(document.body.classList.contains('menu-open')))}else{document.body.classList.toggle('rail-collapsed');byId('chatRailToggle').setAttribute('aria-expanded',String(!document.body.classList.contains('rail-collapsed')))}};
     byId('chatStop').onclick=async()=>{if(!task)return;const id=task.id;byId('chatStop').disabled=true;try{await api('/tasks/'+id+'/conversation/interrupt','POST',{});if(task?.id===id){state.runtime_state='interrupt_requested';renderState()}}catch(error){msg(error);byId('chatStop').disabled=false}};
-    const queueSettings=()=>{if(!task)return;const id=task.id,settings={model:byId('chatModel').value||null,effort:byId('chatEffort').value||null,mode:byId('chatMode').value};settingsWrite=settingsWrite.then(()=>settingsChanged(id,settings));return settingsWrite};
+    const queueSettings=()=>{if(!task?.interactive)return;const id=task.id,settings={model:byId('chatModel').value||null,effort:byId('chatEffort').value||null,mode:byId('chatMode').value};settingsWrite=settingsWrite.then(()=>settingsChanged(id,settings));return settingsWrite};
     byId('chatMode').onchange=queueSettings;byId('chatModel').onchange=()=>{renderEfforts('');queueSettings()};byId('chatEffort').onchange=queueSettings;
     byId('comment').addEventListener('input',resizeComposer);
     byId('comment').addEventListener('keydown',event=>{if(!task||event.isComposing||event.keyCode===229||event.defaultPrevented||!byId('commentCommands').hidden)return;if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();if(!byId('chatSend').disabled)byId('commentForm').requestSubmit()}});
@@ -250,5 +281,5 @@ const ChatUI=(()=>{
     const form=byId('commentForm'),handler=form.onsubmit;
     form.onsubmit=async event=>{const id=selected;if(sending){event.preventDefault();return}sending=true;if(task)renderState();try{byId('error').textContent='';event.preventDefault();await settingsWrite;if(selected===id)await handler(event)}finally{sending=false;if(task)renderState()}};
   });
-  return {open,close,view,latest,resizeComposer,markdown,apply};
+  return {open,openLegacy,close,view,latest,resizeComposer,markdown,apply};
 })();
