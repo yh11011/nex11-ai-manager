@@ -24,7 +24,7 @@
 | 工作備份 | `backup.py` | `tests/test_backup.py` | tests/test_backup.py |
 | 配額、用量歷史與模型 | `quota.py` | `server.py`、`db.py`、`static/index.html` | tests/test_quota.py、tests/test_state.py |
 | 管理 CLI | `taskctl.py` | `client.py` | taskctl.py --help |
-| OpenClaw 直接派工指引與外部工作紀錄 | `docs/openclaw-manager/README.md` | 同目錄 recorder.py、skills/project-manager | tests/test_openclaw_recorder.py；OpenClaw health／MCP probe |
+| OpenClaw 直接派工指引與外部工作紀錄 | `docs/openclaw-manager/README.md` | 同目錄 recorder.py、skills/（管理、worker 提示詞與 Cloudflare 規劃） | tests/test_openclaw_recorder.py；OpenClaw health／MCP probe |
 | 環境與指引記錄 | `environment.py` | `runner.py`、`agent.py` | 核對 manifest；這是應用記錄，不代表 Codex 真正載入鏈 |
 | 全域指引與本機同步 | `docs/agent-guides/README.md` | `docs/agent-guides/sync.py`、`docs/agent-guides/validate.py`、`docs/agent-guides/ROLLOUT.md` | sync.py --check；validate.py |
 | 服務部署 | `deploy` | `README.md` | systemctl status 與 /ai/ |
@@ -37,6 +37,7 @@
 
 每輪修改後核對並新增一筆，最多 20 筆，最新在前；純討論與唯讀查詢不新增。
 
+- 2026-10-05：新增 worker-handoff 與 cloudflare-release-planning 管理者技能，官方文件導向提示詞與對話續接；五項精簡技能同步 OpenClaw。
 - 2026-10-05：更新 OpenClaw 計畫確認後自主交付、互動式 tmux 與記憶規則；個人資料只留本機，共用模板與派工指引同步。
 - 2026-10-05：記錄 Codex 0.159.1 隔離安裝與 appServer.command，預設改為 6.1 Sol／6 Sol fallback，補充代理覆蓋及 Gateway 驗收；入口與職責無變動。
 - 2026-10-05：派工驗收後指引改為明確設定 600 秒並背景啟動，主對話預算 900 秒；紀錄工具補充更新必傳 project_id 的說明與回傳欄位，路徑與職責無變動。
@@ -56,4 +57,3 @@
 - 2026-09-30：修正 OAuth 授權頁 CSP，允許經註冊驗證的 callback origin，避免登入成功後跳回 ChatGPT 被瀏覽器擋下；新增表單重送與 CSP 回歸驗證，路徑無變動。
 - 2026-09-30：修正既有網站登入 cookie 與 OAuth 表單 Origin:null 的相容性，保留授權請求 cookie 驗證及其他 API 來源限制；路徑與職責無變動。
 - 2026-09-30：新增 ChatGPT 遠端 MCP、35 個查詢／操作工具及獨立 OAuth 授權；沿用網站工作流程，新增公開 discovery 路由與接入說明。
-- 2026-09-30：全域指引新增 Cloudflare CLI 使用規則；地圖路徑與職責無變動。

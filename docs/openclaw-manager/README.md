@@ -29,9 +29,9 @@ openclaw config set plugins.entries.codex.config.appServer.command /home/ubuntu/
 
 角色與穩定記憶位於 `~/.openclaw/workspace`。`workspace/AGENTS.md`、`workspace/SOUL.md` 為共用規則來源；其餘身分、使用者與記憶檔為不含私人資料的初始化模板，不可覆蓋既有本機內容。個人資料只在本機維護、不回填 Git。派工 skill 的版本來源為本目錄 `skills/project-manager/SKILL.md`，安裝時複製到工作區。`config.example.json` 為不含憑證的設定範例。專案資料、Codex／Antigravity 個人狀態與 AI Manager 資料不屬於 OpenClaw 重置範圍。
 
-以下是既有環境配置紀錄，不是新的逐項請示政策；本輪只改文件，未重新核實或調整執行環境。高層授權已更新，實際工具仍可能要求確認，交由管理者執行前查核並提出必要設定方案，不宣稱兩者已一致。
+以下是先前的環境配置紀錄，不是新的逐項請示政策；技能安裝不代表已重新核實或調整所有執行權限。高層授權已更新，實際工具仍可能要求確認，交由管理者執行前查核並提出必要設定方案，不宣稱兩者已一致。
 
-Codex app-server 使用 agent home，native sandbox 為 read-only，approvalPolicy 為 on-request、reviewer 為 user；Gateway exec 採 allowlist 且 ask on-miss，只有 `/usr/bin/` 下的 cat、ls、head、tail、pwd 預先允許，其他命令需人工確認，無確認時拒絕。這輪不更改允許清單；未來調整需具體查核並依安全權限規則確認。Discord 私訊提供人工確認。只准許自有管理 skill、github、tmux；關閉自主 skill workshop、dreaming 與 heartbeat。不預設外部 embedding API；穩定記憶先使用文件，按需讀取。
+Codex app-server 使用 agent home，native sandbox 為 read-only，approvalPolicy 為 on-request、reviewer 為 user；Gateway exec 採 allowlist 且 ask on-miss，只有 `/usr/bin/` 下的 cat、ls、head、tail、pwd 預先允許，其他命令需人工確認，無確認時拒絕。本次未更改命令執行允許清單；未來調整需具體查核並依安全權限規則確認。Discord 私訊提供人工確認。技能清單見下方「管理者技能」；關閉自主 skill workshop、dreaming 與 heartbeat。不預設外部 embedding API；穩定記憶先使用文件，按需讀取。
 
 停用管理者的直接 write、edit、apply_patch 工具，避免 Gateway 檔案工具繞過原生沙箱。在上述限制仍有效時，自行修改需透過可用的 Gateway 命令及其實際確認流程；本機工作紀錄僅由上述限定用途的 MCP 工具寫入。
 
@@ -52,3 +52,13 @@ openclaw health
 ```
 
 實際派工測試只用隔離臨時專案；驗證未確認計畫不啟動、計畫確認後範圍內不逐項重問，並查核互動式 tmux、追加訊息辨識、結果及紀錄。這輪文件更新未啟動 worker 或測試實際佇列；正式 Discord 載入與環境能力仍需驗證。
+
+## 管理者技能
+
+2026-10-05 依使用者要求維持五個可見技能：project-manager、worker-handoff、cloudflare-release-planning、github、tmux。前兩個負責工作管理與官方文件導向的派工溝通，Cloudflare 技能只負責規劃與驗收；完整部署、Wrangler、瀏覽器等實作技能留給 worker 按需使用。
+
+版本來源為本目錄 `skills/`，完整複製各技能目錄（含 references）至 `~/.openclaw/workspace/skills/`，並以 OpenClaw config set 更新 `agents.defaults.skills`，保留其他設定。不可覆蓋私人身分、記憶或工作日誌。驗證 config validate、skills --agent main --json list 及 health；模型可見不等於每回合都讀取，現有對話須以實際技能快照為準。
+
+提示詞以官方文件與本機 help 為依據，記錄查核日期及適用版本；新版本／工具或操作失敗再查。此次查核 Codex 0.160.0、agy 1.2.17 的互動與續接入口，未將 help 成功描述為登入或完整派工測試通過。
+
+本次安裝驗證：三個工作區技能格式通過、安裝副本與來源一致、相對引用存在，OpenClaw config validate 與 health 通過，main 清單確認五個技能 eligible/modelVisible 均為 true，設定熱載入無需重啟。全域 sync.py --check 通過；validate.py 在既有台股專案路徑別名（/home/ubuntu/tw-stock-agent 與 /home/ubuntu/nex11/tw-stock-agent）處拋出 ValueError，未改動該跨專案工具。未執行真實 worker 派工或外部部署。
