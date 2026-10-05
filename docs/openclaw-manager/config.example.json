@@ -14,11 +14,18 @@
       "workspace": "/home/ubuntu/.openclaw/workspace",
       "skipBootstrap": true,
       "model": {
-        "primary": "openai/gpt-6-astra",
-        "fallbacks": []
+        "primary": "openai/gpt-6.1-sol",
+        "fallbacks": [
+          "openai/gpt-6-sol"
+        ]
       },
       "models": {
-        "openai/gpt-6-astra": {
+        "openai/gpt-6.1-sol": {
+          "agentRuntime": {
+            "id": "codex"
+          }
+        },
+        "openai/gpt-6-sol": {
           "agentRuntime": {
             "id": "codex"
           }
@@ -33,7 +40,8 @@
       },
       "modelPolicy": {
         "allow": [
-          "openai/gpt-6-astra"
+          "openai/gpt-6.1-sol",
+          "openai/gpt-6-sol"
         ]
       },
       "skills": [
@@ -118,7 +126,8 @@
             "clearEnv": [
               "OPENAI_API_KEY",
               "CODEX_API_KEY"
-            ]
+            ],
+            "command": "/home/ubuntu/.openclaw/tools/codex-0.159.1/node_modules/.bin/codex"
           }
         }
       },

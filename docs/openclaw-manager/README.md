@@ -2,6 +2,17 @@
 
 OpenClaw 2026.9.8 以 Discord 收取工作，使用 ChatGPT 登入與 agent 隔離的 Codex 原生執行環境。直接呼叫 Codex／Antigravity；前期派工與自行修改先由使用者確認。自主權只有使用者明確調整後才改變。
 
+## Codex 版本與 Sol 模型
+
+2026-10-05 核對：外掛 `@openclaw/codex@2026.9.7`／`2026.9.8` 內附 Codex 0.158.0；同一 ChatGPT 憑證使用 0.158.0 呼叫 6.1 Sol 被拒絕，主機 0.160.0 則成功。依使用者選擇另行安裝 0.159.1，透過外掛支援的 `appServer.command` 指定，保留外掛套件原始依賴與主機 Codex。
+
+```sh
+npm install --prefix /home/ubuntu/.openclaw/tools/codex-0.159.1 --no-audit --no-fund @openai/codex@0.159.1
+openclaw config set plugins.entries.codex.config.appServer.command /home/ubuntu/.openclaw/tools/codex-0.159.1/node_modules/.bin/codex
+```
+
+更新 AppArmor 中對應版本的 bubblewrap 路徑後重啟 Gateway。全域與 `main` 預設統一使用 `openai/gpt-6.1-sol`，fallback 為 `openai/gpt-6-sol`。CLI `models set` 只改全域，代理設定可覆蓋它；必須核對兩處。驗收用 Gateway 的新對話、不指定 `--model`，檢查實際回傳模型及 fallbackAttempts；`agent exec` 的獨立成功不足以證明 Discord 使用的 Codex runtime 成功。
+
 ## 紀錄介面
 
 `recorder.py` 為 stdio MCP，只公開 `record_work` 與 `read_work`。透過既有受認證 HTTP API 建立／更新專案草稿，從不發布或建立執行任務。草稿的 `idea` 保存帶有 `openclaw-external-work-v1` 標記的工作日誌；狀態只是紀錄，不構成授權。每項工作由 proposed 開始；拒絕更新其他草稿或已發布專案。超過草稿大小限制時明確要求另建續篇。

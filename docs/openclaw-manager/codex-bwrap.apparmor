@@ -1,4 +1,4 @@
-# Permit user namespaces only for the two verified Codex bubblewrap binaries.
+# Permit user namespaces only for the verified Codex bubblewrap binaries.
 # Keep kernel.apparmor_restrict_unprivileged_userns enabled globally.
 abi <abi/4.0>,
 include <tunables/global>
@@ -8,5 +8,9 @@ profile openclaw-codex-bwrap /home/ubuntu/.openclaw/extensions/codex/node_module
 }
 
 profile openclaw-codex-worker-bwrap /home/ubuntu/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-linux-arm64/vendor/aarch64-unknown-linux-musl/codex-resources/bwrap flags=(unconfined) {
+  userns,
+}
+
+profile openclaw-codex-sol-bwrap /home/ubuntu/.openclaw/tools/codex-0.159.1/node_modules/@openai/codex-linux-arm64/vendor/aarch64-unknown-linux-musl/codex-resources/bwrap flags=(unconfined) {
   userns,
 }
