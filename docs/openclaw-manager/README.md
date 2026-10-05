@@ -1,6 +1,6 @@
 # OpenClaw 專案管理者
 
-OpenClaw 2026.9.8 以 Discord 收取工作，使用 ChatGPT 登入與 agent 隔離的 Codex 原生執行環境。直接呼叫 Codex／Antigravity；前期派工與自行修改先由使用者確認。自主權只有使用者明確調整後才改變。
+OpenClaw 2026.9.8 以 Discord 收取工作，使用 ChatGPT 登入與 agent 隔離的 Codex 原生執行環境。直接呼叫 Codex／Antigravity。2026-10-05 使用者已將合作方式改為先確認開發計畫，再自主完成範圍內派工、驗證、提交、推送與既有部署；重大變更及高風險例外依工作區 AGENTS.md。
 
 ## Codex 版本與 Sol 模型
 
@@ -25,13 +25,15 @@ openclaw config set plugins.entries.codex.config.appServer.command /home/ubuntu/
 /home/ubuntu/nex11/ai-manager/.venv/bin/python /home/ubuntu/nex11/ai-manager/docs/openclaw-manager/recorder.py
 ```
 
-## 工作區與安全預設
+## 工作區與既有環境限制
 
-角色與穩定記憶位於 `~/.openclaw/workspace`，新模板在 `workspace/`；派工 skill 的版本來源為本目錄 `skills/project-manager/SKILL.md`，安裝時複製到工作區。`config.example.json` 為不含憑證的設定範例。專案資料、Codex／Antigravity 個人狀態與 AI Manager 資料不屬於 OpenClaw 重置範圍。
+角色與穩定記憶位於 `~/.openclaw/workspace`。`workspace/AGENTS.md`、`workspace/SOUL.md` 為共用規則來源；其餘身分、使用者與記憶檔為不含私人資料的初始化模板，不可覆蓋既有本機內容。個人資料只在本機維護、不回填 Git。派工 skill 的版本來源為本目錄 `skills/project-manager/SKILL.md`，安裝時複製到工作區。`config.example.json` 為不含憑證的設定範例。專案資料、Codex／Antigravity 個人狀態與 AI Manager 資料不屬於 OpenClaw 重置範圍。
 
-Codex app-server 使用 agent home，native sandbox 為 read-only，approvalPolicy 為 on-request、reviewer 為 user；Gateway exec 採 allowlist 且 ask on-miss，只有 `/usr/bin/` 下的 cat、ls、head、tail、pwd 預先允許，其他命令需人工確認，無確認時拒絕。不可將 shell、Python、Codex 或 agy 加入永久允許清單。Discord 私訊提供人工確認。只准許自有管理 skill、github、tmux；關閉自主 skill workshop、dreaming 與 heartbeat。不預設外部 embedding API；穩定記憶先使用文件，按需讀取。
+以下是既有環境配置紀錄，不是新的逐項請示政策；本輪只改文件，未重新核實或調整執行環境。高層授權已更新，實際工具仍可能要求確認，交由管理者執行前查核並提出必要設定方案，不宣稱兩者已一致。
 
-停用管理者的直接 write、edit、apply_patch 工具，避免 Gateway 檔案工具繞過原生沙箱。需要自行修改時，使用經確認的 Gateway 命令；本機工作紀錄僅由上述限定用途的 MCP 工具寫入。
+Codex app-server 使用 agent home，native sandbox 為 read-only，approvalPolicy 為 on-request、reviewer 為 user；Gateway exec 採 allowlist 且 ask on-miss，只有 `/usr/bin/` 下的 cat、ls、head、tail、pwd 預先允許，其他命令需人工確認，無確認時拒絕。這輪不更改允許清單；未來調整需具體查核並依安全權限規則確認。Discord 私訊提供人工確認。只准許自有管理 skill、github、tmux；關閉自主 skill workshop、dreaming 與 heartbeat。不預設外部 embedding API；穩定記憶先使用文件，按需讀取。
+
+停用管理者的直接 write、edit、apply_patch 工具，避免 Gateway 檔案工具繞過原生沙箱。在上述限制仍有效時，自行修改需透過可用的 Gateway 命令及其實際確認流程；本機工作紀錄僅由上述限定用途的 MCP 工具寫入。
 
 Codex bridge 的未指定工具逾時為 90 秒，且包含等待人工確認。派工 skill 要求每次 exec 明確指定 `timeoutSeconds: 600`，worker 使用 background 啟動；主對話預算為 900 秒。工具確認最多等待 10 分鐘，超時先核對狀態再重試，不能因為 Discord 卡片仍可見就假定命令仍等待中。
 
@@ -49,4 +51,4 @@ openclaw mcp doctor work-records --probe
 openclaw health
 ```
 
-實際派工測試只用隔離臨時專案；先測未確認不啟動，再測明確確認後的 Codex、Antigravity 結果與紀錄。正式 Discord 私訊仍需由使用者驗證。
+實際派工測試只用隔離臨時專案；驗證未確認計畫不啟動、計畫確認後範圍內不逐項重問，並查核互動式 tmux、追加訊息辨識、結果及紀錄。這輪文件更新未啟動 worker 或測試實際佇列；正式 Discord 載入與環境能力仍需驗證。
