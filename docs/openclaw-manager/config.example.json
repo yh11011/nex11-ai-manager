@@ -43,7 +43,8 @@
       ],
       "bootstrapMaxChars": 12000,
       "bootstrapTotalMaxChars": 40000,
-      "maxConcurrent": 1
+      "maxConcurrent": 1,
+      "timeoutSeconds": 900
     },
     "entries": {
       "main": {

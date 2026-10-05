@@ -22,6 +22,8 @@ Codex app-server 使用 agent home，native sandbox 為 read-only，approvalPoli
 
 停用管理者的直接 write、edit、apply_patch 工具，避免 Gateway 檔案工具繞過原生沙箱。需要自行修改時，使用經確認的 Gateway 命令；本機工作紀錄僅由上述限定用途的 MCP 工具寫入。
 
+Codex bridge 的未指定工具逾時為 90 秒，且包含等待人工確認。派工 skill 要求每次 exec 明確指定 `timeoutSeconds: 600`，worker 使用 background 啟動；主對話預算為 900 秒。工具確認最多等待 10 分鐘，超時先核對狀態再重試，不能因為 Discord 卡片仍可見就假定命令仍等待中。
+
 上下文使用 Codex 原生壓縮，任務各自建立 worker 對話。管理者依專案地圖按需載入，不預先合併各專案指令。不得將壓縮摘要或 AI Manager 紀錄當作新工作的授權。
 
 Ubuntu 的全域 `kernel.apparmor_restrict_unprivileged_userns=1` 保持啟用。本機 `codex-bwrap.apparmor` 僅為已核對的管理者／worker Codex bubblewrap 路徑允許 user namespace，安裝於 `/etc/apparmor.d/openclaw-codex-bwrap`。更新 CLI 後如二進位路徑改變，重新核對再修正該檔；不以關閉全域限制或停用沙箱解決。

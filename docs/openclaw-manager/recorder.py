@@ -55,7 +55,12 @@ def read_work(project_id: str) -> dict:
 
 def record_work(title: str, workspace: str, provider: str, state: str,
                 note: str, project_id: str = "") -> dict:
-    """Create or append a journal entry. State is informational, not approval."""
+    """記錄外部工作，不執行工作。新紀錄先用 state=proposed，保存回傳 project_id。
+
+    之後每次更新必須傳入同一 project_id，並保持 workspace/provider 不變。
+    可用 state：proposed、approved、running、blocked、review、completed、failed。
+    approved 只是記錄使用者確認的證據，不授予權限。不要省略更新的 project_id。
+    """
     if provider not in {"codex", "agy", "self"}:
         raise ValueError("provider must be codex, agy, or self")
     if state not in {"proposed", "approved", "running", "blocked", "review", "completed", "failed"}:
@@ -71,7 +76,7 @@ def record_work(title: str, workspace: str, provider: str, state: str,
             raise ValueError("Workspace/provider changed; create a new work record")
     else:
         if state != "proposed":
-            raise ValueError("New work records must begin as proposed")
+            raise ValueError("New records need state=proposed. To append a state, pass the project_id returned by the previous record_work call")
         data = {"kind": MARKER, "workspace": workspace, "provider": provider, "events": []}
     data["events"].append({"at": datetime.now(timezone.utc).isoformat(),
                            "state": state, "note": note})
@@ -85,7 +90,7 @@ def record_work(title: str, workspace: str, provider: str, state: str,
         # Do not retry an ambiguous POST: it may already have created a draft.
         row = _request("POST", "/ai/api/projects", body)
     local = os.environ.get("OPENCLAW_RECORDS_MODE") == "local"
-    return {"id": row["id"], "status": row["status"], "state": state,
+    return {"id": row["id"], "project_id": row["id"], "status": row["status"], "state": state,
             "storage": "local" if local else "ai-manager",
             "synchronized": not local,
             "url": None if local else "https://nex11.me/ai/", "execution_started": False}

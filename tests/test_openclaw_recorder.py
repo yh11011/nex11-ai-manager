@@ -17,6 +17,7 @@ class RecorderTests(unittest.TestCase):
         with patch.object(recorder, "request", return_value={"id": "p1", "status": "draft"}) as req:
             result = recorder.record_work("修正畫面", "/tmp/project", "codex", "proposed", "待使用者確認")
         self.assertFalse(result["execution_started"])
+        self.assertEqual(result["project_id"], result["id"])
         method, path, body = req.call_args.args
         self.assertEqual((method, path), ("POST", "/ai/api/projects"))
         self.assertEqual(json.loads(body["idea"])["events"][0]["state"], "proposed")
