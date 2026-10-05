@@ -24,6 +24,7 @@
 | 工作備份 | `backup.py` | `tests/test_backup.py` | tests/test_backup.py |
 | 配額、用量歷史與模型 | `quota.py` | `server.py`、`db.py`、`static/index.html` | tests/test_quota.py、tests/test_state.py |
 | 管理 CLI | `taskctl.py` | `client.py` | taskctl.py --help |
+| OpenClaw 直接派工指引與外部工作紀錄 | `docs/openclaw-manager/README.md` | 同目錄 recorder.py、skills/project-manager | tests/test_openclaw_recorder.py；OpenClaw health／MCP probe |
 | 環境與指引記錄 | `environment.py` | `runner.py`、`agent.py` | 核對 manifest；這是應用記錄，不代表 Codex 真正載入鏈 |
 | 全域指引與本機同步 | `docs/agent-guides/README.md` | `docs/agent-guides/sync.py`、`docs/agent-guides/validate.py`、`docs/agent-guides/ROLLOUT.md` | sync.py --check；validate.py |
 | 服務部署 | `deploy` | `README.md` | systemctl status 與 /ai/ |
@@ -36,6 +37,7 @@
 
 每輪修改後核對並新增一筆，最多 20 筆，最新在前；純討論與唯讀查詢不新增。
 
+- 2026-10-05：新增 OpenClaw 專案管理派工指引與 stdio MCP 紀錄橋接，只建立／更新既有專案草稿、不觸發執行器，加入隔離回歸測試。
 - 2026-10-02：所有頁面統一 Codex 桌面風格；一般／桌面任務共用紀錄、輸入框與資訊側欄，static/chat.js 新增既有任務呈現，既有 API 與執行流程不變。
 - 2026-10-01：記錄使用者桌面指派偏好：使用 MCP 建立指定本機機器與 cwd 的一般任務，由桌面端自行領取；不以監督父任務／直接資料庫操作替代，路徑與職責無變動。
 - 2026-10-01：部署核對後修正 Nginx 成品上傳路徑的正規表示式引號，部署入口與職責無變動。
@@ -55,4 +57,3 @@
 - 2026-09-30：新增 VPS Codex 持續對話、即時補充、獨立 tmux 接手與關閉；執行採共用工作目錄鎖，新增對話與 hook 入口。
 - 2026-09-30：執行紀錄改採 AI 明確回報的階段與重要進展，技術紀錄折疊顯示；新增共用進度入口。
 - 2026-09-30：任務、完整專案與排程改用工作專案名稱選單；新增目錄清單 API 與舊路徑去重。
-- 2026-09-30：依 Antigravity CLI 清單補齊任務與設定頁模型，更新 VPS Codex CLI；路徑與職責無變動。

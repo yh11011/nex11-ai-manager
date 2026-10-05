@@ -1,0 +1,39 @@
+# OpenClaw 專案管理者
+
+OpenClaw 2026.9.8 以 Discord 收取工作，使用 ChatGPT 登入與 agent 隔離的 Codex 原生執行環境。直接呼叫 Codex／Antigravity；前期派工與自行修改先由使用者確認。自主權只有使用者明確調整後才改變。
+
+## 紀錄介面
+
+`recorder.py` 為 stdio MCP，只公開 `record_work` 與 `read_work`。透過既有受認證 HTTP API 建立／更新專案草稿，從不發布或建立執行任務。草稿的 `idea` 保存帶有 `openclaw-external-work-v1` 標記的工作日誌；狀態只是紀錄，不構成授權。每項工作由 proposed 開始；拒絕更新其他草稿或已發布專案。超過草稿大小限制時明確要求另建續篇。
+
+2026-10-05 使用者選擇暫緩 AI Manager 登入，現用 `OPENCLAW_RECORDS_MODE=local`。紀錄保存於 `~/.openclaw/workspace/work-records`，不發出 AI Manager HTTP 請求；工具回傳 `storage=local`、`synchronized=false`。未來完成既有裝置登入並驗證後，才移除此環境設定切換遠端；本機舊紀錄不會自動同步。兩個紀錄工具可自動執行，但不授權任何派工。
+
+使用既有 `client.py` 的裝置登入設定（`~/.config/ai-manager/client.json`），不在此保存憑證。主機內部可使用 `http://127.0.0.1:8170`；人員認證頁仍為 https://nex11.me/ai/#devices 。MCP 啟動命令：
+
+```sh
+/home/ubuntu/nex11/ai-manager/.venv/bin/python /home/ubuntu/nex11/ai-manager/docs/openclaw-manager/recorder.py
+```
+
+## 工作區與安全預設
+
+角色與穩定記憶位於 `~/.openclaw/workspace`，新模板在 `workspace/`；派工 skill 的版本來源為本目錄 `skills/project-manager/SKILL.md`，安裝時複製到工作區。`config.example.json` 為不含憑證的設定範例。專案資料、Codex／Antigravity 個人狀態與 AI Manager 資料不屬於 OpenClaw 重置範圍。
+
+Codex app-server 使用 agent home，native sandbox 為 read-only，approvalPolicy 為 on-request、reviewer 為 user；Gateway exec 採 allowlist 且 ask on-miss，只有 `/usr/bin/` 下的 cat、ls、head、tail、pwd 預先允許，其他命令需人工確認，無確認時拒絕。不可將 shell、Python、Codex 或 agy 加入永久允許清單。Discord 私訊提供人工確認。只准許自有管理 skill、github、tmux；關閉自主 skill workshop、dreaming 與 heartbeat。不預設外部 embedding API；穩定記憶先使用文件，按需讀取。
+
+停用管理者的直接 write、edit、apply_patch 工具，避免 Gateway 檔案工具繞過原生沙箱。需要自行修改時，使用經確認的 Gateway 命令；本機工作紀錄僅由上述限定用途的 MCP 工具寫入。
+
+上下文使用 Codex 原生壓縮，任務各自建立 worker 對話。管理者依專案地圖按需載入，不預先合併各專案指令。不得將壓縮摘要或 AI Manager 紀錄當作新工作的授權。
+
+Ubuntu 的全域 `kernel.apparmor_restrict_unprivileged_userns=1` 保持啟用。本機 `codex-bwrap.apparmor` 僅為已核對的管理者／worker Codex bubblewrap 路徑允許 user namespace，安裝於 `/etc/apparmor.d/openclaw-codex-bwrap`。更新 CLI 後如二進位路徑改變，重新核對再修正該檔；不以關閉全域限制或停用沙箱解決。
+
+## 驗證
+
+```sh
+.venv/bin/python -m unittest discover -s tests -p test_openclaw_recorder.py -v
+openclaw config validate
+openclaw skills list
+openclaw mcp doctor work-records --probe
+openclaw health
+```
+
+實際派工測試只用隔離臨時專案；先測未確認不啟動，再測明確確認後的 Codex、Antigravity 結果與紀錄。正式 Discord 私訊仍需由使用者驗證。

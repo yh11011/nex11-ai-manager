@@ -1,0 +1,179 @@
+{
+  "gateway": {
+    "mode": "local",
+    "port": 18789,
+    "bind": "loopback",
+    "auth": {
+      "mode": "token",
+      "token": "SET_RANDOM_LOCAL_GATEWAY_TOKEN"
+    }
+  },
+  "agents": {
+    "ownership": "explicit",
+    "defaults": {
+      "workspace": "/home/ubuntu/.openclaw/workspace",
+      "skipBootstrap": true,
+      "model": {
+        "primary": "openai/gpt-6-astra",
+        "fallbacks": []
+      },
+      "models": {
+        "openai/gpt-6-astra": {
+          "agentRuntime": {
+            "id": "codex"
+          }
+        }
+      },
+      "compaction": {
+        "mode": "safeguard",
+        "enabled": true
+      },
+      "heartbeat": {
+        "every": "0m"
+      },
+      "modelPolicy": {
+        "allow": [
+          "openai/gpt-6-astra"
+        ]
+      },
+      "skills": [
+        "project-manager",
+        "github",
+        "tmux"
+      ],
+      "bootstrapMaxChars": 12000,
+      "bootstrapTotalMaxChars": 40000,
+      "maxConcurrent": 1
+    },
+    "entries": {
+      "main": {
+        "name": "專案開發管理者",
+        "workspace": "/home/ubuntu/.openclaw/workspace"
+      }
+    }
+  },
+  "channels": {
+    "discord": {
+      "allowFrom": [
+        "DISCORD_OWNER_ID"
+      ],
+      "dmPolicy": "allowlist",
+      "groupPolicy": "disabled",
+      "enabled": true,
+      "token": {
+        "source": "env",
+        "provider": "default",
+        "id": "DISCORD_BOT_TOKEN"
+      },
+      "execApprovals": {
+        "enabled": true,
+        "approvers": [
+          "DISCORD_OWNER_ID"
+        ],
+        "target": "dm"
+      }
+    }
+  },
+  "bindings": [
+    {
+      "type": "route",
+      "agentId": "main",
+      "match": {
+        "channel": "discord",
+        "accountId": "default"
+      }
+    }
+  ],
+  "session": {
+    "dmScope": "per-channel-peer"
+  },
+  "plugins": {
+    "allow": [
+      "codex",
+      "discord",
+      "openai",
+      "memory-core"
+    ],
+    "entries": {
+      "openai": {
+        "enabled": true
+      },
+      "memory-core": {
+        "enabled": true,
+        "config": {
+          "dreaming": {
+            "enabled": false
+          }
+        }
+      },
+      "codex": {
+        "enabled": true,
+        "config": {
+          "appServer": {
+            "homeScope": "agent",
+            "approvalPolicy": "on-request",
+            "approvalsReviewer": "user",
+            "sandbox": "read-only",
+            "clearEnv": [
+              "OPENAI_API_KEY",
+              "CODEX_API_KEY"
+            ]
+          }
+        }
+      },
+      "discord": {
+        "enabled": true
+      }
+    }
+  },
+  "skills": {
+    "allowBundled": [
+      "github",
+      "tmux"
+    ],
+    "workshop": {
+      "autonomous": {
+        "mode": "off"
+      },
+      "approvalPolicy": "pending"
+    }
+  },
+  "tools": {
+    "profile": "coding",
+    "exec": {
+      "host": "gateway",
+      "security": "allowlist",
+      "ask": "on-miss"
+    },
+    "elevated": {
+      "enabled": false
+    },
+    "deny": [
+      "write",
+      "edit",
+      "apply_patch"
+    ]
+  },
+  "memory": {
+    "search": {
+      "enabled": false
+    }
+  },
+  "mcp": {
+    "servers": {
+      "work-records": {
+        "command": "/home/ubuntu/nex11/ai-manager/.venv/bin/python",
+        "args": [
+          "/home/ubuntu/nex11/ai-manager/docs/openclaw-manager/recorder.py"
+        ],
+        "enabled": true,
+        "codex": {
+          "defaultToolsApprovalMode": "approve"
+        },
+        "env": {
+          "OPENCLAW_RECORDS_MODE": "local"
+        }
+      }
+    }
+  }
+}
