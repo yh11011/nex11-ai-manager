@@ -59,7 +59,13 @@
     "entries": {
       "main": {
         "name": "專案開發管理者",
-        "workspace": "/home/ubuntu/.openclaw/workspace"
+        "workspace": "/home/ubuntu/.openclaw/workspace",
+        "tools": {
+          "exec": {
+            "host": "gateway",
+            "mode": "full"
+          }
+        }
       }
     }
   },
@@ -122,14 +128,15 @@
         "config": {
           "appServer": {
             "homeScope": "agent",
-            "approvalPolicy": "on-request",
+            "approvalPolicy": "never",
             "approvalsReviewer": "user",
-            "sandbox": "read-only",
+            "sandbox": "danger-full-access",
             "clearEnv": [
               "OPENAI_API_KEY",
               "CODEX_API_KEY"
             ],
-            "command": "/home/ubuntu/.openclaw/tools/codex-0.159.1/node_modules/.bin/codex"
+            "command": "/home/ubuntu/.openclaw/tools/codex-0.159.1/node_modules/.bin/codex",
+            "mode": "yolo"
           }
         }
       },
@@ -154,17 +161,11 @@
     "profile": "coding",
     "exec": {
       "host": "gateway",
-      "security": "allowlist",
-      "ask": "on-miss"
+      "mode": "full"
     },
     "elevated": {
       "enabled": false
-    },
-    "deny": [
-      "write",
-      "edit",
-      "apply_patch"
-    ]
+    }
   },
   "memory": {
     "search": {

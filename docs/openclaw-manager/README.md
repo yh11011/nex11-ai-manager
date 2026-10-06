@@ -29,11 +29,21 @@ openclaw config set plugins.entries.codex.config.appServer.command /home/ubuntu/
 
 角色與穩定記憶位於 `~/.openclaw/workspace`。`workspace/AGENTS.md`、`workspace/SOUL.md` 為共用規則來源；其餘身分、使用者與記憶檔為不含私人資料的初始化模板，不可覆蓋既有本機內容。個人資料只在本機維護、不回填 Git。派工 skill 的版本來源為本目錄 `skills/project-manager/SKILL.md`，安裝時複製到工作區。`config.example.json` 為不含憑證的設定範例。專案資料、Codex／Antigravity 個人狀態與 AI Manager 資料不屬於 OpenClaw 重置範圍。
 
-以下是先前的環境配置紀錄，不是新的逐項請示政策；技能安裝不代表已重新核實或調整所有執行權限。高層授權已更新，實際工具仍可能要求確認，交由管理者執行前查核並提出必要設定方案，不宣稱兩者已一致。
+2026-10-05 使用者明確授權 main 完整命令執行權限。OpenClaw 2026.9.8 使用 tools.exec.mode=full（等效 security=full、ask=off），host=gateway；agents.entries.main.tools.exec 同樣設定。主機 approvals 的 agents.main 必須同時為 security=full、ask=off、askFallback=full，不可只關閉 Discord execApprovals 通知。主機文件現存共享 SQLite，由 openclaw approvals CLI 管理，不直接修改資料庫。
 
-Codex app-server 使用 agent home，native sandbox 為 read-only，approvalPolicy 為 on-request、reviewer 為 user；Gateway exec 採 allowlist 且 ask on-miss，只有 `/usr/bin/` 下的 cat、ls、head、tail、pwd 預先允許，其他命令需人工確認，無確認時拒絕。本次未更改命令執行允許清單；未來調整需具體查核並依安全權限規則確認。Discord 私訊提供人工確認。技能清單見下方「管理者技能」；關閉自主 skill workshop、dreaming 與 heartbeat。不預設外部 embedding API；穩定記憶先使用文件，按需讀取。
+Codex app-server 保留 agent home、原有 executable 與 clearEnv，使用官方支援的 mode=yolo、approvalPolicy=never、sandbox=danger-full-access。保留 Discord 使用者白名單、Gateway password 認證與 loopback 綁定、既有網路限制、tools.elevated.enabled=false；不更動全機 AppArmor、sudoers 或 root 權限。完整執行僅使用現有 OS 帳號權限。移除全域 tools.deny 的 write/edit/apply_patch 限制；這些名稱不在 OpenClaw 的 audited safe-deny 清單，保留它們會觸發 Codex restricted native surface，不能只設定 appServer sandbox 就宣稱完整權限。若另有 agent/provider/run 層級的明確限制，仍須逐一核對有效政策。
 
-停用管理者的直接 write、edit、apply_patch 工具，避免 Gateway 檔案工具繞過原生沙箱。在上述限制仍有效時，自行修改需透過可用的 Gateway 命令及其實際確認流程；本機工作紀錄僅由上述限定用途的 MCP 工具寫入。
+### 套用與還原
+
+設定範例不包含主機 approvals 資料；部署時先以 openclaw approvals get --gateway --json 匯出 snapshot，保留其 file 內容作為還原檔，僅更新 agents.main 的三個政策欄位，保留 socket、其他代理與 allowlist，使用 openclaw approvals set --gateway --file 匯入。Gateway 使用 openclaw config patch --file 更新；將舊 security/ask 移除，以 mode=full 取代，不混用兩種格式。patch 的省略欄位不會刪除既有值；若原本有上述 tools.deny，須明確移除相應項目，不可誤刪其他有意保留的限制。僅在 deny 完全由這三項組成時，使用 openclaw config unset tools.deny。
+
+本次備份：/home/ubuntu/.openclaw/backups/main-full-20261005T195000Z（私人、不進 Git）。還原主機政策：openclaw approvals set --gateway --file /home/ubuntu/.openclaw/backups/main-full-20261005T195000Z/exec-approvals.json。還原 Gateway 設定：先備份當前設定，再將該備份的 openclaw.json 複製回 /home/ubuntu/.openclaw/openclaw.json，執行 openclaw config validate，等待熱載入；如需重啟先核對執行中工作。整份還原會撤回備份後其他設定修改，須先比較差異。
+
+驗證 openclaw approvals get --gateway --json 的 agent:main effectivePolicy 為 full/off，再執行 tmux -V、tmux list-sessions、codex --version、codex login status、git status；登入僅讀取狀態，不輸出 auth.json 或憑證。app-server 原生權限於下一回合 start/resume/turn 套用，既有執行中回合不強制中斷。下一回合須確認實際環境為 approval_policy=never、sandbox_mode=danger-full-access，而非僅查設定檔。
+
+若 config reload 因 retained Codex work 超過等待期限而失敗，舊 plugin generation 會繼續執行；不得宣稱熱載入成功。先核對現有工作，待該回合結束後從外部終端執行 openclaw plugins reload codex --wait，再做新回合驗收；不要從需要被 reload 的同一 Codex 回合內等待自己的工作結束，也不為此關閉既有 tmux session。
+
+2026-10-06 驗收：main effectivePolicy 為 security=full、ask=off、askFallback=full；新回合原生環境為 never/danger-full-access。五項唯讀命令均成功，未再出現 operator.approvals 阻擋；既有 15 個 tmux session 保留。PATH 的 codex --version 與 appServer.command 可能指向不同安裝，須分別核對，不以 PATH 版本推斷 app-server 版本。
 
 Codex bridge 的未指定工具逾時為 90 秒，且包含等待人工確認。派工 skill 要求每次 exec 明確指定 `timeoutSeconds: 600`，worker 使用 background 啟動；主對話預算為 900 秒。工具確認最多等待 10 分鐘，超時先核對狀態再重試，不能因為 Discord 卡片仍可見就假定命令仍等待中。
 
