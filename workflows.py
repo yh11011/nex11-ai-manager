@@ -67,6 +67,8 @@ def _job(p, role, prompt, preset_id, *, plan_only=False, backup=False, ordinal=0
 
 
 def publish_project(project_id, machine, cwd, simple_preset_id, difficult_preset_id):
+    if project_id.startswith('ext-'):
+        raise ValueError('External work records cannot be published')
     if (project(project_id) or {}).get('workflow_mode') == 'chatgpt':
         raise ValueError('Use the coordinated project tools')
     preset(simple_preset_id)
@@ -320,6 +322,8 @@ def create_coordinated(title, idea, acceptance, policies, skip_research, princip
 
 
 def coordinate(project_id, operation_key, expected_version, request, actor):
+    if project_id.startswith('ext-'):
+        raise ValueError('External work records cannot be coordinated or dispatched')
     import model_capabilities
     p = project(project_id)
     if not p or p['workflow_mode'] != 'chatgpt':

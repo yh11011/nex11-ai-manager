@@ -10,13 +10,14 @@ function expect(locator){
  const smokeOrigin=process.env.AI_MANAGER_SMOKE_ORIGIN||'https://aim.test';
  const browser=await chromium.launch({headless:true});
  const page=await browser.newPage({viewport:{width:1440,height:1000}});
+ let externalAssetRequests=0;
  const errors=[];page.on('pageerror',e=>errors.push(e.message));
  await page.addInitScript(()=>{
    window.__streams=[];
    window.EventSource=class {constructor(url){this.url=url;this.listeners={};this.closed=false;window.__streams.push(this);setTimeout(()=>this.onopen?.(),0)}addEventListener(name,callback){this.listeners[name]=callback}close(){this.closed=true}};
    window.__chatEvent=(payload,id='')=>{const stream=window.__streams.filter(x=>!x.closed).at(-1);stream?.listeners.update?.({data:JSON.stringify(payload),lastEventId:String(id)})};
  });
- await page.route('https://aim.test/ai/assets/*',r=>{const name=new URL(r.request().url()).pathname.split('/').at(-1);return r.fulfill({contentType:name.endsWith('.css')?'text/css':'application/javascript',body:fs.readFileSync(require('path').resolve(__dirname,'../static',name),'utf8')})});
+ await page.route('https://aim.test/ai/assets/*',r=>{const name=new URL(r.request().url()).pathname.split('/').at(-1);if(name.startsWith('external-records'))externalAssetRequests++;return r.fulfill({contentType:name.endsWith('.css')?'text/css':'application/javascript',body:fs.readFileSync(require('path').resolve(__dirname,'../static',name),'utf8')})});
  const now=Math.floor(Date.now()/1000);
  let task={id:'a123',title:'修正後續對話回傳',status:'waiting_input',phase:'work',machine:'vps',provider:'codex',cwd:'/tmp/demo',attempts:1,created_at:now-1000,updated_at:now,output:'首輪結果',error:null,interactive:true,backup:true,codex_model:'gpt-6-sol',codex_effort:'high',github_url:'https://github.com/example/demo',prompt:'修正後續對話',review:false};
  Object.assign(task,{tmux_session:'ai-task-a123',attach_command:'tmux -S /tmp/demo.sock attach -t ai-task-a123',worker_pid:12345,ai_pid:12346,controller_seen:now,max_concurrency:4,pane:{pane_dead:false}});
@@ -27,6 +28,10 @@ function expect(locator){
  let legacyCommentPosts=0;
  let round=1,events=[{id:1,kind:'created',message:'任務已排隊',created_at:now-1000},{id:2,kind:'start',message:'AI 開始',created_at:now-999},{id:3,kind:'progress',message:'驗證：測試成功',created_at:now-1},{id:4,kind:'finished',message:'本回合完成',created_at:now}];
  const commandCatalog=[{name:'plan',description:'只產生執行計畫，不修改程式',available:true,requires_confirmation:false},{name:'status',description:'查詢任務狀態',available:true,requires_confirmation:false},{name:'help',description:'列出指令',available:true,requires_confirmation:false}];
+ const externalId='ext-'+ 'a'.repeat(32);
+ const external={id:externalId,kind:'external_work',state:'waiting_input',observed_at:'2026-10-06T12:00:00Z',updated_at:now,metadata:{title:'tmux 外部紀錄 <script>bad()</script>',cwd:'/tmp/direct-codex',tool:'codex',conversation_id:'11111111-1111-4111-8111-111111111111',session:'h-codex',window:'0',pane:'%1',launch_command:'codex; $(touch /tmp/never-run)'},attach_command:'tmux attach-session -t =h-codex'};
+ const externalLong='完整助手回覆🚀\n'.repeat(9000)+'全文結尾';
+ let externalWrites=0,externalAvailable=true;
  const draft={id:'project1',title:'整理股票代理文件',idea:'整理文件',status:'draft',jobs:[],plan:'',review_round:0};
  await page.route('**/ai/api/**',async route=>{
    const req=route.request(),path=new URL(req.url()).pathname.replace('/ai/api','');let value=[];
@@ -40,7 +45,13 @@ function expect(locator){
        setTimeout(()=>{task.status='waiting_input';task.output='規劃結果 '+round;messages.push({id:messages.length,client_id:'plan-answer-'+round,role:'assistant',text:task.output,state:'received',created_at:now})},300);
      }
    }
-   else if(path==='/me')value={username:'yh'};
+   else if(path==='/me')value={username:'yh',capabilities:{external_records:externalAvailable}};
+   else if(path.startsWith('/external-records')){
+     if(req.method()!=='GET')externalWrites++;
+     if(path==='/external-records')value={records:[external],next_offset:null};
+     else if(path.endsWith('/entries')){const after=Number(new URL(req.url()).searchParams.get('after'));value=after?{entries:[{seq:3,message_id:'assistant',kind:'assistant',part:1,final:true,text:externalLong.slice(16000),at:external.observed_at}],next_after:3,has_more:false}:{entries:[{seq:1,message_id:'prompt',kind:'user',part:0,final:true,text:'<img src=x onerror="window.externalXss=1">完整提示詞',at:external.observed_at},{seq:2,message_id:'assistant',kind:'assistant',part:0,final:false,text:externalLong.slice(0,16000),at:external.observed_at}],next_after:2,has_more:true}}
+     else value=external;
+   }
    else if(path==='/tasks')value=tasks;
    else if(path==='/machines')value=[{name:'vps',last_seen:now},{name:'windows',last_seen:now-1000,disabled:false}];
    else if(path==='/projects')value=[draft];
@@ -178,7 +189,9 @@ function expect(locator){
  if(await page.locator('#comment').inputValue()!=='/plan ')throw Error('touch command selection failed');
  if(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth))throw Error('mobile slash menu overflow');
  await page.screenshot({path:'/tmp/ai-manager-slash-mobile.png',fullPage:true});
+ await page.mouse.move(380,20);
  await page.setViewportSize({width:1440,height:1000});
+ await page.mouse.move(1300,20);await page.keyboard.press('Escape');
  await page.screenshot({path:'/tmp/ai-manager-conversation-desktop.png',fullPage:true});
  // Structured streaming, AI prompts and native composer controls, without live API calls.
  await page.evaluate(()=>window.__chatEvent({type:'state',state:'open',runtime_state:'running',native_mode:'direct',goal:null}));
@@ -299,7 +312,32 @@ function expect(locator){
  await page.locator('#mobileMenu').click();await page.locator('#navTasks').click();
  await page.screenshot({path:'/tmp/ai-manager-dashboard-mobile.png',fullPage:true});
  if(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth))throw Error('mobile horizontal overflow');
+ // Passive external records: mobile navigation, safe text, full paginated content and desktop layout.
+ await page.locator('#mobileMenu').click();await page.locator('#navExternal').click();
+ await expect(page.locator('#externalView')).toBeVisible();
+ await page.locator('#externalSearch').fill('missing');await expect(page.locator('#externalList')).toContainText('沒有符合');
+ await page.locator('#externalSearch').fill('direct-codex');
+ await page.locator('#externalList button').click();
+ await expect(page.locator('#externalMetadata')).toContainText('codex; $(touch /tmp/never-run)');
+ await expect(page.locator('#externalState')).toContainText('等待下一輪');
+ await expect(page.locator('#externalEntries')).toContainText('完整提示詞');
+ await page.locator('#externalEntriesMore').click();
+ await expect(page.locator('#externalEntries')).toContainText('全文結尾');
+ if(await page.locator('#externalEntries pre').nth(1).textContent()!==externalLong)throw Error('external conversation truncated');
+ if(await page.locator('#externalView img,#externalView script').count()||await page.evaluate(()=>window.externalXss))throw Error('external HTML executed');
+ if(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth))throw Error('external mobile overflow');
+ await page.evaluate(()=>document.getElementById('externalDetail').scrollIntoView({block:'start'}));
+ await page.screenshot({path:'/tmp/ai-manager-external-mobile.png',fullPage:false});
+ await page.setViewportSize({width:1440,height:1000});
+ await page.evaluate(()=>document.getElementById('externalDetail').scrollIntoView({block:'start'}));
+ await page.screenshot({path:'/tmp/ai-manager-external-desktop.png',fullPage:false});
+ await page.locator('#externalClose').click();await page.locator('#externalRefresh').click();
+ if(externalWrites)throw Error('external viewer attempted a write');
+ const assetsBeforeLegacy=externalAssetRequests;externalAvailable=false;await page.reload();
+ await expect(page.locator('#dashboardView')).toBeVisible();
+ if(await page.locator('#navExternal').isVisible())throw Error('external feature exposed before backend deployment');
+ if(externalAssetRequests!==assetsBeforeLegacy)throw Error('new assets requested from legacy backend');
  if(errors.length)throw Error(errors.join('\n'));
- console.log('PASS: streaming text/final correction, AI questions and draft preservation, safe Markdown, next-turn settings, stop, Enter/Shift+Enter/IME; workspace flyout hover/click/keyboard/outside close and viewport bounds, compact legacy titles/full-title search, mobile focused console/grouped history/back/menu navigation; desktop/mobile dashboard, draft navigation, timeline, separate output/error, first result → two followups → /plan rounds; slash menu, keyboard/mouse/Escape, unknown commands and regular slashes; no JS exceptions');
+ console.log('PASS: external journal desktop/mobile, search, paginated full text, XSS protection and no execution writes; streaming text/final correction, AI questions and draft preservation, safe Markdown, next-turn settings, stop, Enter/Shift+Enter/IME; workspace flyout hover/click/keyboard/outside close and viewport bounds, compact legacy titles/full-title search, mobile focused console/grouped history/back/menu navigation; desktop/mobile dashboard, draft navigation, timeline, separate output/error, first result → two followups → /plan rounds; slash menu, keyboard/mouse/Escape, unknown commands and regular slashes; no JS exceptions');
  await browser.close();
 })().catch(e=>{console.error(e);process.exit(1)});

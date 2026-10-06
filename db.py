@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import hashlib
 import os
 import secrets
 import sqlite3
@@ -37,6 +38,19 @@ def connect():
 def init():
     with connect() as db:
         db.executescript("""
+        CREATE TABLE IF NOT EXISTS external_work_records (
+          id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, metadata TEXT NOT NULL,
+          state TEXT NOT NULL DEFAULT 'unknown', observed_at TEXT,
+          last_seq INTEGER NOT NULL DEFAULT 0, chain_sha256 TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS external_work_owner ON external_work_records(owner_id,created_at,id);
+        CREATE TABLE IF NOT EXISTS external_work_entries (
+          record_id TEXT NOT NULL, seq INTEGER NOT NULL, payload TEXT NOT NULL,
+          message_id TEXT NOT NULL, part INTEGER NOT NULL, final INTEGER NOT NULL,
+          kind TEXT NOT NULL, at TEXT NOT NULL, scan_tail TEXT NOT NULL,
+          PRIMARY KEY(record_id,seq), UNIQUE(record_id,message_id,part)
+        );
         CREATE TABLE IF NOT EXISTS desktop_devices (
           installation_id TEXT PRIMARY KEY, machine TEXT NOT NULL UNIQUE
         );
@@ -1350,3 +1364,80 @@ def write_desktop_chunk(job_id, machine, run_id, partial, chunk, offset, total):
                 output.write(chunk)
         conn.execute('UPDATE desktop_jobs SET lease_until=?,updated_at=? WHERE id=?', (now()+90, now(), job_id))
         return partial.stat().st_size
+
+
+# Passive journals deliberately have no task/project foreign key or queue state.
+def external_record(record_id, owner_id):
+    row = one("SELECT * FROM external_work_records WHERE id=? AND owner_id=?",
+              (record_id, str(owner_id)))
+    return external_record_view(row) if row else None
+
+
+def external_record_view(row):
+    import external_records
+    result = dict(row)
+    result.pop('owner_id', None)
+    result['metadata'] = json.loads(result['metadata'])
+    result['attach_command'] = external_records.attach_command(result['metadata'])
+    result.update(kind='external_work', execution_started=False)
+    return result
+
+
+def create_external_record(record_id, owner_id, metadata):
+    encoded = json.dumps(metadata, ensure_ascii=False, sort_keys=True)
+    with connect() as conn:
+        conn.execute('BEGIN IMMEDIATE')
+        old = conn.execute('SELECT * FROM external_work_records WHERE id=?', (record_id,)).fetchone()
+        if old:
+            if old['owner_id'] != str(owner_id) or old['metadata'] != encoded:
+                raise ValueError('Record ID already used with different owner or metadata')
+        else:
+            now = int(time.time())
+            conn.execute('INSERT INTO external_work_records(id,owner_id,metadata,created_at,updated_at) VALUES(?,?,?,?,?)',
+                         (record_id, str(owner_id), encoded, now, now))
+    return external_record(record_id, owner_id)
+
+
+def append_external_entries(record_id, owner_id, entries):
+    with connect() as conn:
+        conn.execute('BEGIN IMMEDIATE')
+        row = conn.execute('SELECT * FROM external_work_records WHERE id=? AND owner_id=?',
+                           (record_id, str(owner_id))).fetchone()
+        if not row:
+            raise LookupError('External record not found')
+        last_seq, state, observed_at = row['last_seq'], row['state'], row['observed_at']
+        chain = row['chain_sha256']
+        for entry in entries:
+            encoded = json.dumps(entry, ensure_ascii=False, sort_keys=True)
+            if entry['seq'] <= last_seq:
+                old = conn.execute('SELECT payload FROM external_work_entries WHERE record_id=? AND seq=?',
+                                   (record_id, entry['seq'])).fetchone()
+                if not old or old['payload'] != encoded:
+                    raise ValueError('Sequence already used with different content')
+                continue
+            if entry['seq'] != last_seq + 1:
+                raise ValueError('Sequence gap; resume from last_seq')
+            previous = conn.execute('SELECT * FROM external_work_entries WHERE record_id=? ORDER BY seq DESC LIMIT 1',
+                                    (record_id,)).fetchone()
+            same = previous and previous['message_id'] == entry['message_id']
+            if same:
+                if previous['final'] or entry['part'] != previous['part'] + 1 or previous['kind'] != entry['kind'] or previous['at'] != entry['at']:
+                    raise ValueError('Invalid message continuation')
+            elif entry['part'] != 0 or (previous and not previous['final']):
+                raise ValueError('Previous message incomplete or missing first part')
+            elif conn.execute('SELECT 1 FROM external_work_entries WHERE record_id=? AND message_id=?',
+                              (record_id, entry['message_id'])).fetchone():
+                raise ValueError('Message ID already used')
+            import external_records
+            prefix = previous['scan_tail'] if same else ''
+            external_records.safe_text(prefix + entry['text'])
+            chain = hashlib.sha256((chain + encoded).encode()).hexdigest()
+            conn.execute('INSERT INTO external_work_entries VALUES(?,?,?,?,?,?,?,?,?)',
+                         (record_id, entry['seq'], encoded, entry['message_id'], entry['part'], entry['final'], entry['kind'], entry['at'], (prefix + entry['text'])[-1024:]))
+            last_seq = entry['seq']
+            if entry['kind'] == 'status':
+                state, observed_at = entry['state'], entry['at']
+        if last_seq != row['last_seq']:
+            conn.execute('UPDATE external_work_records SET last_seq=?,state=?,observed_at=?,updated_at=?,chain_sha256=? WHERE id=?',
+                         (last_seq, state, observed_at, int(time.time()), chain, record_id))
+    return external_record(record_id, owner_id)

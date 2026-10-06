@@ -5,6 +5,7 @@
 | 功能 | 第一站 | 需要時再看 | 驗證入口 |
 | --- | --- | --- | --- |
 | 管理畫面、Dashboard 與任務 Timeline | `static/index.html` | `server.py`、`task_titles.py`（既有標題顯示別名）、`docs/UI_CONTROL_CONSOLE.md` | tests/frontend_smoke.cjs、瀏覽器主要流程 |
+| tmux 外部工作紀錄（只收錄、不派工） | `work_records.py`、`external_records.py` | `db.py`、`server.py`、`static/external-records.js`、`static/external-records.css`、`docs/EXTERNAL_WORK_RECORDS.md` | tests/test_external_records.py、tests/frontend_smoke.cjs |
 | 工作專案選單 | `static/index.html` | `server.py` 的 `/workspaces`、`AI_MANAGER_PROJECT_ROOT` | tests/test_state.py、頁面選單互動 |
 | 設定頁與任務預設 | `static/index.html` | `server.py`、`db.py` | 預設 API 測試與頁面互動 |
 | 登入、裝置認證及 API | `server.py` | `db.py`、`tests/test_state.py` | tests/test_state.py |
@@ -37,6 +38,7 @@
 
 每輪修改後核對並新增一筆，最多 20 筆，最新在前；純討論與唯讀查詢不新增。
 
+- 2026-10-06：新增直接 tmux 外部紀錄的獨立資料/API/頁面與離線 SQLite 工具；完整分段、冪等續傳、120 KiB 補傳上限及安全回歸，部署待 h 驗收後安排。
 - 2026-10-06：完成 OpenClaw main 完整執行權限驗收，補齊 deny 移除、熱載入失敗處理及主機 approvals 還原指引；入口與職責無變動。
 - 2026-10-05：新增 worker-handoff 與 cloudflare-release-planning 管理者技能，官方文件導向提示詞與對話續接；五項精簡技能同步 OpenClaw。
 - 2026-10-05：更新 OpenClaw 計畫確認後自主交付、互動式 tmux 與記憶規則；個人資料只留本機，共用模板與派工指引同步。
@@ -56,4 +58,3 @@
 - 2026-09-30：新增可擴充 Slash Command registry、前端選單與後端／MCP dispatch；/plan 使用原生規劃回合與唯讀權限，補收 plan 結果及回合 metadata，保留既有專案流程。
 - 2026-09-30：首頁增量改為工作控制台與三類標題方塊，補足詳細資訊和事件流程；修正對話最新回覆顯示與空進度覆蓋成果，新增統一 AI 標題及回歸入口。
 - 2026-09-30：修正 OAuth 授權頁 CSP，允許經註冊驗證的 callback origin，避免登入成功後跳回 ChatGPT 被瀏覽器擋下；新增表單重送與 CSP 回歸驗證，路徑無變動。
-- 2026-09-30：修正既有網站登入 cookie 與 OAuth 表單 Origin:null 的相容性，保留授權請求 cookie 驗證及其他 API 來源限制；路徑與職責無變動。

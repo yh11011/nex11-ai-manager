@@ -13,11 +13,15 @@ openclaw config set plugins.entries.codex.config.appServer.command /home/ubuntu/
 
 更新 AppArmor 中對應版本的 bubblewrap 路徑後重啟 Gateway。全域與 `main` 預設統一使用 `openai/gpt-6.1-sol`，fallback 為 `openai/gpt-6-sol`。CLI `models set` 只改全域，代理設定可覆蓋它；必須核對兩處。驗收用 Gateway 的新對話、不指定 `--model`，檢查實際回傳模型及 fallbackAttempts；`agent exec` 的獨立成功不足以證明 Discord 使用的 Codex runtime 成功。
 
-## 紀錄介面
+## 直接 tmux 紀錄（2026-10-06）
+
+h 直接操作 Codex CLI 的新工作使用專案根目錄 `work_records.py`：獨立私人 SQLite 日誌、長文分段、明確認證補傳及 AI Manager 外部紀錄頁。操作、安全限制、Codex 0.160.1 來源與 128k 公開入口相容性見 [外部工作紀錄](../EXTERNAL_WORK_RECORDS.md)。目前仍只落地，不登入、不連線、不搬移舊日誌；不新增 AI Manager task/project，也不發布／協調派工。管理者 h 驗收後安排部署，本輪不自行重啟服務。
+
+## 既有紀錄介面（保留相容）
 
 `recorder.py` 為 stdio MCP，只公開 `record_work` 與 `read_work`。透過既有受認證 HTTP API 建立／更新專案草稿，從不發布或建立執行任務。草稿的 `idea` 保存帶有 `openclaw-external-work-v1` 標記的工作日誌；狀態只是紀錄，不構成授權。每項工作由 proposed 開始；拒絕更新其他草稿或已發布專案。超過草稿大小限制時明確要求另建續篇。
 
-2026-10-05 使用者選擇暫緩 AI Manager 登入，現用 `OPENCLAW_RECORDS_MODE=local`。紀錄保存於 `~/.openclaw/workspace/work-records`，不發出 AI Manager HTTP 請求；工具回傳 `storage=local`、`synchronized=false`。未來完成既有裝置登入並驗證後，才移除此環境設定切換遠端；本機舊紀錄不會自動同步。兩個紀錄工具可自動執行，但不授權任何派工。
+2026-10-05 使用者選擇暫緩 AI Manager 登入，現用 `OPENCLAW_RECORDS_MODE=local`。紀錄保存於 `~/.openclaw/workspace/work-records`，不發出 AI Manager HTTP 請求；工具回傳 `storage=local`、`synchronized=false`。既有 MCP 仍保持此設定；新直接 tmux 工作依上述獨立外部紀錄流程，在明確要求且完成認證後逐筆補傳，不以移除 local 設定將長對話寫進專案草稿。本機舊紀錄不會自動同步。兩個紀錄工具可自動執行，但不授權任何派工。
 
 使用既有 `client.py` 的裝置登入設定（`~/.config/ai-manager/client.json`），不在此保存憑證。主機內部可使用 `http://127.0.0.1:8170`；人員認證頁仍為 https://nex11.me/ai/#devices 。MCP 啟動命令：
 

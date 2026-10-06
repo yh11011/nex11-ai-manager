@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import secrets
+import re
 import sqlite3
 import sys
 import time
@@ -17,11 +18,14 @@ from contextlib import suppress
 
 import httpx
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response
-from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse
+from fastapi.exceptions import RequestValidationError
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse, JSONResponse
 from jose import JWTError, jwt
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ConfigDict, model_validator
 
 import db
+import external_records
 import quota
 import workflows
 import conversations
@@ -100,6 +104,139 @@ async def browser_origin(request: Request, call_next):
     return await call_next(request)
 
 
+@app.middleware("http")
+async def external_record_boundary(request: Request, call_next):
+    path = request.url.path
+    if request.method in {'POST', 'PUT', 'PATCH', 'DELETE'}:
+        if re.fullmatch(r'/ai/api/(tasks|projects)/ext-[a-f0-9]{32}(?:/.*)?', path):
+            try:
+                owner(request)
+            except HTTPException as exc:
+                return JSONResponse({'detail': exc.detail}, status_code=exc.status_code)
+            return JSONResponse({'detail': '外部工作僅供記錄，不可派工或發布'}, status_code=409)
+        if path.startswith('/ai/api/external-records'):
+            try:
+                owner(request)
+            except HTTPException as exc:
+                return JSONResponse({'detail': exc.detail}, status_code=exc.status_code)
+            if request.cookies.get('ai_session'):
+                origin = request.headers.get('origin')
+                expected = {f"https://{request.headers.get('host', '')}", f"http://{request.headers.get('host', '')}"}
+                if origin not in expected or request.headers.get('sec-fetch-site') == 'cross-site':
+                    return JSONResponse({'detail': 'Same-origin required'}, status_code=403)
+            content = bytearray()
+            async for chunk in request.stream():
+                if len(content) + len(chunk) > external_records.MAX_BODY:
+                    return JSONResponse({'detail': 'External record batch too large'}, status_code=413)
+                content.extend(chunk)
+            request._body = bytes(content)
+    return await call_next(request)
+
+
+@app.exception_handler(RequestValidationError)
+async def safe_external_validation(request: Request, exc: RequestValidationError):
+    if request.url.path.startswith('/ai/api/external-records'):
+        # FastAPI's default validation payload echoes inputs, which may contain secrets.
+        return JSONResponse({'detail': [{'loc': list(error['loc']), 'msg': error['msg'],
+                                        'type': error['type']} for error in exc.errors()]}, status_code=422)
+    return await request_validation_exception_handler(request, exc)
+
+
+class ExternalMetadata(BaseModel):
+    model_config = ConfigDict(extra='forbid', strict=True)
+    title: str = Field(min_length=1, max_length=180)
+    cwd: str = Field(min_length=1, max_length=1000)
+    tool: Literal['codex'] = 'codex'
+    conversation_id: str = Field(min_length=36, max_length=36)
+    session: str = Field(pattern=r'^[A-Za-z0-9_-]{1,100}$')
+    window: str = Field(pattern=r'^\d{1,6}$')
+    pane: str = Field(pattern=r'^%\d{1,8}$')
+    launch_command: str = Field(min_length=1, max_length=8000)
+
+    @model_validator(mode='after')
+    def validate_content(self):
+        external_records.validate_metadata(self.model_dump())
+        return self
+
+
+class ExternalEntry(BaseModel):
+    model_config = ConfigDict(extra='forbid', strict=True)
+    seq: int = Field(ge=1, le=2147483647)
+    message_id: str = Field(pattern=r'^[A-Za-z0-9_-]{1,100}$')
+    kind: Literal['user', 'assistant', 'event', 'status']
+    part: int = Field(ge=0, le=2147483647)
+    final: bool
+    text: str = Field(max_length=external_records.CHUNK_SIZE)
+    at: str = Field(pattern=r'^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$', max_length=40)
+    state: Literal['unknown', 'running', 'waiting_input', 'blocked', 'completed', 'failed', 'interrupted'] | None = None
+
+    @model_validator(mode='after')
+    def validate_content(self):
+        from datetime import datetime
+        datetime.fromisoformat(self.at.replace('Z', '+00:00'))
+        external_records.validate_entry(self.model_dump())
+        return self
+
+
+class ExternalBatch(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    entries: list[ExternalEntry] = Field(min_length=1, max_length=external_records.BATCH_SIZE)
+
+
+def external_id(record_id):
+    if not re.fullmatch(external_records.RECORD_ID, record_id):
+        raise HTTPException(422, 'Invalid external record ID')
+    return record_id
+
+
+@app.put('/ai/api/external-records/{record_id}')
+def create_external_record(record_id: str, body: ExternalMetadata, _=Depends(owner)):
+    try:
+        return db.create_external_record(external_id(record_id), OWNER_ID, body.model_dump())
+    except ValueError as exc:
+        raise HTTPException(409, str(exc))
+
+
+@app.get('/ai/api/external-records')
+def list_external_records(offset: int = Query(0, ge=0, le=1000000),
+                          limit: int = Query(40, ge=1, le=100), _=Depends(owner)):
+    rows = db.many('SELECT * FROM external_work_records WHERE owner_id=? ORDER BY created_at DESC,id DESC LIMIT ? OFFSET ?',
+                   (str(OWNER_ID), limit + 1, offset))
+    return {'records': [db.external_record_view(row) for row in rows[:limit]],
+            'next_offset': offset + limit if len(rows) > limit else None}
+
+
+@app.get('/ai/api/external-records/{record_id}')
+def get_external_record(record_id: str, _=Depends(owner)):
+    row = db.external_record(external_id(record_id), OWNER_ID)
+    if not row:
+        raise HTTPException(404, 'External record not found')
+    return row
+
+
+@app.post('/ai/api/external-records/{record_id}/entries')
+def append_external_record(record_id: str, body: ExternalBatch, _=Depends(owner)):
+    try:
+        return db.append_external_entries(external_id(record_id), OWNER_ID, [entry.model_dump() for entry in body.entries])
+    except LookupError as exc:
+        raise HTTPException(404, str(exc))
+    except sqlite3.IntegrityError:
+        raise HTTPException(409, 'Conflicting external record entry')
+    except ValueError as exc:
+        raise HTTPException(409, str(exc))
+
+
+@app.get('/ai/api/external-records/{record_id}/entries')
+def get_external_entries(record_id: str, after: int = Query(0, ge=0, le=2147483647),
+                         limit: int = Query(32, ge=1, le=64), _=Depends(owner)):
+    record = get_external_record(record_id)
+    rows = db.many('SELECT payload FROM external_work_entries WHERE record_id=? AND seq>? ORDER BY seq LIMIT ?',
+                   (record_id, after, limit))
+    entries = [json.loads(row['payload']) for row in rows]
+    cursor = entries[-1]['seq'] if entries else after
+    return {'entries': entries, 'next_after': cursor, 'has_more': cursor < record['last_seq']}
+
+
 class Login(BaseModel):
     username: str
     password: str
@@ -140,7 +277,7 @@ def logout(response: Response):
 
 @app.get("/ai/api/me")
 def me(_=Depends(owner)):
-    return {"username": "yh"}
+    return {"username": "yh", "capabilities": {"external_records": True}}
 
 
 class TaskIn(BaseModel):
@@ -968,7 +1105,7 @@ def index():
 
 @app.get('/ai/assets/{name}')
 def chat_asset(name: str):
-    if name not in {'chat.js', 'chat.css'}:
+    if name not in {'chat.js', 'chat.css', 'external-records.js', 'external-records.css'}:
         raise HTTPException(404)
     return FileResponse(STATIC / name, headers={'Cache-Control': 'no-cache'})
 

@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>AI 任務管理</title>
   <style>
+    #navExternal[hidden]{display:none}
     :root{font:16px/1.6 system-ui,-apple-system,"Segoe UI",sans-serif;color-scheme:light;--page:#f4f5f1;--surface:#fcfcf9;--rail:#eef0eb;--soft:#f1f3ee;--field:#fff;--text:#2c382f;--muted:#5d6a60;--border:#dce3d9;--accent:#386b54;--accent-hover:#2c5945;--accent-text:#fff;--link:#35664f;--danger:#a34248;--focus:#7da88b;--shadow:none;background:var(--page);color:var(--text)}
     @media(prefers-color-scheme:dark){:root:not([data-theme="light"]){color-scheme:dark;--page:#1e2520;--surface:#28312a;--rail:#222b24;--soft:#303b32;--field:#29342c;--text:#e7eee5;--muted:#b6c2b6;--border:#465348;--accent:#bad9c2;--accent-hover:#d0e5d4;--accent-text:#1e3928;--link:#b8d8bf;--danger:#e5a3a4;--focus:#a7d1b0;--shadow:none}}
     :root[data-theme="dark"]{color-scheme:dark;--page:#1e2520;--surface:#28312a;--rail:#222b24;--soft:#303b32;--field:#29342c;--text:#e7eee5;--muted:#b6c2b6;--border:#465348;--accent:#bad9c2;--accent-hover:#d0e5d4;--accent-text:#1e3928;--link:#b8d8bf;--danger:#e5a3a4;--focus:#a7d1b0;--shadow:none}
@@ -53,6 +54,7 @@
     <aside class="sidebar">
       <a class="brand" href="#tasks" id="brandLink"><span class="brand-mark">N</span><span>AI 任務管理</span></a>
       <nav class="side-nav" aria-label="主要導覽">
+        <button class="nav-button" id="navExternal" type="button" hidden><span class="nav-icon">▥</span>外部工作紀錄</button>
         <button class="nav-button" id="navTasks" type="button"><span class="nav-icon">⌑</span>任務總覽</button>
         <button class="nav-button" id="navHistory" type="button"><span class="nav-icon">▤</span>歷史／任務</button><button class="nav-button" id="navProjects" type="button"><span class="nav-icon">▱</span>Projects／專案</button><button class="nav-button" id="navCreate" type="button"><span class="nav-icon">＋</span>新增任務</button>
         <button class="nav-button" id="navSchedules" type="button"><span class="nav-icon">◷</span>定期任務</button>
@@ -198,6 +200,15 @@
             </aside>
           </div>
         </section>
+        <section id="externalView" class="view" hidden>
+          <div class="page-head"><div><div class="eyebrow">EXTERNAL WORK</div><h1>外部工作紀錄</h1><p>由使用者在 tmux 操作的 CLI 工作。此處只展示已補傳的紀錄；狀態是來源最後觀察結果，不代表目前仍在線。</p></div><button type="button" class="secondary" id="externalRefresh">重新整理</button></div>
+          <section class="card section-card"><label for="externalSearch">搜尋已載入紀錄（標題、目錄、session 或對話 ID）</label><input id="externalSearch" type="search" placeholder="搜尋外部工作"><div id="externalList"></div><button type="button" class="secondary" id="externalListMore" hidden>載入更多紀錄</button></section>
+          <section class="card section-card" id="externalDetail" hidden>
+            <div class="section-head"><div><div class="eyebrow">外部紀錄 · 僅供檢視</div><h2 id="externalTitle"></h2></div><button type="button" class="secondary" id="externalClose">收起</button></div>
+            <p id="externalState" class="muted"></p><dl id="externalMetadata"></dl><button type="button" class="secondary" id="externalCopyAttach">複製 attach 命令</button>
+            <div id="externalEntries"></div><p id="externalEmpty" class="muted">尚無已補傳的對話或事件。</p><button type="button" class="secondary" id="externalEntriesMore" hidden>載入更多內容</button>
+          </section>
+        </section>
         <section id="projectsView" class="view" hidden>
           <div class="page-head"><div><div class="eyebrow">PROJECTS</div><h1>完整專案</h1><p>先記下點子，再交給 AI 搜尋、討論、執行與審查。</p></div></div>
           <button class="text-button" type="button" data-back-new>← 重新選擇類型</button>
@@ -291,30 +302,31 @@ function setView(view){
   document.body.classList.remove('menu-open');
   ChatUI.view(view);$('mobileMenu').setAttribute('aria-expanded','false');
   if(view==='history')renderHistoryPage();
-  for(const [name,id] of Object.entries({history:'historyView',tasks:'dashboardView',detail:'detailView',new:'newTaskView',create:'createView',projects:'projectsView',schedules:'schedulesView',usage:'usageView',settings:'settingsView',devices:'devices'}))$(id).hidden=name!==view;
-  for(const [name,id] of Object.entries({history:'navHistory',projects:'navProjects',tasks:'navTasks',new:'navCreate',schedules:'navSchedules',usage:'navUsage',settings:'navSettings',devices:'navDevices'})){
+  for(const [name,id] of Object.entries({external:'externalView',history:'historyView',tasks:'dashboardView',detail:'detailView',new:'newTaskView',create:'createView',projects:'projectsView',schedules:'schedulesView',usage:'usageView',settings:'settingsView',devices:'devices'}))$(id).hidden=name!==view;
+  for(const [name,id] of Object.entries({external:'navExternal',history:'navHistory',projects:'navProjects',tasks:'navTasks',new:'navCreate',schedules:'navSchedules',usage:'navUsage',settings:'navSettings',devices:'navDevices'})){
     $(id).classList.toggle('active',name===view||(name==='tasks'&&view==='detail')||(name==='new'&&['create','projects'].includes(view)));
     $(id).setAttribute('aria-current',name===view||(name==='tasks'&&view==='detail')||(name==='new'&&['create','projects'].includes(view))?'page':'false');
   }
-  $('viewLabel').textContent={history:'歷史／任務',tasks:'工作控制台',detail:'任務詳情',new:'新增任務',create:'建立任務',projects:'完整專案',schedules:'定期任務',usage:'用量紀錄',settings:'設定',devices:'裝置與 CLI'}[view];
+  $('viewLabel').textContent={external:'外部工作紀錄',history:'歷史／任務',tasks:'工作控制台',detail:'任務詳情',new:'新增任務',create:'建立任務',projects:'完整專案',schedules:'定期任務',usage:'用量紀錄',settings:'設定',devices:'裝置與 CLI'}[view];
   history.replaceState(null,'','#'+view);
   $('error').textContent='';
   window.scrollTo(0,0);
   document.querySelector('.main').scrollTop=0;
   if(view==='create'&&$('app').classList.contains('ready'))loadPresets().catch(msg);
+  if(view==='external'&&$('app').classList.contains('ready'))ExternalRecords.load().catch(msg);
   if(view==='projects'&&$('app').classList.contains('ready'))loadProjects().catch(msg);
   if(view==='schedules'&&$('app').classList.contains('ready'))loadSchedules().catch(msg);
   if(view==='usage'&&$('app').classList.contains('ready'))loadUsage().catch(msg);
   if(view==='settings'&&$('app').classList.contains('ready'))loadSettings().catch(msg);
 }
-for(const [id,view] of Object.entries({navHistory:'history',navProjects:'projects',navTasks:'tasks',navCreate:'new',navSchedules:'schedules',navUsage:'usage',navSettings:'settings',navDevices:'devices',topCreate:'new',emptyCreate:'new'}))$(id).onclick=()=>setView(view);
+for(const [id,view] of Object.entries({navExternal:'external',navHistory:'history',navProjects:'projects',navTasks:'tasks',navCreate:'new',navSchedules:'schedules',navUsage:'usage',navSettings:'settings',navDevices:'devices',topCreate:'new',emptyCreate:'new'}))$(id).onclick=()=>setView(view);
 $('chooseTask').onclick=()=>setView('create');
 $('chooseProject').onclick=()=>{$('draftFormHeading').textContent='新增專案';setView('projects');$('draftTitle').focus()};
 $('chooseDraft').onclick=()=>{$('draftFormHeading').textContent='新增草稿';setView('projects');$('draftTitle').focus()};
 $('browseProjects').onclick=()=>setView('projects');
 for(const button of document.querySelectorAll('[data-back-new]'))button.onclick=()=>setView('new');
 $('brandLink').onclick=e=>{e.preventDefault();setView('tasks')};
-setView(['new','projects','schedules','usage','settings','devices','create'].includes(location.hash.slice(1))?location.hash.slice(1):'tasks');
+setView(['external','new','projects','schedules','usage','settings','devices','create'].includes(location.hash.slice(1))?location.hash.slice(1):'tasks');
 let wizardStep=1,presets=[],presetsLoaded=false,codexCatalog=null;
 const effortLabels={none:'None',low:'Low',medium:'Medium',high:'High',xhigh:'XHigh',max:'Max',ultra:'Ultra'};
 function renderCodexCatalog(){
@@ -815,6 +827,20 @@ async function api(path,method='GET',body){
   }
   return r.json();
 }
+async function enableExternalRecords(me){
+  const available=Boolean(me.capabilities?.external_records);
+  if(available&&!window.ExternalRecords){
+    await Promise.all(['external-records.css','external-records.js'].map(name=>new Promise((resolve,reject)=>{
+      const node=document.createElement(name.endsWith('.css')?'link':'script');
+      if(name.endsWith('.css')){node.rel='stylesheet';node.href='/ai/assets/'+name}else node.src='/ai/assets/'+name;
+      node.onload=resolve;node.onerror=()=>reject(Error('外部紀錄介面載入失敗，請重新整理'));
+      document.head.append(node);
+    })));
+  }
+  $('navExternal').hidden=!available;
+  if(!available&&!$('externalView').hidden)setView('tasks');
+}
+
 function msg(e){$('error').textContent=String(e)}
 const projectStatuses={ready:'等待 ChatGPT 派工',stage_running:'階段執行中',awaiting_coordinator:'等待 ChatGPT 交接',draft:'草稿',research:'搜尋中',planning:'雙 AI 計畫中',awaiting_direction:'待確認方向',breakdown:'拆解工作中',executing:'執行中',reviewing:'Codex 審查中',fixing:'修正中',needs_attention:'需要處理',complete:'已完成'};
 let selectedProject=null;
@@ -1211,7 +1237,7 @@ async function show(id,reset=true){
   }catch(e){msg(e)}
 }
 $('showTools').onclick=async()=>{try{const list=await api('/tools');$('toolsInventory').hidden=false;$('toolsInventory').replaceChildren();for(const item of list){const details=document.createElement('details'),title=document.createElement('summary'),pre=document.createElement('pre');title.textContent=item.machine+' · '+dateText(item.checked_at);pre.textContent=item.markdown;details.append(title,pre);$('toolsInventory').append(details)}}catch(e){msg(e)}};
-$('loginForm').onsubmit=async e=>{e.preventDefault();try{await api('/login','POST',{username:$('username').value,password:$('password').value});$('login').style.display='none';$('app').classList.add('ready');$('password').value='';refresh().then(loadPresets).then(()=>{if(!$('projectsView').hidden)return loadProjects();if(!$('schedulesView').hidden)return loadSchedules();if(!$('settingsView').hidden)return loadSettings()}).catch(msg);quota();loadCodexCatalog()}catch(x){alert(x)}};
+$('loginForm').onsubmit=async e=>{e.preventDefault();try{await api('/login','POST',{username:$('username').value,password:$('password').value});$('login').style.display='none';$('app').classList.add('ready');$('password').value='';await enableExternalRecords(await api('/me'));refresh().then(loadPresets).then(()=>{if(!$('externalView').hidden)return ExternalRecords.load();if(!$('projectsView').hidden)return loadProjects();if(!$('schedulesView').hidden)return loadSchedules();if(!$('settingsView').hidden)return loadSettings()}).catch(msg);quota();loadCodexCatalog()}catch(x){alert(x)}};
 $('commentForm').onsubmit=async e=>{
   e.preventDefault();if(!selected)return;
   const id=selected,text=$('comment').value;if(!text.trim())return;
@@ -1319,7 +1345,7 @@ async function quota(source='login'){
 $('refreshQuota').onclick=()=>quota('manual');
 $('usageRefresh').onclick=()=>quota('manual');
 $('usageMore').onclick=()=>loadUsage(true).catch(msg);
-api('/me').then(()=>{$('login').style.display='none';$('app').classList.add('ready');refresh().then(loadPresets).then(()=>{if(!$('projectsView').hidden)return loadProjects();if(!$('schedulesView').hidden)return loadSchedules();if(!$('settingsView').hidden)return loadSettings()}).catch(msg);quota();loadCodexCatalog()}).catch(()=>{});
+api('/me').then(async me=>{await enableExternalRecords(me);$('login').style.display='none';$('app').classList.add('ready');refresh().then(loadPresets).then(()=>{if(!$('externalView').hidden)return ExternalRecords.load();if(!$('projectsView').hidden)return loadProjects();if(!$('schedulesView').hidden)return loadSchedules();if(!$('settingsView').hidden)return loadSettings()}).catch(msg);quota();loadCodexCatalog()}).catch(()=>{});
 setInterval(()=>{if(!$('app').classList.contains('ready'))return;refresh();if(!$('projectsView').hidden&&selectedProject)showProject(selectedProject).catch(msg);if(!$('schedulesView').hidden)loadSchedules().catch(msg)},5000);
 </script>
 </body></html>
