@@ -25,7 +25,7 @@
 | 工作備份 | `backup.py` | `tests/test_backup.py` | tests/test_backup.py |
 | 配額、用量歷史與模型 | `quota.py` | `server.py`、`db.py`、`static/index.html` | tests/test_quota.py、tests/test_state.py |
 | 管理 CLI | `taskctl.py` | `client.py` | taskctl.py --help |
-| OpenClaw 直接派工指引與外部工作紀錄 | `docs/openclaw-manager/README.md` | 同目錄 recorder.py、skills/（管理、worker 提示詞與 Cloudflare 規劃） | tests/test_openclaw_recorder.py；OpenClaw health／MCP probe |
+| OpenClaw 直接派工指引與外部工作紀錄 | `docs/openclaw-manager/README.md` | 同目錄 recorder.py、skills/（管理、worker 提示詞與 Cloudflare 規劃）、patches/（指定版本的本機 runtime 修補） | tests/test_openclaw_recorder.py；OpenClaw health／MCP probe；patches/approval-runtime-authority.py |
 | 環境與指引記錄 | `environment.py` | `runner.py`、`agent.py` | 核對 manifest；這是應用記錄，不代表 Codex 真正載入鏈 |
 | 全域指引與本機同步 | `docs/agent-guides/README.md` | `docs/agent-guides/sync.py`、`docs/agent-guides/validate.py`、`docs/agent-guides/ROLLOUT.md` | sync.py --check；validate.py |
 | 服務部署 | `deploy` | `README.md` | systemctl status 與 /ai/ |
@@ -38,6 +38,7 @@
 
 每輪修改後核對並新增一筆，最多 20 筆，最新在前；純討論與唯讀查詢不新增。
 
+- 2026-10-06：主對話預算改為 1800 秒，新增限定 2026.9.8 的插件審批代理授權修補與回歸、備份還原說明。
 - 2026-10-06：新增直接 tmux 外部紀錄的獨立資料/API/頁面與離線 SQLite 工具；完整分段、冪等續傳、120 KiB 補傳上限及安全回歸，部署待 h 驗收後安排。
 - 2026-10-06：完成 OpenClaw main 完整執行權限驗收，補齊 deny 移除、熱載入失敗處理及主機 approvals 還原指引；入口與職責無變動。
 - 2026-10-05：新增 worker-handoff 與 cloudflare-release-planning 管理者技能，官方文件導向提示詞與對話續接；五項精簡技能同步 OpenClaw。
@@ -57,4 +58,3 @@
 - 2026-09-30：一般 VPS 任務改在獨立 tmux 執行，補 session／PID／SSH 診斷、原子並行上限、Git worktree 隔離與保留清理；新增 terminals.py、workspaces.py 及真實 systemd／tmux 隔離驗證入口。
 - 2026-09-30：新增可擴充 Slash Command registry、前端選單與後端／MCP dispatch；/plan 使用原生規劃回合與唯讀權限，補收 plan 結果及回合 metadata，保留既有專案流程。
 - 2026-09-30：首頁增量改為工作控制台與三類標題方塊，補足詳細資訊和事件流程；修正對話最新回覆顯示與空進度覆蓋成果，新增統一 AI 標題及回歸入口。
-- 2026-09-30：修正 OAuth 授權頁 CSP，允許經註冊驗證的 callback origin，避免登入成功後跳回 ChatGPT 被瀏覽器擋下；新增表單重送與 CSP 回歸驗證，路徑無變動。

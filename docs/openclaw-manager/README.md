@@ -49,7 +49,13 @@ Codex app-server 保留 agent home、原有 executable 與 clearEnv，使用官�
 
 2026-10-06 驗收：main effectivePolicy 為 security=full、ask=off、askFallback=full；新回合原生環境為 never/danger-full-access。五項唯讀命令均成功，未再出現 operator.approvals 阻擋；既有 15 個 tmux session 保留。PATH 的 codex --version 與 appServer.command 可能指向不同安裝，須分別核對，不以 PATH 版本推斷 app-server 版本。
 
-Codex bridge 的未指定工具逾時為 90 秒，且包含等待人工確認。派工 skill 要求每次 exec 明確指定 `timeoutSeconds: 600`，worker 使用 background 啟動；主對話預算為 900 秒。工具確認最多等待 10 分鐘，超時先核對狀態再重試，不能因為 Discord 卡片仍可見就假定命令仍等待中。
+Codex bridge 的未指定工具逾時為 90 秒，且包含等待人工確認。派工 skill 要求每次 exec 明確指定 `timeoutSeconds: 600`，worker 使用 background 啟動；主對話預算為 1800 秒（2026-10-06 使用者授權調整為 30 分鐘）。工具確認最多等待 10 分鐘，超時先核對狀態再重試，不能因為 Discord 卡片仍可見就假定命令仍等待中。
+
+### 插件審批的代理授權修補（2026-10-06）
+
+OpenClaw 2026.9.8 的 synthetic agent dispatch 仍可能繼承已結束 request scope 的 hasCurrentClientAuthority，導致 plugin.approval.request 在派送前回報 Gateway client authority closed。主機套用 `patches/approval-runtime-authority.py`：僅對持有內部 runtime identity 的 synthetic plugin.approval.request／waitDecision，改用 Gateway validateAgentRuntimeApprovalAuthority 即時驗證。保留明確指定的 callback、scoped client、其他方法、原有 caller/context/signal/operator 與插件身分檢查；授權失效或缺少 validator 一律拒絕。
+
+修補器先跑 15 項授權回歸、3 項實際 dispatch resolver 整合檢查及版本形狀核對，再備份並修改單一安裝檔；執行 `sudo python3 docs/openclaw-manager/patches/approval-runtime-authority.py --apply`。不帶 --apply 可驗證修補及 JavaScript 語法。這是本機修補，npm 更新可能覆蓋；不符合指定檔名／程式形狀時停止，重新核對上游版本。備份在 `/usr/lib/node_modules/openclaw/dist/server-plugin-in-process-dispatch-B5twfTO5.mjs.backup-20261006T154627Z`；還原時複製回同名 .mjs 並於無活動工作時重啟 openclaw-gateway。此修補不自動批准、套用或重試先前失敗的 skill 提案。
 
 上下文使用 Codex 原生壓縮，任務各自建立 worker 對話。管理者依專案地圖按需載入，不預先合併各專案指令。不得將壓縮摘要或 AI Manager 紀錄當作新工作的授權。
 
