@@ -21,6 +21,7 @@
 | Message Android | `message` | — | 進入後讀專案 PROJECT_MAP.md |
 | WhiteHat Lab | `whitehat-lab` | — | 進入後讀專案 PROJECT_MAP.md |
 | VPS Manager | `vps-manager` | — | 進入後讀專案 PROJECT_MAP.md |
+| DB Manager | `nex11/db-manager` | — | 進入後讀專案 PROJECT_MAP.md |
 | A1 Vocabulary 部署套件 | `a1-vocab-prod` | — | 進入後讀專案 PROJECT_MAP.md |
 | 活動靜態網站 | `yiuo` | — | 進入後讀專案 PROJECT_MAP.md |
 | Obsidian 筆記庫 | `obsidian-vault` | — | 進入後讀專案 PROJECT_MAP.md |
@@ -33,4 +34,5 @@
 
 每輪修改後核對並新增一筆，最多 20 筆，最新在前；純討論與唯讀查詢不新增。
 
+- 2026-10-08：新增 DB Manager 獨立 SQLite 管理網站入口，僅限 SSH 通道使用。
 - 2026-09-29：核對功能入口、驗證與部署方式，建立精簡導航並統一 Codex 工作規則。

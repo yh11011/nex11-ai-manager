@@ -38,6 +38,7 @@
 
 每輪修改後核對並新增一筆，最多 20 筆，最新在前；純討論與唯讀查詢不新增。
 
+- 2026-10-08：更新集中管理的主機與 NEX11 導航，新增 DB Manager 入口；本專案功能路徑不變。
 - 2026-10-06：主對話預算改為 1800 秒，新增限定 2026.9.8 的插件審批代理授權修補與回歸、備份還原說明。
 - 2026-10-06：新增直接 tmux 外部紀錄的獨立資料/API/頁面與離線 SQLite 工具；完整分段、冪等續傳、120 KiB 補傳上限及安全回歸，部署待 h 驗收後安排。
 - 2026-10-06：完成 OpenClaw main 完整執行權限驗收，補齊 deny 移除、熱載入失敗處理及主機 approvals 還原指引；入口與職責無變動。
@@ -57,4 +58,3 @@
 - 2026-09-30：一般 Task／API／MCP 新增 Codex 原生 Direct／Plan／Goal；slash 改用原生 RPC、保存 mode／Goal 事件及續行狀態，新增 docs/CODEX_NATIVE_MODES.md 與 native mode 回歸／真實測試入口。
 - 2026-09-30：一般 VPS 任務改在獨立 tmux 執行，補 session／PID／SSH 診斷、原子並行上限、Git worktree 隔離與保留清理；新增 terminals.py、workspaces.py 及真實 systemd／tmux 隔離驗證入口。
 - 2026-09-30：新增可擴充 Slash Command registry、前端選單與後端／MCP dispatch；/plan 使用原生規劃回合與唯讀權限，補收 plan 結果及回合 metadata，保留既有專案流程。
-- 2026-09-30：首頁增量改為工作控制台與三類標題方塊，補足詳細資訊和事件流程；修正對話最新回覆顯示與空進度覆蓋成果，新增統一 AI 標題及回歸入口。
