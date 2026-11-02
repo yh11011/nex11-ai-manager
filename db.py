@@ -988,6 +988,22 @@ def conversation_snapshot(task_id):
     return {'cursor': cursor, 'items': items, 'requests': requests, 'messages': messages}
 
 
+def conversation_stream_state(task_id):
+    """Read conversation state and its message queue from one SQLite snapshot."""
+    with connect() as conn:
+        conn.execute('BEGIN')
+        current = conn.execute('SELECT * FROM conversations WHERE task_id=?', (task_id,)).fetchone()
+        if not current:
+            raise KeyError(task_id)
+        messages = [dict(row) for row in conn.execute(
+            'SELECT * FROM conversation_messages WHERE task_id=? ORDER BY id', (task_id,))]
+    return {'type': 'state', 'state': current['state'], 'runtime_state': current['runtime_state'],
+            'native_mode': current['native_mode'], 'turn_id': current['turn_id'], 'error': current['error'],
+            'goal': json.loads(current['goal_json'] or 'null'), 'messages': messages,
+            'pending_settings': json.loads(current['pending_settings_json'] or 'null'),
+            'applied_settings': json.loads(current['applied_settings_json'] or 'null')}
+
+
 def conversation_replay(task_id, after, limit=200):
     return [{'id': row['id'], 'payload': json.loads(row['payload'])} for row in
             many('SELECT id,payload FROM conversation_events WHERE task_id=? AND id>? ORDER BY id LIMIT ?',

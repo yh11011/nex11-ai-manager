@@ -7,6 +7,7 @@ import subprocess
 import sys
 import time
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -276,6 +277,66 @@ class ChatStreamTests(unittest.TestCase):
             replay = server.conversation_stream(self.id, saved['cursor'], request)
             self.assertIn('第二段', await anext(replay))
             await replay.aclose()
+        asyncio.run(run())
+
+    def test_sse_database_wait_does_not_block_health_requests(self):
+        for target, cursor in (('db.conversation_snapshot', 0),
+                               ('db.conversation_replay', 1),
+                               ('server.conversation_stream_state', 1)):
+            with self.subTest(target=target):
+                started, release = threading.Event(), threading.Event()
+                health_during_wait = []
+                original = {'db.conversation_snapshot': db.conversation_snapshot,
+                            'db.conversation_replay': db.conversation_replay,
+                            'server.conversation_stream_state': server.conversation_stream_state}[target]
+
+                def waiting_read(*args):
+                    started.set()
+                    health_during_wait.append(release.wait(2))
+                    return original(*args)
+
+                async def run():
+                    request = mock.AsyncMock()
+                    request.is_disconnected.return_value = False
+                    stream = server.conversation_stream(self.id, cursor, request)
+                    pending = asyncio.create_task(anext(stream))
+                    try:
+                        self.assertTrue(await asyncio.to_thread(started.wait, 3))
+                        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=server.app),
+                                                     base_url='http://testserver') as client:
+                            response = await client.get('/ai/api/health')
+                        self.assertEqual(response.json(), {'status': 'ok'})
+                        release.set()
+                        self.assertIn('data: ', await asyncio.wait_for(pending, 3))
+                        self.assertEqual(health_during_wait, [True])
+                    finally:
+                        release.set()
+                        await pending
+                        await stream.aclose()
+
+                with mock.patch(target, side_effect=waiting_read):
+                    asyncio.run(run())
+
+    def test_sse_revalidates_authentication_outside_event_loop(self):
+        async def run():
+            loop_thread = threading.get_ident()
+            request = mock.AsyncMock()
+            request.is_disconnected.return_value = False
+
+            def revoked(_request):
+                self.assertNotEqual(threading.get_ident(), loop_thread)
+                raise server.HTTPException(401, 'Revoked')
+
+            with mock.patch.object(server, 'time') as clock, mock.patch.object(server, 'owner', side_effect=revoked):
+                clock.monotonic.side_effect = [0, 16]
+                stream = server.conversation_stream(self.id, 1, request)
+                try:
+                    self.assertIn('"type": "state"', await anext(stream))
+                    self.assertIn('event: auth-expired', await anext(stream))
+                    with self.assertRaises(StopAsyncIteration):
+                        await anext(stream)
+                finally:
+                    await stream.aclose()
         asyncio.run(run())
 
     def test_expire_only_matching_connection_and_additive_migration(self):

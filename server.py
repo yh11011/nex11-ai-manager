@@ -18,6 +18,7 @@ from contextlib import suppress
 
 import httpx
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response
+from fastapi.concurrency import run_in_threadpool
 from fastapi.exceptions import RequestValidationError
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse, JSONResponse
@@ -717,32 +718,29 @@ def conversation(task_id: str, _=Depends(owner)):
         raise HTTPException(404, "Conversation not found")
 
 
+def conversation_stream_state(task_id):
+    return json.dumps(db.conversation_stream_state(task_id), ensure_ascii=False)
+
+
 async def conversation_stream(task_id, after, request):
     if not after:
-        snapshot = db.conversation_snapshot(task_id)
+        snapshot = await run_in_threadpool(db.conversation_snapshot, task_id)
         after = snapshot['cursor']
         yield 'event: snapshot\ndata: ' + json.dumps(snapshot, ensure_ascii=False) + '\n\n'
     last_state, heartbeat = None, time.monotonic()
     while not await request.is_disconnected():
-        events = db.conversation_replay(task_id, after)
+        events = await run_in_threadpool(db.conversation_replay, task_id, after)
         for event in events:
             after = event['id']
             yield f"id: {after}\nevent: update\ndata: " + json.dumps(event['payload'], ensure_ascii=False) + '\n\n'
-        current = conversations.row(task_id)
-        messages = db.many('SELECT * FROM conversation_messages WHERE task_id=? ORDER BY id', (task_id,))
-        state = {'type': 'state', 'state': current['state'], 'runtime_state': current['runtime_state'],
-                 'native_mode': current['native_mode'], 'turn_id': current['turn_id'], 'error': current['error'],
-                 'goal': json.loads(current['goal_json'] or 'null'), 'messages': messages,
-                 'pending_settings': json.loads(current['pending_settings_json'] or 'null'),
-                 'applied_settings': json.loads(current['applied_settings_json'] or 'null')}
-        serialized = json.dumps(state, ensure_ascii=False)
+        serialized = await run_in_threadpool(conversation_stream_state, task_id)
         if serialized != last_state:
             yield 'event: update\ndata: ' + serialized + '\n\n'
             last_state = serialized
         if time.monotonic() - heartbeat >= 15:
             # Revalidate cookie/token during long-lived connections.
             try:
-                owner(request)
+                await run_in_threadpool(owner, request)
             except HTTPException:
                 yield 'event: auth-expired\ndata: {}\n\n'
                 return
@@ -754,7 +752,7 @@ async def conversation_stream(task_id, after, request):
 @app.get('/ai/api/tasks/{task_id}/conversation/stream')
 async def conversation_events(task_id: str, request: Request, after: int = Query(0, ge=0), _=Depends(owner)):
     try:
-        conversations.row(task_id)
+        await run_in_threadpool(conversations.row, task_id)
     except KeyError:
         raise HTTPException(404, 'Conversation not found')
     try:
