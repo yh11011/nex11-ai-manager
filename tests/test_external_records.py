@@ -168,6 +168,19 @@ class ExternalRecordTests(unittest.TestCase):
         values=db.many('SELECT payload FROM external_work_entries ORDER BY seq')
         self.assertEqual(''.join(json.loads(row['payload'])['text'] for row in values),original)
 
+    def test_upload_batch_exact_byte_boundary(self):
+        entries = [entry(1, text='繁體🚀\n"\\'), entry(2, text='\x01' * 20), entry(3)]
+        rows = [(local.encode(value),) for value in entries]
+        boundary = len(local.encode({'entries': entries[:2]}).encode())
+        with mock.patch.object(external_records, 'WIRE_BUDGET', boundary):
+            self.assertEqual(local.upload_batch(rows), entries[:2])
+        with mock.patch.object(external_records, 'WIRE_BUDGET', boundary - 1):
+            self.assertEqual(local.upload_batch(rows), entries[:1])
+        first_size = len(local.encode({'entries': entries[:1]}).encode())
+        with mock.patch.object(external_records, 'WIRE_BUDGET', first_size - 1):
+            with self.assertRaisesRegex(ValueError, 'wire budget'):
+                local.upload_batch(rows)
+
     def test_concurrent_identical_retries(self):
         self.create()
         with ThreadPoolExecutor(max_workers=4) as pool:

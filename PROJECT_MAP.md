@@ -38,6 +38,7 @@
 
 每輪修改後核對並新增一筆，最多 20 筆，最新在前；純討論與唯讀查詢不新增。
 
+- 2026-11-02：離線工作紀錄補傳依 UTF-8 位元組一次組批，避免重複序列化；新增精確大小邊界回歸，既有路徑與職責不變。
 - 2026-10-08：更新集中管理的主機與 NEX11 導航，新增 DB Manager 入口；本專案功能路徑不變。
 - 2026-10-06：主對話預算改為 1800 秒，新增限定 2026.9.8 的插件審批代理授權修補與回歸、備份還原說明。
 - 2026-10-06：新增直接 tmux 外部紀錄的獨立資料/API/頁面與離線 SQLite 工具；完整分段、冪等續傳、120 KiB 補傳上限及安全回歸，部署待 h 驗收後安排。
@@ -57,4 +58,3 @@
 - 2026-09-30：任務總覽改為四階段生命週期；db.py／server.py 由 approved 事件提供真實人工驗收分類，conversations.py 追加訊息撤銷舊分類；左側依來源 workspace 摺疊分組、標題改短語 fallback，入口路徑無變動。
 - 2026-09-30：一般 Task／API／MCP 新增 Codex 原生 Direct／Plan／Goal；slash 改用原生 RPC、保存 mode／Goal 事件及續行狀態，新增 docs/CODEX_NATIVE_MODES.md 與 native mode 回歸／真實測試入口。
 - 2026-09-30：一般 VPS 任務改在獨立 tmux 執行，補 session／PID／SSH 診斷、原子並行上限、Git worktree 隔離與保留清理；新增 terminals.py、workspaces.py 及真實 systemd／tmux 隔離驗證入口。
-- 2026-09-30：新增可擴充 Slash Command registry、前端選單與後端／MCP dispatch；/plan 使用原生規劃回合與唯讀權限，補收 plan 結果及回合 metadata，保留既有專案流程。

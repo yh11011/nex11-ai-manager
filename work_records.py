@@ -224,6 +224,23 @@ def upload_request(base, token, method, path, body=None):
         return json.load(response)
 
 
+def upload_batch(rows):
+    # Payloads are already serialized by encode(); JSON's default list separator
+    # adds two bytes between entries. Count UTF-8 bytes, including the envelope.
+    size = len(encode({'entries': []}).encode())
+    entries = []
+    for row in rows:
+        payload = row[0]
+        added = len(payload.encode()) + (2 if entries else 0)
+        if size + added > schema.WIRE_BUDGET:
+            break
+        entries.append(json.loads(payload))
+        size += added
+    if not entries:
+        raise schema.RecordError('A journal chunk exceeds the public wire budget')
+    return entries
+
+
 def sync(record_id, base, root=ROOT, token=None, transport=None):
     parsed = urllib.parse.urlsplit(base)
     if parsed.scheme != 'https' or not parsed.netloc or parsed.username or parsed.password or parsed.path not in {'', '/'} or parsed.query or parsed.fragment:
@@ -262,12 +279,7 @@ def sync(record_id, base, root=ROOT, token=None, transport=None):
         with spool(record_id, root) as conn:
             rows = conn.execute('SELECT payload FROM entries WHERE seq>? AND seq<=? ORDER BY seq LIMIT ?',
                                 (cursor, end, schema.BATCH_SIZE)).fetchall()
-        entries = [json.loads(row[0]) for row in rows]
-        # Budget the actual encoded request below the existing public 128 KiB limit.
-        while len(encode({'entries': entries}).encode()) > schema.WIRE_BUDGET:
-            entries.pop()
-        if not entries:
-            raise schema.RecordError('A journal chunk exceeds the public wire budget')
+        entries = upload_batch(rows)
         remote = send(base, token, 'POST', path + '/entries', {'entries': entries})
         if type(remote.get('last_seq')) is not int or remote['last_seq'] < entries[-1]['seq'] or remote['last_seq'] > end:
             raise schema.RecordError('Invalid upload acknowledgement')
