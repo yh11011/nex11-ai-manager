@@ -1,10 +1,13 @@
 import hashlib
+import asyncio
 import json
 import os
 from pathlib import Path
 import tempfile
 import sqlite3
 import unittest
+import threading
+import httpx
 from unittest import mock
 from uuid import uuid4
 from concurrent.futures import ThreadPoolExecutor
@@ -30,6 +33,26 @@ def entry(seq=1, **kwargs):
 
 
 class ExternalRecordTests(unittest.TestCase):
+    def test_boundary_authentication_does_not_query_on_event_loop(self):
+        original = db.one
+
+        async def run():
+            loop_thread = threading.get_ident()
+
+            def checked_read(*args, **kwargs):
+                self.assertNotEqual(threading.get_ident(), loop_thread)
+                return original(*args, **kwargs)
+
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=server.app),
+                    base_url='http://testserver', headers={'Authorization': 'Bearer test-owner-token'}) as client:
+                with mock.patch.object(db, 'one', side_effect=checked_read):
+                    result = await client.put(self.path, json=self.meta)
+                    self.assertEqual(result.status_code, 200, result.text)
+                    for kind in ('tasks', 'projects'):
+                        result = await client.post(f'/ai/api/{kind}/{self.id}/resume')
+                        self.assertEqual(result.status_code, 409, result.text)
+        asyncio.run(run())
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)

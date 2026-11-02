@@ -111,13 +111,13 @@ async def external_record_boundary(request: Request, call_next):
     if request.method in {'POST', 'PUT', 'PATCH', 'DELETE'}:
         if re.fullmatch(r'/ai/api/(tasks|projects)/ext-[a-f0-9]{32}(?:/.*)?', path):
             try:
-                owner(request)
+                await run_in_threadpool(owner, request)
             except HTTPException as exc:
                 return JSONResponse({'detail': exc.detail}, status_code=exc.status_code)
             return JSONResponse({'detail': '外部工作僅供記錄，不可派工或發布'}, status_code=409)
         if path.startswith('/ai/api/external-records'):
             try:
-                owner(request)
+                await run_in_threadpool(owner, request)
             except HTTPException as exc:
                 return JSONResponse({'detail': exc.detail}, status_code=exc.status_code)
             if request.cookies.get('ai_session'):

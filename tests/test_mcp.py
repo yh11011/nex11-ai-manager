@@ -5,13 +5,16 @@ import os
 import re
 import tempfile
 import time
+import threading
 import unittest
 from contextlib import asynccontextmanager
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest import mock
 from urllib.parse import parse_qs, urlsplit
 
 from fastapi import FastAPI
+import httpx
 from fastapi.testclient import TestClient
 from jose import jwt
 
@@ -26,6 +29,80 @@ import server
 
 
 class McpTests(unittest.TestCase):
+    def test_concurrent_token_redemption_is_single_use(self):
+        form = self.authorize()
+
+        def redeem(body):
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                responses = list(pool.map(lambda _: self.client.post('/ai/oauth/token', data=body), range(2)))
+            self.assertEqual(sorted(response.status_code for response in responses), [200, 400])
+            self.assertEqual(next(response.json()['error'] for response in responses
+                                  if response.status_code == 400), 'invalid_grant')
+            return next(response.json() for response in responses if response.status_code == 200)
+
+        issued = redeem(form)
+        rotated = redeem({'grant_type': 'refresh_token', 'client_id': form['client_id'],
+                          'refresh_token': issued['refresh_token']})
+        self.assertNotEqual(issued['refresh_token'], rotated['refresh_token'])
+        self.assertEqual(db.one("SELECT COUNT(*) AS n FROM oauth_tokens WHERE kind='refresh'")['n'], 1)
+
+    def test_oauth_database_waits_do_not_block_other_requests(self):
+        issued, refresh_form = self.tokens()
+        code_form = self.authorize()
+        client_id = self.register()
+        consent = self.client.get('/ai/oauth/authorize', params={
+            'client_id': client_id, 'redirect_uri': 'https://chatgpt.com/connector_platform/oauth/callback',
+            'code_challenge': oauth.challenge('v' * 64), 'code_challenge_method': 'S256'})
+        pending_id = re.search(r'name="request_id" value="([^"]+)"', consent.text)[1]
+        app = self.client.app
+        app.add_api_route('/test-health', server.health)
+        cases = [
+            ('/ai/oauth/register', {'json': {'redirect_uris': ['https://example.test/callback']}}, 201),
+            ('/ai/oauth/authorize', {'data': {'request_id': pending_id, 'decision': 'allow',
+                                             'username': 'yh', 'password': 'fake'}}, 303),
+            ('/ai/oauth/token', {'data': code_form}, 200),
+            ('/ai/oauth/token', {'data': {'grant_type': 'refresh_token',
+                'client_id': refresh_form['client_id'], 'refresh_token': issued['refresh_token']}}, 200),
+            ('verify', {}, None),
+            ('/ai/oauth/revoke', {'data': {'token': issued['access_token']}}, 200),
+        ]
+        original = db.connect
+        for path, kwargs, status in cases:
+            with self.subTest(path=path, status=status):
+                started, release = threading.Event(), threading.Event()
+                health_during_wait = []
+
+                async def run():
+                    loop_thread = threading.get_ident()
+
+                    def waiting_connect():
+                        self.assertNotEqual(threading.get_ident(), loop_thread)
+                        if not started.is_set():
+                            started.set()
+                            health_during_wait.append(release.wait(2))
+                        return original()
+
+                    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                            base_url='https://nex11.me', cookies=self.client.cookies) as client:
+                        with mock.patch.object(db, 'connect', side_effect=waiting_connect), mock.patch.object(
+                                server, 'authenticate_owner', new=mock.AsyncMock(return_value='not-stored')):
+                            operation = oauth.DatabaseTokenVerifier().verify_token(issued['access_token']) if path == 'verify' else client.post(path, **kwargs)
+                            work = asyncio.create_task(operation)
+                            try:
+                                self.assertTrue(await asyncio.to_thread(started.wait, 3))
+                                self.assertEqual((await client.get('/test-health')).json(), {'status': 'ok'})
+                                release.set()
+                                result = await asyncio.wait_for(work, 3)
+                                if status is None:
+                                    self.assertEqual(result.subject, '1')
+                                else:
+                                    self.assertEqual(result.status_code, status, result.text)
+                                self.assertEqual(health_during_wait, [True])
+                            finally:
+                                release.set()
+                                await work
+                asyncio.run(run())
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.old_data, self.old_path = db.DATA_DIR, db.DB_PATH

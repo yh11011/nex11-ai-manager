@@ -13,6 +13,7 @@ from threading import Lock
 from urllib.parse import quote, urlencode, urlsplit
 
 from fastapi import HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from mcp.server.auth.provider import AccessToken, TokenVerifier
 
@@ -69,8 +70,9 @@ def valid_scope(scope):
 
 class DatabaseTokenVerifier(TokenVerifier):
     async def verify_token(self, token):
-        row = db.one("SELECT * FROM oauth_tokens WHERE hash=? AND kind='access' AND expires>?",
-                     (digest(token), time.time()))
+        row = await run_in_threadpool(db.one,
+            "SELECT * FROM oauth_tokens WHERE hash=? AND kind='access' AND expires>?",
+            (digest(token), time.time()))
         if not row or row["resource"] != RESOURCE:
             return None
         return AccessToken(token=token, client_id=row["client_id"], subject=row["user_id"],
@@ -121,6 +123,9 @@ def register_oauth_routes(app, authenticate):
             body = await request.json()
         except ValueError:
             raise HTTPException(400, "Invalid JSON")
+        return await run_in_threadpool(register_client, body)
+
+    def register_client(body):
         redirects = body.get("redirect_uris") if isinstance(body, dict) else None
         if (not isinstance(redirects, list) or not 1 <= len(redirects) <= 10
                 or any(not valid_redirect(uri) for uri in redirects)):
@@ -188,8 +193,9 @@ def register_oauth_routes(app, authenticate):
         cookie = request.cookies.get("ai_oauth_request", "")
         if not pending or not cookie or not secrets.compare_digest(pending, cookie):
             raise HTTPException(400, "Invalid authorization session")
-        row = db.one("SELECT payload FROM oauth_requests WHERE hash=? AND expires>?",
-                     (digest(pending), time.time()))
+        row = await run_in_threadpool(db.one,
+            "SELECT payload FROM oauth_requests WHERE hash=? AND expires>?",
+            (digest(pending), time.time()))
         if not row:
             raise HTTPException(400, "Expired authorization request")
         saved = json.loads(row["payload"])
@@ -199,6 +205,13 @@ def register_oauth_routes(app, authenticate):
         user_id = None
         if decision == "allow":
             user_id = await authenticate(str(form.get("username", "")), str(form.get("password", "")))
+        query = await run_in_threadpool(complete_authorization, pending, saved, decision, user_id)
+        response = RedirectResponse(saved["redirect_uri"] + ("&" if "?" in saved["redirect_uri"] else "?") + urlencode(query), 303)
+        response.delete_cookie("ai_oauth_request", path="/ai/oauth/authorize")
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
+    def complete_authorization(pending, saved, decision, user_id):
         with db.connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             if not conn.execute("DELETE FROM oauth_requests WHERE hash=? AND expires>?",
@@ -213,10 +226,7 @@ def register_oauth_routes(app, authenticate):
                              (digest(code), saved["client_id"], str(user_id), saved["redirect_uri"],
                               saved["challenge"], saved["scope"], saved["resource"], time.time() + 300))
                 query["code"] = code
-        response = RedirectResponse(saved["redirect_uri"] + ("&" if "?" in saved["redirect_uri"] else "?") + urlencode(query), 303)
-        response.delete_cookie("ai_oauth_request", path="/ai/oauth/authorize")
-        response.headers["Cache-Control"] = "no-store"
-        return response
+        return query
 
     def issue(conn, row, scope, reauthorize=False):
         now = time.time()
@@ -233,6 +243,9 @@ def register_oauth_routes(app, authenticate):
     async def token(request: Request):
         rate("token", 120)
         form = await request.form()
+        return await run_in_threadpool(exchange_token, form)
+
+    def exchange_token(form):
         client_id = str(form.get("client_id", ""))
         client(client_id)
         if form.get("resource", RESOURCE) != RESOURCE:
@@ -269,8 +282,11 @@ def register_oauth_routes(app, authenticate):
     async def revoke(request: Request):
         rate("revoke", 120)
         form = await request.form()
+        await run_in_threadpool(revoke_token, str(form.get("token", "")))
+        return JSONResponse({}, headers={"Cache-Control": "no-store"})
+
+    def revoke_token(raw):
         with db.connect() as conn:
-            token_hash = digest(str(form.get("token", "")))
+            token_hash = digest(raw)
             db.revoke_event_grant(conn, token_hash)
             conn.execute("DELETE FROM oauth_tokens WHERE hash=?", (token_hash,))
-        return JSONResponse({}, headers={"Cache-Control": "no-store"})
