@@ -1,8 +1,13 @@
 import hashlib
+import asyncio
 import json
 import os
 import tempfile
 import unittest
+import threading
+import httpx
+import anyio
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest import mock
 
@@ -19,6 +24,114 @@ import server
 
 
 class DesktopTests(unittest.TestCase):
+    def test_concurrent_complete_chunk_retries_keep_one_artifact(self):
+        self.create()
+        job = self.claim()
+        content = b'concurrent isolated artifact' * 1000
+        checksum = hashlib.sha256(content).hexdigest()
+        path = f'/ai/api/desktop/jobs/{job["id"]}/artifacts/concurrent.apk'
+        params = {'run_id': job['run_id'], 'sha256': checksum, 'offset': 0, 'total': len(content)}
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            responses = list(pool.map(lambda _: self.agent.put(path, params=params, content=content), range(2)))
+        self.assertEqual([response.status_code for response in responses], [200, 200])
+        self.assertEqual(responses[0].json()['id'], responses[1].json()['id'])
+        self.assertEqual(self.client.get('/ai/api/desktop/artifacts/'+responses[0].json()['id']).content, content)
+        self.assertEqual(db.one('SELECT COUNT(*) AS n FROM desktop_artifacts')['n'], 1)
+
+    def test_slow_artifact_io_does_not_block_health_requests(self):
+        self.create()
+        job = self.claim()
+        content = b'isolated upload fixture'
+        checksum = hashlib.sha256(content).hexdigest()
+        params = {'run_id': job['run_id'], 'sha256': checksum, 'offset': 0, 'total': len(content)}
+        for target in ('prepare_artifact_upload', 'write_artifact_upload', 'finish_artifact_upload', 'close_artifact_upload'):
+            with self.subTest(target=target):
+                original = getattr(desktop_api, target)
+                started, release = threading.Event(), threading.Event()
+                health_during_wait = []
+
+                async def run():
+                    loop_thread = threading.get_ident()
+
+                    def waiting_io(*args):
+                        self.assertNotEqual(threading.get_ident(), loop_thread)
+                        if not started.is_set():
+                            started.set()
+                            health_during_wait.append(release.wait(2))
+                        return original(*args)
+
+                    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=server.app),
+                            base_url='http://testserver', headers=self.agent.headers) as client:
+                        with mock.patch.object(desktop_api, target, side_effect=waiting_io):
+                            pending = asyncio.create_task(client.put(
+                                f'/ai/api/desktop/jobs/{job["id"]}/artifacts/{target}.apk', params=params, content=content))
+                            try:
+                                self.assertTrue(await asyncio.to_thread(started.wait, 3))
+                                self.assertEqual((await client.get('/ai/api/health')).json(), {'status': 'ok'})
+                                release.set()
+                                response = await asyncio.wait_for(pending, 3)
+                                self.assertEqual(response.status_code, 200, response.text)
+                                self.assertEqual(health_during_wait, [True])
+                            finally:
+                                release.set()
+                                await pending
+                    self.assertEqual(self.client.get('/ai/api/desktop/artifacts/'+response.json()['id']).content, content)
+                asyncio.run(run())
+                self.assertEqual([path.name for path in (db.DATA_DIR/'desktop-artifacts').iterdir()], [checksum])
+
+    def test_interrupted_upload_closes_and_removes_temporary_file(self):
+        self.create()
+        job = self.claim()
+        opened = []
+        original = desktop_api.prepare_artifact_upload
+
+        def tracked_prepare(*args):
+            result = original(*args)
+            opened.append(result)
+            return result
+
+        async def run(canceled):
+            body_started = asyncio.Event()
+
+            async def interrupted_body():
+                yield b'partial upload'
+                if canceled:
+                    body_started.set()
+                    await asyncio.Event().wait()
+                raise RuntimeError('simulated disconnect')
+
+            async def upload(client):
+                await client.put(f'/ai/api/desktop/jobs/{job["id"]}/artifacts/interrupted.apk',
+                    params={'run_id': job['run_id'], 'sha256': '0' * 64}, content=interrupted_body())
+
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=server.app),
+                    base_url='http://testserver', headers=self.agent.headers) as client:
+                with mock.patch.object(desktop_api, 'prepare_artifact_upload', side_effect=tracked_prepare):
+                    if canceled:
+                        async with anyio.create_task_group() as group:
+                            group.start_soon(upload, client)
+                            await asyncio.wait_for(body_started.wait(), 3)
+                            group.cancel_scope.cancel()
+                        return
+                    with self.assertRaises((RuntimeError, ExceptionGroup)) as raised:
+                        await upload(client)
+                    errors = [raised.exception]
+                    while errors:
+                        error = errors.pop()
+                        if isinstance(error, BaseExceptionGroup):
+                            errors.extend(error.exceptions)
+                        else:
+                            self.assertIsInstance(error, RuntimeError)
+                            self.assertEqual(str(error), 'simulated disconnect')
+        for canceled in (False, True):
+            with self.subTest(canceled=canceled):
+                opened.clear()
+                asyncio.run(run(canceled))
+                self.assertEqual(len(opened), 1)
+                self.assertTrue(opened[0][0].closed)
+                self.assertFalse(opened[0][1].exists())
+                self.assertEqual(db.one('SELECT COUNT(*) AS n FROM desktop_artifacts')['n'], 0)
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.old_data, self.old_db = db.DATA_DIR, db.DB_PATH

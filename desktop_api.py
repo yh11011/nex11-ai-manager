@@ -5,15 +5,21 @@ import hashlib
 import os
 import re
 import tempfile
+import weakref
 from pathlib import Path
+from threading import Lock
 
+from anyio import CancelScope
 from fastapi import Depends, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 import db
 
 MAX_ARTIFACT = 512 * 1024 * 1024
+_upload_locks = weakref.WeakValueDictionary()
+_upload_locks_guard = Lock()
 
 
 class Registration(BaseModel):
@@ -60,6 +66,68 @@ def detail(job):
                                 (not machine or machine['disabled'] or (machine['last_seen'] or 0) < db.now() - 60) else
                                 '等待核對本機執行紀錄' if result['status'] == 'needs_recovery' else '')
     return result
+
+
+def prepare_artifact_upload(job_id, machine, run_id, offset, total):
+    with db.connect() as conn:
+        db.desktop_attempt(conn, job_id, machine, run_id)
+    root = db.DATA_DIR / 'desktop-artifacts'
+    root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if offset is not None and (offset < 0 or total is None or total < 0 or total > MAX_ARTIFACT or offset > total):
+        raise HTTPException(400, 'Invalid upload offset or total')
+    fd, temporary = tempfile.mkstemp(dir=root)
+    return os.fdopen(fd, 'wb'), Path(temporary)
+
+
+def write_artifact_upload(stream, checksum, chunk):
+    checksum.update(chunk)
+    stream.write(chunk)
+
+
+def close_artifact_upload(stream, temporary):
+    try:
+        stream.close()
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def finish_artifact_upload(job_id, machine, run_id, filename, sha256, temporary, checksum, size, offset, total):
+    key = (job_id, run_id, filename, sha256)
+    with _upload_locks_guard:
+        lock = _upload_locks.get(key)
+        if lock is None:
+            lock = Lock()
+            _upload_locks[key] = lock
+    # Keep assembly, checksum and publication together now that requests can
+    # finalize concurrently. Independent artifacts use independent locks.
+    with lock:
+        return finalize_artifact_upload(job_id, machine, run_id, filename, sha256,
+                                        temporary, checksum, size, offset, total)
+
+
+def finalize_artifact_upload(job_id, machine, run_id, filename, sha256, temporary, checksum, size, offset, total):
+    root = temporary.parent
+    if offset is not None:
+        # The DB transaction serializes chunk writes and validates duplicate bytes.
+        key = hashlib.sha256(f'{job_id}:{run_id}:{filename}:{sha256}'.encode()).hexdigest()
+        partial = root / (key + '.partial')
+        received = db.write_desktop_chunk(job_id, machine, run_id, partial, temporary.read_bytes(), offset, total)
+        if received < total:
+            return {'received': received, 'complete': False}
+        digest = hashlib.sha256()
+        with partial.open('rb') as content:
+            for block in iter(lambda: content.read(1024 * 1024), b''):
+                digest.update(block)
+        if digest.hexdigest() != sha256:
+            partial.unlink(missing_ok=True)
+            raise HTTPException(400, 'Artifact checksum mismatch')
+        size = received
+        os.replace(partial, temporary)
+    elif checksum.hexdigest() != sha256:
+        raise HTTPException(400, 'Artifact checksum mismatch')
+    # Recheck acceptance after streaming; the task may have been canceled.
+    os.replace(temporary, root / sha256)
+    return db.record_desktop_artifact(job_id, machine, run_id, filename, size, sha256)
 
 
 def register_routes(app, owner, machine_auth):
@@ -149,57 +217,27 @@ def register_routes(app, owner, machine_auth):
         if not re.fullmatch(r'[0-9a-f]{64}', sha256) or not re.fullmatch(r'[0-9a-f]{32}', run_id) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{0,179}', filename):
             raise HTTPException(400, 'Invalid artifact metadata')
         try:
-            with db.connect() as conn:
-                db.desktop_attempt(conn, job_id, machine, run_id)
+            stream, temporary = await run_in_threadpool(prepare_artifact_upload, job_id, machine, run_id, offset, total)
         except ValueError as exc:
             raise HTTPException(409, str(exc))
-        root = db.DATA_DIR / 'desktop-artifacts'
-        root.mkdir(parents=True, exist_ok=True, mode=0o700)
         chunked = offset is not None
-        if chunked and (offset < 0 or total is None or total < 0 or total > MAX_ARTIFACT or offset > total):
-            raise HTTPException(400, 'Invalid upload offset or total')
         size, checksum = 0, hashlib.sha256()
-        fd, temporary = tempfile.mkstemp(dir=root)
         try:
-            with os.fdopen(fd, 'wb') as stream:
-                async for chunk in request.stream():
-                    size += len(chunk)
-                    if size > (8 * 1024 * 1024 if chunked else MAX_ARTIFACT):
-                        raise HTTPException(413, 'Artifact exceeds 512 MiB')
-                    checksum.update(chunk)
-                    stream.write(chunk)
-            if chunked:
-                # Serialize chunk writes with the DB transaction. Retries compare
-                # bytes already written; no duplicate data is appended.
-                key = hashlib.sha256(f'{job_id}:{run_id}:{filename}:{sha256}'.encode()).hexdigest()
-                partial = root / (key + '.partial')
-                try:
-                    received = db.write_desktop_chunk(job_id, machine, run_id, partial, Path(temporary).read_bytes(), offset, total)
-                    if received < total:
-                        return {'received': received, 'complete': False}
-                    digest = hashlib.sha256()
-                    with partial.open('rb') as content:
-                        for block in iter(lambda: content.read(1024 * 1024), b''):
-                            digest.update(block)
-                    if digest.hexdigest() != sha256:
-                        partial.unlink(missing_ok=True)
-                        raise HTTPException(400, 'Artifact checksum mismatch')
-                    size = received
-                    os.replace(partial, temporary)
-                except ValueError as exc:
-                    raise HTTPException(409, str(exc))
-            elif checksum.hexdigest() != sha256:
-                raise HTTPException(400, 'Artifact checksum mismatch')
-            # Content address makes duplicate uploads safe. SQL acceptance is
-            # checked again after streaming (a cancellation may happen meanwhile).
-            destination = root / sha256
-            os.replace(temporary, destination)
+            async for chunk in request.stream():
+                size += len(chunk)
+                if size > (8 * 1024 * 1024 if chunked else MAX_ARTIFACT):
+                    raise HTTPException(413, 'Artifact exceeds 512 MiB')
+                await run_in_threadpool(write_artifact_upload, stream, checksum, chunk)
+            await run_in_threadpool(stream.close)
             try:
-                return db.record_desktop_artifact(job_id, machine, run_id, filename, size, sha256)
+                return await run_in_threadpool(finish_artifact_upload, job_id, machine, run_id, filename,
+                                               sha256, temporary, checksum, size, offset, total)
             except ValueError as exc:
                 raise HTTPException(409, str(exc))
         finally:
-            Path(temporary).unlink(missing_ok=True)
+            # A disconnected request still owns its file until the worker closes it.
+            with CancelScope(shield=True):
+                await run_in_threadpool(close_artifact_upload, stream, temporary)
 
     @app.get('/ai/api/desktop/artifacts/{artifact_id}')
     def download(artifact_id: str, _=Depends(owner)):

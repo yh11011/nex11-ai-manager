@@ -5,6 +5,7 @@ import inspect
 import json
 from typing import Annotated, Any, get_type_hints
 
+from anyio import CancelScope
 from fastapi import HTTPException
 from mcp.server.auth.middleware.auth_context import get_access_token
 from mcp.server.auth.settings import AuthSettings
@@ -104,6 +105,7 @@ def create_mcp(server):
                 raise ValueError("ai.write permission required")
             bound = signature.bind(**kwargs)
             bound.apply_defaults()
+            outcome = 'canceled'
             try:
                 result = await run_in_threadpool(endpoint, **bound.arguments, _="mcp")
                 if name in {"list_tasks", "list_projects"}:
@@ -118,9 +120,8 @@ def create_mcp(server):
                 outcome = "error"
                 raise
             finally:
-                with db.connect() as conn:
-                    conn.execute("INSERT INTO mcp_audit(created_at,client_id,tool,outcome) VALUES(?,?,?,?)",
-                                 (db.now(), verified.client_id, name, outcome))
+                with CancelScope(shield=True):
+                    await run_in_threadpool(db.record_mcp_audit, verified.client_id, name, outcome)
             return {"items": result} if isinstance(result, list) else result
 
         invoke.__name__ = name

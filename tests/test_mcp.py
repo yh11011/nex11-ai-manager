@@ -29,6 +29,69 @@ import server
 
 
 class McpTests(unittest.TestCase):
+    def test_canceled_mcp_call_still_records_its_outcome(self):
+        issued, _ = self.tokens()
+        verified = asyncio.run(oauth.DatabaseTokenVerifier().verify_token(issued['access_token']))
+        manager = mcp_app.create_mcp(server)
+        original = mcp_app.run_in_threadpool
+
+        async def run():
+            started = asyncio.Event()
+
+            async def blocked_endpoint(function, *args, **kwargs):
+                if function is server.tasks:
+                    started.set()
+                    await asyncio.Event().wait()
+                return await original(function, *args, **kwargs)
+
+            with mock.patch.object(mcp_app, 'get_access_token', return_value=verified), mock.patch.object(
+                    mcp_app, 'run_in_threadpool', side_effect=blocked_endpoint):
+                pending = asyncio.create_task(manager.call_tool('list_tasks', {}))
+                try:
+                    await asyncio.wait_for(started.wait(), 3)
+                finally:
+                    pending.cancel()
+                    with self.assertRaises(asyncio.CancelledError):
+                        await pending
+        asyncio.run(run())
+        self.assertEqual(db.one("SELECT outcome FROM mcp_audit WHERE tool='list_tasks'")['outcome'], 'canceled')
+
+    def test_slow_mcp_audit_does_not_block_other_requests(self):
+        issued, _ = self.tokens()
+        verified = asyncio.run(oauth.DatabaseTokenVerifier().verify_token(issued['access_token']))
+        manager = mcp_app.create_mcp(server)
+        app = self.client.app
+        app.add_api_route('/test-health', server.health)
+        started, release = threading.Event(), threading.Event()
+        health_during_wait = []
+        original = db.record_mcp_audit
+
+        async def run():
+            loop_thread = threading.get_ident()
+
+            def waiting_audit(*args):
+                self.assertNotEqual(threading.get_ident(), loop_thread)
+                started.set()
+                health_during_wait.append(release.wait(2))
+                return original(*args)
+
+            with mock.patch.object(mcp_app, 'get_access_token', return_value=verified), mock.patch.object(
+                    db, 'record_mcp_audit', side_effect=waiting_audit):
+                pending = asyncio.create_task(manager.call_tool('list_tasks', {}))
+                try:
+                    self.assertTrue(await asyncio.to_thread(started.wait, 3))
+                    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                            base_url='https://nex11.me') as client:
+                        self.assertEqual((await client.get('/test-health')).json(), {'status': 'ok'})
+                    release.set()
+                    await asyncio.wait_for(pending, 3)
+                    self.assertEqual(health_during_wait, [True])
+                finally:
+                    release.set()
+                    await pending
+        asyncio.run(run())
+        self.assertEqual(db.one("SELECT outcome FROM mcp_audit WHERE tool='list_tasks'")['outcome'], 'ok')
+
     def test_concurrent_token_redemption_is_single_use(self):
         form = self.authorize()
 

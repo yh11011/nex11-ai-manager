@@ -314,6 +314,12 @@ def many(sql, params=()):
         return [dict(row) for row in db.execute(sql, params).fetchall()]
 
 
+def record_mcp_audit(client_id, tool, outcome):
+    with connect() as conn:
+        conn.execute('INSERT INTO mcp_audit(created_at,client_id,tool,outcome) VALUES(?,?,?,?)',
+                     (now(), client_id, tool, outcome))
+
+
 def event(task_id, kind, message):
     with connect() as db:
         db.execute("INSERT INTO events(task_id,kind,message,created_at) VALUES(?,?,?,?)",
