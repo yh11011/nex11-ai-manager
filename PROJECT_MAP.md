@@ -17,6 +17,7 @@
 | 專案流程與定期任務 | `workflows.py` | `server.py`、`scheduler.py`、`tests/test_workflows.py` | tests/test_workflows.py |
 | 階段進度與重要進展 | `runner.py` 的 `TaskProgress` | `agent.py`、`static/index.html` | tests/test_runner.py、頁面紀錄分流 |
 | Codex 持續對話、即時串流、AI 提問與 tmux | `conversations.py` | `static/chat.js`、`static/chat.css`、`db.py`、`server.py`、`conversation_hook.py`、`docs/CODEX_CHAT.md` | tests/test_chat_stream.py、tests/test_conversations.py、tests/frontend_smoke.cjs、tests/chat_submission_smoke.cjs、tests/chat_runtime_smoke.py --live |
+| 模型切換確認、切換預設與 Skills 使用證據 | `conversations.py`、`conversation_skills.py` | `db.py`、`server.py`、`static/chat.js`、`docs/CODEX_CHAT.md` | tests/test_chat_stream.py、tests/test_conversation_skills.py、tests/model_switch_runtime_smoke.py --live、tests/frontend_smoke.cjs |
 | VPS CLI 執行、tmux 並行與 SSH 診斷 | `runner.py`、`terminals.py` | `scheduler.py`、`db.py`、`static/index.html` | tests/test_runner.py、tests/test_parallel.py、tests/parallel_smoke.py --live |
 | 同專案並行隔離與任務分支 | `workspaces.py` | `db.py`、`conversations.py`、`backup.py` | tests/test_parallel.py、tests/parallel_smoke.py --live |
 | Windows 桌面版與跨機器步驟 | `desktop/`、`desktop_api.py` | `desktop_worker.py`、`desktop_dispatch.py`、`db.py`、`docs/DESKTOP.md` | tests/test_desktop.py、desktop/npm test、Windows CI smoke |
@@ -38,6 +39,7 @@
 
 每輪修改後核對並新增一筆，最多 20 筆，最新在前；純討論與唯讀查詢不新增。
 
+- 2026-11-02：模型切換改以 Codex 實際設定確認，新增下回合／立即接續與可保存預設；右側新增 Skills 讀取證據，新增 conversation_skills.py 及真實模型切換驗證。
 - 2026-11-02：修正設定保存失敗仍送出、跨任務草稿混用與慢速回應干擾；新增 tests/chat_submission_smoke.cjs 驗證傳送前設定確認、文字快照及重試編號保留。
 - 2026-11-02：持續對話新增送達證據、回答全程狀態與站內待辦提醒；快照版本避免狀態倒退，修正回答確認競態，獨立固定對話 CLI 並補齊回歸與真實對話驗證。路徑與職責不變。
 - 2026-11-02：桌面成品上傳的磁碟／資料庫工作移至執行緒，同成品完成步驟序列化並確保中斷清理；MCP 紀錄寫入移至執行緒並保存取消結果，新增阻塞與並行回歸，路徑與職責不變。
@@ -57,4 +59,3 @@
 - 2026-10-02：所有頁面統一 Codex 桌面風格；一般／桌面任務共用紀錄、輸入框與資訊側欄，static/chat.js 新增既有任務呈現，既有 API 與執行流程不變。
 - 2026-10-01：記錄使用者桌面指派偏好：使用 MCP 建立指定本機機器與 cwd 的一般任務，由桌面端自行領取；不以監督父任務／直接資料庫操作替代，路徑與職責無變動。
 - 2026-10-01：部署核對後修正 Nginx 成品上傳路徑的正規表示式引號，部署入口與職責無變動。
-- 2026-10-01：新增 Windows 桌面安裝包、登入自動註冊、TOOLS.md 偵測與補充、GitHub 指定版本跨機器子工作及受認證成品分片上傳；新增桌面回歸、Windows CI 與部署入口。

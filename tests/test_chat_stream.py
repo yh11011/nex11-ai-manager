@@ -29,6 +29,8 @@ class ChatStreamTests(unittest.TestCase):
         db.init()
         self.task = db.create_task('Chat', 'Inspect', 'vps', 'codex', self.temp.name, interactive=True, backup=False)
         self.id = self.task['id']
+        timeout_patch = mock.patch.object(chat, 'SETTINGS_CONFIRM_TIMEOUT', .01)
+        timeout_patch.start();self.addCleanup(timeout_patch.stop)
         self.controller = chat.Controller(self.id)
         self.controller.task['thread_codex'] = 'thread-chat'
         self.controller.execution_model = 'model-a'
@@ -234,19 +236,28 @@ class ChatStreamTests(unittest.TestCase):
                 chat.answer_request(self.id, request, {'action': 'accept', 'content': content})
         self.assertEqual(chat.answer_request(self.id, request, {'action': 'accept', 'content': {'number': 2, 'choice': 'one'}})['state'], 'answered')
 
+    def confirm_settings_rpc(self, method, params):
+        if method == 'thread/settings/update':
+            self.notify('thread/settings/updated', threadSettings={
+                'model': params['model'], 'effort': params.get('effort'),
+                'collaborationMode': params['collaborationMode']})
+        return {}
+
     def test_settings_wait_for_idle_and_update_next_turn(self):
         settings = {'model': 'model-b', 'effort': 'high', 'mode': 'plan'}
         chat.queue_settings(self.id, settings)
         self.controller.apply_pending_settings()
         self.controller.rpc.call.assert_not_called()
         chat.set_state(self.id, runtime_state='idle')
+        self.controller.rpc.call.side_effect = self.confirm_settings_rpc
         self.controller.apply_pending_settings()
         self.assertEqual(self.controller.rpc.call.call_args.args[0], 'thread/settings/update')
         self.assertEqual(self.controller.mode_settings('plan')['settings']['model'], 'model-b')
         self.assertEqual(self.controller.mode_settings('plan')['settings']['reasoning_effort'], 'high')
         current = chat.row(self.id)
         self.assertIsNone(current['pending_settings_json'])
-        self.assertEqual(json.loads(current['applied_settings_json']), settings)
+        self.assertEqual({k: json.loads(current['applied_settings_json'])[k] for k in settings}, settings)
+        self.assertEqual(json.loads(current['applied_settings_json'])['source'], 'codex')
         self.assertEqual(current['native_mode'], 'plan')
 
     def test_newer_queued_settings_survive_rpc_race(self):
@@ -256,7 +267,7 @@ class ChatStreamTests(unittest.TestCase):
         chat.queue_settings(self.id, first)
         self.controller.rpc.call.side_effect = lambda *args: chat.queue_settings(self.id, newer)
         self.controller.apply_pending_settings()
-        self.assertEqual(json.loads(chat.row(self.id)['pending_settings_json']), newer)
+        self.assertEqual({k: json.loads(chat.row(self.id)['pending_settings_json'])[k] for k in newer}, newer)
 
     def test_rejected_settings_preserve_working_conversation(self):
         chat.set_state(self.id, runtime_state='idle')
@@ -265,8 +276,115 @@ class ChatStreamTests(unittest.TestCase):
         self.controller.apply_pending_settings()
         self.assertEqual(self.controller.execution_model, 'model-a')
         self.assertEqual(chat.row(self.id)['state'], 'open')
-        self.assertIsNone(chat.row(self.id)['pending_settings_json'])
-        self.assertIn('設定未套用', db.conversation_replay(self.id, 0)[-1]['payload']['error'])
+        self.assertIsNotNone(chat.row(self.id)['pending_settings_json'])
+        self.assertEqual(chat.row(self.id)['settings_status'], 'failed')
+        self.controller.rpc.call.reset_mock()
+        self.controller.dispatch()
+        self.controller.rpc.call.assert_not_called()
+        self.assertIn('設定未確認', db.conversation_replay(self.id, 0)[-1]['payload']['error'])
+
+    def test_acknowledgement_without_model_confirmation_blocks_dispatch(self):
+        chat.set_state(self.id, runtime_state='idle')
+        chat.queue_settings(self.id, {'model': 'model-b', 'effort': 'high', 'mode': 'direct'})
+        self.controller.rpc.call.return_value = {}
+        self.controller.apply_pending_settings()
+        self.assertEqual(chat.row(self.id)['settings_status'], 'failed')
+        self.assertEqual(self.controller.execution_model, 'model-a')
+        self.controller.rpc.call.reset_mock()
+        self.controller.dispatch()
+        self.controller.rpc.call.assert_not_called()
+
+    def test_delayed_confirmation_and_retry(self):
+        chat.set_state(self.id, runtime_state='idle')
+        settings = {'model': 'model-b', 'effort': 'high', 'mode': 'direct'}
+        chat.queue_settings(self.id, settings)
+        self.controller.rpc.call.side_effect = chat.RpcError('model busy')
+        self.controller.apply_pending_settings()
+        chat.queue_settings(self.id, settings)
+        self.controller.rpc.call.side_effect = None
+        self.controller.rpc.poll.side_effect = lambda: self.notify('thread/settings/updated', threadSettings={
+            'model': 'model-b', 'effort': 'high', 'collaborationMode': {'mode': 'default'}})
+        self.controller.apply_pending_settings()
+        self.assertEqual(chat.row(self.id)['settings_status'], 'applied')
+        self.assertEqual(db.one('SELECT codex_model FROM tasks WHERE id=?', (self.id,))['codex_model'], 'model-b')
+
+    def test_next_turn_selection_does_not_steer_message_into_old_model(self):
+        chat.queue_settings(self.id, {'model': 'model-b', 'mode': 'direct', 'effort': 'low'})
+        self.controller.apply_pending_settings()
+        self.controller.dispatch()
+        self.controller.rpc.call.assert_not_called()
+        self.assertEqual(db.one('SELECT state FROM conversation_messages')['state'], 'queued')
+
+    def test_immediate_switch_interrupts_once_and_resumes_after_confirmation(self):
+        with db.connect() as conn:
+            conn.execute("UPDATE conversation_messages SET state='submitted'")
+        chat.queue_settings(self.id, {'model': 'model-b', 'mode': 'direct', 'effort': 'low', 'apply_when': 'immediate'})
+        self.controller.apply_pending_settings()
+        self.controller.apply_pending_settings()
+        self.assertEqual([c.args[0] for c in self.controller.rpc.call.call_args_list], ['turn/interrupt'])
+        self.assertEqual(chat.row(self.id)['settings_status'], 'interrupting')
+        chat.set_state(self.id, runtime_state='idle')
+        self.controller.rpc.call.side_effect = self.confirm_settings_rpc
+        self.controller.apply_pending_settings()
+        queued = db.many("SELECT * FROM conversation_messages WHERE state='queued'")
+        self.assertEqual(len(queued), 1)
+        self.assertEqual(queued[0]['client_id'], 'model-switch:turn-a')
+        self.assertEqual(chat.row(self.id)['settings_status'], 'applied')
+        self.controller.apply_pending_settings()
+        self.assertEqual(len(db.many("SELECT * FROM conversation_messages WHERE state='queued'")), 1)
+
+    def test_manual_stop_cancels_switch_auto_resume(self):
+        with db.connect() as conn:
+            conn.execute("UPDATE conversation_messages SET state='submitted'")
+        chat.queue_settings(self.id, {'model': 'model-b', 'mode': 'direct', 'effort': 'low', 'apply_when': 'immediate'})
+        with mock.patch('db.cancel_desktop_jobs'):
+            chat.control(self.id, 'interrupt')
+        chat.set_state(self.id, runtime_state='idle')
+        self.controller.rpc.call.side_effect = self.confirm_settings_rpc
+        self.controller.apply_pending_settings()
+        self.assertEqual(db.many("SELECT * FROM conversation_messages WHERE state='queued'"), [])
+
+    def test_new_selection_same_values_cannot_be_cleared_by_old_ack(self):
+        settings = {'model': 'model-b', 'mode': 'direct', 'effort': 'low'}
+        chat.queue_settings(self.id, settings)
+        old = chat.row(self.id)['pending_settings_json']
+        chat.queue_settings(self.id, settings)
+        db.accept_conversation_settings(self.id, old, settings)
+        self.assertIsNotNone(chat.row(self.id)['pending_settings_json'])
+        self.assertNotEqual(chat.row(self.id)['pending_settings_json'], old)
+
+    def test_goal_switch_preserves_objective_and_native_resume(self):
+        goal = {'status': 'paused', 'objective': 'Original objective'}
+        chat.set_state(self.id, native_mode='goal', goal_json=json.dumps(goal))
+        with db.connect() as conn:
+            conn.execute("UPDATE conversation_messages SET state='submitted'")
+        chat.queue_settings(self.id, {'model': 'model-b', 'effort': 'low', 'mode': 'goal', 'apply_when': 'immediate'})
+        self.controller.apply_pending_settings()
+        chat.set_state(self.id, runtime_state='idle')
+        self.controller.rpc.call.side_effect = self.confirm_settings_rpc
+        self.controller.apply_pending_settings()
+        queued = db.one("SELECT text,command FROM conversation_messages WHERE state='queued'")
+        self.assertEqual(queued, {'text': '/goal resume', 'command': 'goal'})
+        self.notify('thread/settings/updated', threadSettings={'model': 'model-b', 'effort': 'low',
+                    'collaborationMode': {'mode': 'default'}})
+        self.assertEqual(chat.row(self.id)['native_mode'], 'goal')
+        self.assertEqual(json.loads(chat.row(self.id)['goal_json'])['objective'], 'Original objective')
+
+    def test_switch_preference_api_and_skill_snapshot_replay(self):
+        self.assertEqual(self.client.get('/ai/api/preferences').json()['model_switch_default'], 'next_turn')
+        self.assertEqual(self.client.put('/ai/api/preferences', json={'model_switch_default': 'immediate'}).status_code, 200)
+        result = chat.queue_settings(self.id, {'model': 'model-b', 'effort': 'low', 'mode': 'direct'})
+        self.assertEqual(result['pending_settings']['apply_when'], 'immediate')
+        item = {'id': 'skill-read', 'type': 'commandExecution', 'status': 'completed', 'exitCode': 0,
+                'commandActions': [{'type': 'read', 'path': '/skills/demo/SKILL.md'}]}
+        self.notify('item/completed', item=item)
+        snapshot = db.conversation_snapshot(self.id)
+        self.assertEqual(snapshot['skills'][0]['name'], 'demo')
+        self.assertEqual(snapshot['model_switch_default'], 'immediate')
+        event = next(e['payload'] for e in db.conversation_replay(self.id, 0) if e['payload']['type']=='skill_usage')
+        self.assertEqual(event['skills'][0]['item_id'], 'skill-read')
+        self.notify('item/completed', item=item)
+        self.assertEqual(len(db.conversation_snapshot(self.id)['skills']), 1)
 
     def test_switching_away_from_active_goal_pauses_it(self):
         chat.set_state(self.id, runtime_state='idle', goal_json=json.dumps({'status': 'active'}))

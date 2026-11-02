@@ -38,7 +38,7 @@ VPS Codex 持續對話保留原生即時串流與回合設定；一般任務、�
 
 互動請求綁定 task、thread、turn 與控制器連線。終端回答後收到 serverRequest/resolved，網頁移除舊問題。快照與串流不包含回答內容；控制器送出回答後清除暫存 response。
 
-CONTROLLER_PROTOCOL 4 使用既有 idle 邊界升級機制，運行中控制器不被重啟。舊對話從 Codex 歷史重建 items；已接受的回合不重新執行。模型內部原始思考不作為對話項目保存或顯示。
+CONTROLLER_PROTOCOL 7 使用既有 idle 邊界升級機制，運行中控制器不被重啟。舊對話從 Codex 歷史重建 items；已接受的回合不重新執行。模型內部原始思考不作為對話項目保存或顯示。
 
 ## 驗證
 
@@ -73,3 +73,19 @@ npm install --prefix /home/ubuntu/.local/share/ai-manager/codex-0.159.2 --no-aud
 以上草稿與尚未確認的送出編號只留在目前頁面的記憶體，切換任務可保留，整頁重新整理或關閉頁面不保留。已被 Manager 接收的訊息仍由後端持久保存。沒有將輸入內容寫入 localStorage。
 
 驗證：`NODE_PATH=/home/ubuntu/nex11/word/node_modules node tests/chat_submission_smoke.cjs`，隔離模擬設定失敗、慢速保存／傳送、跨任務切換與重試；不寫正式任務。可設定 `AI_MANAGER_SMOKE_ORIGIN=https://nex11.me` 驗證公開版靜態介面，API 仍全部攔截模擬。
+
+## 已確認的模型切換與 Skills 側欄
+
+輸入框的「模型切換時機」可選下回合或立即停止並接續；設定頁可儲存全站單一 owner 的預設，預設為 `next_turn`。`GET/PUT /ai/api/preferences` 讀寫 `model_switch_default`（`next_turn`／`immediate`）。對話設定 PUT 增加同值的 `apply_when`；省略時使用儲存的預設。設定保存只表示 Manager 收到，實際生效以 Codex 設定回報為準。
+
+模型設定使用唯一 request_id，持久記錄 queued／interrupting／applying／applied／failed 與錯誤；快速重選相同值也不能讓舊回應清掉新要求。`thread/settings/update` 的空回應只代表接收，控制器最多等待十秒，以 `thread/settings/updated` 的實際模型、推理強度及協作模式核對；同值重送可沿用本次連線已確認的設定。初次連線與復原從 thread/start／resume 回應取得實際設定，applied_settings 增加 source=codex 與 verified_at。
+
+待切換或切換失敗期間，新訊息保留在佇列，不 steer 到舊模型；下一回合明確傳入 model、effort 與 collaborationMode。立即切換先中斷目前回合，確認新設定後才接續；已有待送訊息時使用那些訊息，否則新增一則不重複既有操作的接續要求。Goal 使用原生 /goal resume，不替換既有目標。使用者另外按停止會取消自動接續。失敗保留選擇和錯誤，可在網頁重試，沒有靜默退回舊模型。控制器 protocol 7 仍僅在閒置時升級。
+
+右側「任務資訊／Skills」的頂部提供使用證據。`conversation_skills.py` 只根據成功且具 read commandAction 的 SKILL.md 讀取紀錄，或 userMessage 中結構化 skill 載入項目推導；不把模型自述、可用清單、搜尋或失敗命令視為使用。可能隱藏讀取失敗的 shell 串接命令也不採計。這是可觀測到的指引讀取／載入，不保證涵蓋所有 skill 使用。
+
+對話快照增加 skills；即時 skill_usage 事件與原始 item 同交易保存。側欄按路徑分組，保留回合及證據連結，重連由既有 items 重建，沒有掃描或執行紀錄中的檔案路徑。舊對話有相符的工具紀錄也能呈現；沒有證據時不推測。模型清單與配額查詢使用服務指定的 AI_MANAGER_CODEX_BIN，避免與對話執行器版本不同。
+
+額外驗證：tests/test_conversation_skills.py、tests/test_chat_stream.py 覆蓋證據去重、錯誤與新舊設定競態；frontend_smoke.cjs 覆蓋切換時機、預設保存、未確認提示、側欄與手機。`AI_MANAGER_CODEX_BIN=<固定 CLI> .venv/bin/python tests/model_switch_runtime_smoke.py --live` 在隔離工作目錄以兩個模型實際切換，核對 rollout 的 turn_context.model、立即接續只發生一次，並驗證 skill 讀取及重連保留。
+
+介面依固定 0.159.2 產生的 JSON Schema 與實測確認；[官方 App Server 說明](https://learn.chatgpt.com/docs/app-server) 提供 skills 載入與事件背景。

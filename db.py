@@ -293,6 +293,15 @@ def init():
                 db.execute(f"ALTER TABLE conversations ADD COLUMN {name} {definition}")
                 if name == 'native_mode':
                     db.execute("UPDATE conversations SET native_mode=CASE WHEN turn_plan_only=1 THEN 'plan' ELSE (SELECT codex_mode FROM tasks WHERE id=task_id) END")
+        for name, definition in (("settings_status", "TEXT NOT NULL DEFAULT 'idle'"),
+                                 ("settings_error", "TEXT"), ("settings_resume_turn", "TEXT")):
+            if name not in chat_columns:
+                db.execute(f"ALTER TABLE conversations ADD COLUMN {name} {definition}")
+        db.execute("CREATE TABLE IF NOT EXISTS ui_preferences (key TEXT PRIMARY KEY,value TEXT NOT NULL)")
+        db.execute("""CREATE TRIGGER IF NOT EXISTS conversation_settings_status_event
+            AFTER UPDATE OF settings_status,settings_error ON conversations
+            BEGIN INSERT INTO conversation_events(task_id,payload,created_at)
+            VALUES(NEW.task_id,'{"type":"invalidate"}',CAST(strftime('%s','now') AS INTEGER)); END""")
         # Triggers also cover updates from older controllers until their idle upgrade.
         message_fields = ('id', 'task_id', 'client_id', 'role', 'text', 'state', 'turn_id',
                           'item_id', 'created_at', 'command', 'plan_only', 'dispatch_kind', 'accepted_at')
@@ -994,6 +1003,11 @@ def conversation_item(task_id, thread_id, turn_id, item, *, delta=None, field='t
                         SET payload=excluded.payload,turn_id=excluded.turn_id''',
                      (task_id, thread_id, turn_id, item['id'], serialized, now()))
         conversation_event(conn, task_id, event_payload)
+        from conversation_skills import skill_evidence
+        evidence = skill_evidence(payload, turn_id, now())
+        previous_evidence = skill_evidence(json.loads(previous['payload']), turn_id) if previous else []
+        if evidence or previous_evidence:
+            conversation_event(conn, task_id, {'type': 'skill_usage', 'item_id': item['id'], 'skills': evidence})
 
 
 def conversation_message_update(conn, message_id, state, *, turn_id=None, dispatch_kind=None):
@@ -1027,7 +1041,11 @@ def conversation_snapshot(task_id):
         # Answers can contain secrets; never return the persisted response to the browser.
         for key in ('response', 'response_hash', 'connection_id', 'rpc_id'):
             request.pop(key, None)
-    return {**(conversation_projection(current) if current else {}), 'cursor': cursor, 'items': items, 'requests': requests, 'messages': messages}
+    from conversation_skills import skill_evidence
+    skills = [skill for item in items for skill in skill_evidence(item['item'], item['turn_id'], item['created_at'])]
+    return {**(conversation_projection(current) if current else {}), 'cursor': cursor,
+            'model_switch_default': ui_preferences()['model_switch_default'], 'skills': skills,
+            'items': items, 'requests': requests, 'messages': messages}
 
 
 def conversation_stream_state(task_id):
@@ -1157,18 +1175,39 @@ def validate_elicitation(schema, content):
                 raise ValueError('欄位選擇無效：' + key)
 
 
+def ui_preferences():
+    saved = one("SELECT value FROM ui_preferences WHERE key='model_switch_default'")
+    return {'model_switch_default': saved['value'] if saved else 'next_turn'}
+
+
+def save_ui_preferences(value):
+    if value not in {'next_turn', 'immediate'}:
+        raise ValueError('Unknown model switch policy')
+    with connect() as conn:
+        conn.execute("INSERT INTO ui_preferences(key,value) VALUES ('model_switch_default',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (value,))
+    return ui_preferences()
+
+
 def queue_conversation_settings(task_id, settings):
+    settings = {**settings, 'apply_when': settings.get('apply_when') or ui_preferences()['model_switch_default'],
+                'request_id': secrets.token_hex(12)}
+    if settings['apply_when'] not in {'next_turn', 'immediate'}:
+        raise ValueError('Unknown model switch policy')
     with connect() as conn:
         conn.execute('BEGIN IMMEDIATE')
-        current = conn.execute('SELECT state FROM conversations WHERE task_id=?', (task_id,)).fetchone()
+        current = conn.execute('SELECT * FROM conversations WHERE task_id=?', (task_id,)).fetchone()
         if not current:
             raise KeyError(task_id)
         if current['state'] in {'closing', 'closed'}:
             raise ValueError('對話已結束')
-        conn.execute('UPDATE conversations SET pending_settings_json=? WHERE task_id=?',
-                     (json.dumps(settings, ensure_ascii=False), task_id))
-        conversation_event(conn, task_id, {'type': 'settings', 'pending_settings': settings})
-    return {'pending_settings': settings}
+        resume = current['settings_resume_turn'] if current['settings_status'] in {'interrupting', 'applying', 'failed'} else None
+        if settings['apply_when'] == 'immediate' and current['runtime_state'] == 'running':
+            resume = current['turn_id']
+        conn.execute("UPDATE conversations SET pending_settings_json=?,settings_status='queued',settings_error=NULL,settings_resume_turn=? WHERE task_id=?",
+                     (json.dumps(settings, ensure_ascii=False), resume, task_id))
+        cursor = conversation_event(conn, task_id, {'type': 'settings', 'pending_settings': settings,
+                                          'settings_status': 'queued', 'settings_error': None})
+    return {'pending_settings': settings, 'settings_status': 'queued', 'settings_error': None, 'cursor': cursor}
 
 
 def register_conversation_request(task_id, connection_id, rpc_id, method, params):
@@ -1212,26 +1251,54 @@ def finish_conversation_answer(request_id, state):
 def reject_conversation_settings(task_id, original, error):
     with connect() as conn:
         conn.execute('BEGIN IMMEDIATE')
-        conn.execute('UPDATE conversations SET pending_settings_json=NULL WHERE task_id=? AND pending_settings_json=?',
-                     (task_id, original))
-        pending = conn.execute('SELECT pending_settings_json FROM conversations WHERE task_id=?', (task_id,)).fetchone()[0]
-        conversation_event(conn, task_id, {'type': 'settings', 'error': error,
-                           'pending_settings': json.loads(pending or 'null')})
+        if not conn.execute("UPDATE conversations SET settings_status='failed',settings_error=? WHERE task_id=? AND pending_settings_json=?",
+                            (error, task_id, original)).rowcount:
+            return
+        conversation_event(conn, task_id, {'type': 'settings', 'error': error, 'settings_error': error,
+                           'settings_status': 'failed', 'pending_settings': json.loads(original)})
+
+
+def observe_conversation_settings(task_id, applied):
+    with connect() as conn:
+        conn.execute('BEGIN IMMEDIATE')
+        conn.execute('UPDATE conversations SET applied_settings_json=?,native_mode=? WHERE task_id=?',
+                     (json.dumps(applied), applied['mode'], task_id))
+        conn.execute('UPDATE tasks SET codex_model=?,codex_effort=? WHERE id=?', (applied['model'], applied['effort'], task_id))
+        conversation_event(conn, task_id, {'type': 'settings', 'applied_settings': applied})
+
+
+def mark_settings_applying(task_id, original):
+    with connect() as conn:
+        return bool(conn.execute("UPDATE conversations SET settings_status='applying' WHERE task_id=? AND pending_settings_json=? AND state='open' AND runtime_state='idle' AND settings_status!='failed'",
+                                 (task_id, original)).rowcount)
+
+
+def mark_settings_interrupting(task_id, original):
+    with connect() as conn:
+        return bool(conn.execute("UPDATE conversations SET settings_status='interrupting' WHERE task_id=? AND pending_settings_json=? AND settings_status='queued'",
+                                 (task_id, original)).rowcount)
 
 
 def accept_conversation_settings(task_id, original, applied):
     with connect() as conn:
         conn.execute('BEGIN IMMEDIATE')
-        # Preserve newer settings queued while the controller awaited Codex RPC.
-        conn.execute('''UPDATE conversations SET applied_settings_json=?,native_mode=?,
-                        pending_settings_json=CASE WHEN pending_settings_json=? THEN NULL ELSE pending_settings_json END
-                        WHERE task_id=?''',
-                     (json.dumps(applied), applied['mode'], original, task_id))
-        conn.execute('UPDATE tasks SET codex_model=?,codex_effort=? WHERE id=?',
-                     (applied['model'], applied['effort'], task_id))
-        pending = conn.execute('SELECT pending_settings_json FROM conversations WHERE task_id=?', (task_id,)).fetchone()[0]
+        current = conn.execute('SELECT * FROM conversations WHERE task_id=?', (task_id,)).fetchone()
+        # A newer selection must be confirmed independently, even if its values match.
+        if current['pending_settings_json'] != original or current['state'] != 'open':
+            return
+        conn.execute("""UPDATE conversations SET applied_settings_json=?,native_mode=?,
+                        pending_settings_json=NULL,settings_status='applied',settings_error=NULL,
+                        settings_resume_turn=NULL WHERE task_id=?""", (json.dumps(applied), applied['mode'], task_id))
+        conn.execute('UPDATE tasks SET codex_model=?,codex_effort=? WHERE id=?', (applied['model'], applied['effort'], task_id))
+        if current['settings_resume_turn'] and not conn.execute("SELECT 1 FROM conversation_messages WHERE task_id=? AND state='queued'", (task_id,)).fetchone():
+            conn.execute("""INSERT OR IGNORE INTO conversation_messages(task_id,client_id,text,created_at)
+                            VALUES (?,?,?,?)""", (task_id, 'model-switch:'+current['settings_resume_turn'],
+                         '使用者已選擇立即切換模型並接續。請依目前對話與實際工作狀態繼續原任務；先核對中斷前已完成的操作，避免重複執行。', now()))
+        if applied['mode'] == 'goal' and current['goal_json'] and current['settings_resume_turn']:
+            conn.execute("UPDATE conversation_messages SET text='/goal resume',command='goal' WHERE task_id=? AND client_id=? AND state='queued'",
+                         (task_id, 'model-switch:'+current['settings_resume_turn']))
         conversation_event(conn, task_id, {'type': 'settings', 'applied_settings': applied,
-                           'pending_settings': json.loads(pending or 'null')})
+                           'pending_settings': None, 'settings_status': 'applied', 'settings_error': None})
 
 
 def complete_conversation_items(task_id, turn_id, status):

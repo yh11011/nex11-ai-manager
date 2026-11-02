@@ -777,7 +777,22 @@ def conversation_answer(task_id: str, request_id: str, body: ConversationAnswer,
         raise HTTPException(409, str(exc))
 
 
+class UiPreferences(BaseModel):
+    model_switch_default: Literal['next_turn', 'immediate'] = 'next_turn'
+
+
+@app.get('/ai/api/preferences')
+def ui_preferences(_=Depends(owner)):
+    return db.ui_preferences()
+
+
+@app.put('/ai/api/preferences')
+def save_ui_preferences(body: UiPreferences, _=Depends(owner)):
+    return db.save_ui_preferences(body.model_switch_default)
+
+
 class ConversationSettings(BaseModel):
+    apply_when: Literal['next_turn', 'immediate'] | None = None
     model: str | None = Field(default=None, min_length=1, max_length=80)
     effort: Literal['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'] | None = None
     mode: Literal['direct', 'plan', 'goal'] = 'direct'

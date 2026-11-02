@@ -80,7 +80,7 @@
           </div>
           <div id="detailContent" class="detail-content" hidden>
             <header class="detail-header">
-              <div class="detail-title-row"><div class="chat-heading"><button id="chatRailToggle" class="secondary icon-button chat-only" type="button" aria-label="收合專案導覽" aria-expanded="true">☰</button><button id="chatBack" class="text-button chat-only" type="button">← 任務</button><div><div class="eyebrow">任務對話</div><h1 id="detailTitle">選取任務</h1><p id="chatWorkspace" class="chat-only"></p></div></div><button id="chatInfoToggle" class="secondary chat-only" type="button" aria-controls="taskInfoPanel" aria-expanded="false">任務資訊 ◫</button></div>
+              <div class="detail-title-row"><div class="chat-heading"><button id="chatRailToggle" class="secondary icon-button chat-only" type="button" aria-label="收合專案導覽" aria-expanded="true">☰</button><button id="chatBack" class="text-button chat-only" type="button">← 任務</button><div><div class="eyebrow">任務對話</div><h1 id="detailTitle">選取任務</h1><p id="chatWorkspace" class="chat-only"></p></div></div><button id="chatInfoToggle" class="secondary chat-only" type="button" aria-controls="taskInfoPanel" aria-expanded="false">任務資訊／Skills ◫</button></div>
             </header>
             <div class="detail-layout">
               <div class="dialogue-column">
@@ -95,12 +95,13 @@
                 </section>
                 <section id="composerPanel" class="card section-card content-block wide">
                   <h2 id="messageTitle">補充要求</h2><p id="messageHelp" class="muted">對目前任務提供後續指示。</p>
-                  <form id="commentForm"><label for="comment">訊息</label><textarea id="comment" class="comment-area" placeholder="詢問 Codex，或描述接下來的工作…" rows="2"></textarea><div class="composer-toolbar"><div id="chatControls" class="chat-only"><select id="chatMode" aria-label="Codex 模式"><option value="direct">Direct</option><option value="plan">Plan</option><option value="goal">Goal</option></select><select id="chatModel" aria-label="Codex 模型"><option value="">目前模型</option></select><select id="chatEffort" aria-label="推理強度"><option value="">預設推理</option></select></div><div class="form-actions"><button id="chatStop" class="secondary chat-only" type="button" hidden aria-label="停止目前回合">■ 停止</button><button id="chatSend" class="primary" type="submit" aria-label="送出訊息">↑ <span>送出</span></button></div></div><p id="chatSettingsState" class="chat-only" role="status"></p><button id="chatRetrySettings" class="text-button" type="button" hidden>重試保存設定</button><p id="chatSendState" role="status"></p></form>
+                  <form id="commentForm"><label for="comment">訊息</label><textarea id="comment" class="comment-area" placeholder="詢問 Codex，或描述接下來的工作…" rows="2"></textarea><div class="composer-toolbar"><div id="chatControls" class="chat-only"><select id="chatApplyWhen" aria-label="模型切換時機"><option value="next_turn">下回合套用</option><option value="immediate">立即停止並接續</option></select><select id="chatMode" aria-label="Codex 模式"><option value="direct">Direct</option><option value="plan">Plan</option><option value="goal">Goal</option></select><select id="chatModel" aria-label="Codex 模型"><option value="">目前模型</option></select><select id="chatEffort" aria-label="推理強度"><option value="">預設推理</option></select></div><div class="form-actions"><button id="chatStop" class="secondary chat-only" type="button" hidden aria-label="停止目前回合">■ 停止</button><button id="chatSend" class="primary" type="submit" aria-label="送出訊息">↑ <span>送出</span></button></div></div><p id="chatSettingsState" class="chat-only" role="status"></p><button id="chatRetrySettings" class="text-button" type="button" hidden>重試保存設定</button><p id="chatSendState" role="status"></p></form>
                   <p class="composer-footnote chat-only">Enter 送出 · Shift + Enter 換行</p>
                 </section>
               </div>
               <aside id="taskInfoPanel" class="task-info-panel" aria-label="任務詳細資訊">
                 <div class="info-heading chat-only"><strong>任務資訊</strong><button id="chatInfoClose" class="secondary icon-button" type="button" aria-label="關閉任務資訊">×</button></div>
+                <section id="skillsPanel" class="card section-card" hidden><h2>Skills 使用紀錄</h2><p class="muted">依指引讀取或載入紀錄整理；未捕捉到的使用不會列出。</p><div id="skillUsageList"></div></section>
                 <div id="actions" class="detail-actions"></div><div id="detailMeta" class="detail-meta"></div><div id="github"></div>
                 <section class="card section-card"><h2>Overview · 執行設定</h2><dl id="taskOverview" class="overview-grid"></dl><p id="taskHealth" class="muted"></p></section>
                 <section class="card section-card content-block"><h2>任務要求</h2><p id="detailPrompt" class="prompt-text"></p></section>
@@ -255,6 +256,7 @@
           <div class="page-head"><div><div class="eyebrow">SETTINGS</div><h1>設定</h1><p>管理任務預設。修改會套用到之後建立的任務；已建立的任務保留原設定。</p></div></div>
           <section class="card section-card">
             <div class="section-head"><div><h2>任務預設</h2><p>快速發布使用標記為預設的組合。完整專案與定期任務可選擇任一組合。</p></div></div>
+            <form id="switchPreferenceForm"><h2>模型切換預設</h2><label for="modelSwitchDefault">AI 工作中切換模型時</label><select id="modelSwitchDefault"><option value="next_turn">下回合套用（保留目前回合）</option><option value="immediate">立即停止目前回合並以新模型接續</option></select><button type="submit" class="secondary">儲存切換預設</button><p id="switchPreferenceStatus" role="status"></p></form>
             <form id="settingsForm">
               <div class="field"><label for="settingsPreset">選擇組合</label><select id="settingsPreset"><option value="">新增組合</option></select></div>
               <div class="field-grid">
@@ -636,6 +638,7 @@ function fillSettingsPreset(preset){
   $('settingsFeedback').textContent='';
 }
 async function loadSettings(preferredId){
+  const preferences=await api('/preferences');$('modelSwitchDefault').value=preferences.model_switch_default||'next_turn';
   const selectedId=preferredId===undefined?$('settingsPreset').value:preferredId;
   await loadPresets();
   const select=$('settingsPreset');
@@ -662,6 +665,7 @@ $('settingsPreset').onchange=()=>fillSettingsPreset(presets.find(item=>item.id==
 for(const id of ['settingsProvider','settingsReview','settingsCodexModel','settingsAgyModel'])$(id).addEventListener('change',syncSettingsControls);
 for(const id of ['settingsCodexCustom','settingsAgyCustom'])$(id).addEventListener('input',syncSettingsControls);
 $('settingsMachine').addEventListener('change',renderSettingsCatalog);
+$('switchPreferenceForm').onsubmit=async event=>{event.preventDefault();try{await api('/preferences','PUT',{model_switch_default:$('modelSwitchDefault').value});$('switchPreferenceStatus').textContent='已儲存，重新開啟對話時使用此預設。'}catch(error){$('switchPreferenceStatus').textContent=String(error)}};
 $('settingsForm').onsubmit=async event=>{
   event.preventDefault();
   const payload=presetSettingsPayload(),id=$('settingsPreset').value;

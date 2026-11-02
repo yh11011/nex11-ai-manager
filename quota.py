@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import queue
 import subprocess
 import threading
@@ -9,7 +10,7 @@ import time
 
 
 def request(method, params=None, timeout=12):
-    proc = subprocess.Popen(["codex", "app-server", "--listen", "stdio://"],
+    proc = subprocess.Popen([os.environ.get("AI_MANAGER_CODEX_BIN") or "codex", "app-server", "--listen", "stdio://"],
                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                             text=True, bufsize=1)
     messages = queue.Queue()

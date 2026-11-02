@@ -17,7 +17,8 @@ import terminals
 import workspaces
 
 CODEX_VERSION = "0.159.2"
-CONTROLLER_PROTOCOL = 6
+CONTROLLER_PROTOCOL = 7
+SETTINGS_CONFIRM_TIMEOUT = 10
 HERE = Path(__file__).resolve().parent
 
 
@@ -138,7 +139,7 @@ def control(task_id, action):
         elif action == "interrupt":
             if current["state"] != "open" or current["runtime_state"] != "running":
                 raise ValueError("No active turn")
-            conn.execute("UPDATE conversations SET runtime_state='interrupt_requested' WHERE task_id=?", (task_id,))
+            conn.execute("UPDATE conversations SET runtime_state='interrupt_requested',settings_resume_turn=NULL WHERE task_id=?", (task_id,))
         elif action == "recover":
             if current["state"] != "interrupted":
                 raise ValueError("Conversation does not need recovery")
@@ -323,6 +324,7 @@ class Controller:
         self.rpc = None
         self.execution_model = self.task.get("codex_model")
         self.finished = []
+        self.confirmed_settings = None
         from runner import TaskProgress
         self.reporter = TaskProgress(lambda message: db.event(task_id, "progress", message))
         self.reporter.seen.update(db.progress_messages(task_id))
@@ -345,31 +347,69 @@ class Controller:
                 raise
             db.finish_conversation_answer(request['id'], 'sent')
 
+    def observe_settings(self, settings):
+        model = settings.get('model')
+        if not model:
+            return
+        collaboration = settings.get('collaborationMode') or {}
+        effort = settings.get('effort', settings.get('reasoningEffort', collaboration.get('settings', {}).get('reasoning_effort')))
+        mode = 'plan' if collaboration.get('mode') == 'plan' else 'direct'
+        self.confirmed_settings = {'model': model, 'effort': effort, 'mode': mode,
+                                   'verified_at': db.now(), 'source': 'codex'}
+        self.execution_model = model
+        self.task['codex_model'], self.task['codex_effort'] = model, effort
+        current = row(self.task_id)
+        pending = json.loads(current['pending_settings_json'] or 'null')
+        logical_mode = 'goal' if mode == 'direct' and current['native_mode'] == 'goal' and current['goal_json'] and (not pending or pending['mode'] == 'goal') else mode
+        db.observe_conversation_settings(self.task_id, {**self.confirmed_settings, 'mode': logical_mode})
+
     def apply_pending_settings(self):
         current = row(self.task_id)
-        if current['runtime_state'] != 'idle' or not current['pending_settings_json']:
+        original = current['pending_settings_json']
+        if not original or current['settings_status'] == 'failed':
             return
-        settings = json.loads(current['pending_settings_json'])
+        settings = json.loads(original)
+        goal = json.loads(current['goal_json'] or 'null')
+        if current['runtime_state'] == 'running':
+            if settings.get('apply_when') == 'immediate' and db.mark_settings_interrupting(self.task_id, original):
+                try:
+                    if goal and goal.get('status') == 'active':
+                        self.rpc.call('thread/goal/set', {'threadId': self.task['thread_codex'], 'status': 'paused'})
+                    self.rpc.call('turn/interrupt', {'threadId': self.task['thread_codex'], 'turnId': current['turn_id']})
+                except RpcError as exc:
+                    db.reject_conversation_settings(self.task_id, original, '無法停止目前回合：' + str(exc))
+            return
+        if current['runtime_state'] != 'idle' or not db.mark_settings_applying(self.task_id, original):
+            return
         model = settings.get('model') or self.execution_model
         mode = settings['mode']
-        goal = json.loads(current['goal_json'] or 'null')
+        def confirmed():
+            actual = self.confirmed_settings or {}
+            return (actual.get('model') == model and actual.get('mode') == ('plan' if mode == 'plan' else 'direct')
+                    and (settings.get('effort') is None or actual.get('effort') == settings['effort']))
         try:
             if mode != 'goal' and goal and goal['status'] == 'active':
                 self.rpc.call('thread/goal/set', {'threadId': self.task['thread_codex'], 'status': 'paused'})
             self.rpc.call('thread/settings/update', {
-                'threadId': self.task['thread_codex'],
+                'threadId': self.task['thread_codex'], 'model': model, 'effort': settings.get('effort'),
                 'collaborationMode': {'mode': 'plan' if mode == 'plan' else 'default',
                                       'settings': {'model': model, 'reasoning_effort': settings.get('effort'),
                                                    'developer_instructions': None}}})
-        except RpcError as exc:
-            db.reject_conversation_settings(self.task_id, current['pending_settings_json'], '設定未套用：' + str(exc))
-            db.event(self.task_id, 'error', 'Codex 設定未套用：' + str(exc))
+            # The empty RPC response is only acknowledgement. Wait for actual settings.
+            deadline = time.monotonic() + SETTINGS_CONFIRM_TIMEOUT
+            while not confirmed() and time.monotonic() < deadline:
+                self.rpc.poll()
+            if not confirmed():
+                raise RpcError('尚未收到 Codex 確認的模型／推理設定；待執行訊息已保留，請重試切換。')
+        except (RpcError, TimeoutError, OSError) as exc:
+            db.reject_conversation_settings(self.task_id, original, '設定未確認：' + str(exc))
+            db.event(self.task_id, 'error', 'Codex 設定未確認：' + str(exc))
+            if not isinstance(exc, RpcError):
+                raise
             return
-        self.execution_model = model
-        self.task['codex_model'], self.task['codex_effort'] = model, settings.get('effort')
         self.task['codex_mode'] = mode
-        applied = {'model': model, 'effort': settings.get('effort'), 'mode': mode}
-        db.accept_conversation_settings(self.task_id, current['pending_settings_json'], applied)
+        applied = {**self.confirmed_settings, 'mode': mode}
+        db.accept_conversation_settings(self.task_id, original, applied)
         db.record_conversation_mode(self.task_id, mode == 'plan')
 
     def notify(self, event):
@@ -410,15 +450,9 @@ class Controller:
             self.save_goal(None)
         elif name == 'thread/settings/updated':
             settings = params['threadSettings']
-            self.execution_model = settings['model']
-            self.task['codex_effort'] = settings['collaborationMode'].get('settings', {}).get('reasoning_effort', self.task.get('codex_effort'))
-            mode = settings['collaborationMode']['mode']
-            set_state(task_id, native_mode='plan' if mode == 'plan' else 'direct')
-            db.record_conversation_mode(task_id, mode == 'plan')
+            self.observe_settings(settings)
+            db.record_conversation_mode(task_id, self.confirmed_settings['mode'] == 'plan')
             db.event(task_id, 'native_settings', json.dumps(settings, ensure_ascii=False))
-            applied = {'model': self.execution_model, 'effort': self.task['codex_effort'],
-                       'mode': 'plan' if mode == 'plan' else 'direct'}
-            set_state(task_id, applied_settings_json=json.dumps(applied))
         elif name == "turn/started":
             turn_id = params["turn"]["id"]
             if row(task_id)["state"] not in {"closing", "closed"}:
@@ -610,6 +644,7 @@ class Controller:
             self.task["thread_codex"] = thread["id"]
             with db.connect() as conn:
                 conn.execute("UPDATE tasks SET thread_codex=? WHERE id=?", (thread["id"], task_id))
+        self.observe_settings(response)
         with db.connect() as conn:
             conn.execute("UPDATE conversations SET state='open',error=NULL WHERE task_id=? AND state!='closing'", (task_id,))
         if row(task_id)["state"] == "closing":
@@ -628,6 +663,8 @@ class Controller:
     def dispatch(self):
         task_id = self.task_id
         current = row(task_id)
+        if current["pending_settings_json"] or current["settings_status"] in {"failed", "applying", "interrupting"}:
+            return
         if current["state"] != "open" or current["runtime_state"] not in {"idle", "running"}:
             return
         msg = db.one("SELECT * FROM conversation_messages WHERE task_id=? AND state='queued' ORDER BY id LIMIT 1", (task_id,))
@@ -644,7 +681,8 @@ class Controller:
             return  # Mode changes require a new turn; never steer a working turn into plan mode.
         with db.connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
-            if conn.execute("SELECT state FROM conversations WHERE task_id=?", (task_id,)).fetchone()["state"] != "open":
+            latest = conn.execute("SELECT state,pending_settings_json FROM conversations WHERE task_id=?", (task_id,)).fetchone()
+            if latest["state"] != "open" or latest["pending_settings_json"]:
                 return
             if not (goal_control and argument.lower() in {'', 'pause', 'clear'}) and not db.acquire_workspace(conn, task_id, self.task["cwd"]):
                 task_state_pending = True
@@ -723,7 +761,7 @@ class Controller:
             text += desktop_instruction(self.task)
         params = {"threadId": self.task["thread_codex"], "input": [{"type": "text", "text": text}]}
         if current['runtime_state'] == 'idle':
-            params.update(approvalPolicy='never', collaborationMode=self.mode_settings(mode))
+            params.update(approvalPolicy='never', model=self.execution_model, effort=self.task.get('codex_effort'), collaborationMode=self.mode_settings(mode))
         try:
             if current["runtime_state"] == "running":
                 params["expectedTurnId"] = current["turn_id"]

@@ -24,6 +24,7 @@ function expect(locator){
  const tasks=[task,{...task,id:'b123',title:'正在改善控制台',status:'running',interactive:false,pending_request_count:2},{...task,id:'c123',title:'準備新增功能',status:'queued'},{...task,id:'d123',title:'驗證部署失敗',status:'failed',interactive:false,error:'失敗原因',output:'部分成果'}];
  tasks.push({...task,id:'approved',title:'本人已確認',status:'delivered',human_approved:1,cwd:'/home/ubuntu/tw-stock-agent'}, {...task,id:'auto-delivered',title:'自動交付待審',status:'delivered',human_approved:0,cwd:''});
  let messages=Array.from({length:20},(_,i)=>({id:i,client_id:'message-'+i,role:i%2?'assistant':'user',text:'既有對話內容\n'.repeat(7),state:'received',created_at:now-i,turn_id:'first'}));
+ let switchDefault='next_turn';
  let nativeGoal=null,pendingSettings=null,answerPosts=0,stopPosts=0,settingsPosts=0;
  let legacyCommentPosts=0;
  let round=1,events=[{id:1,kind:'created',message:'任務已排隊',created_at:now-1000},{id:2,kind:'start',message:'AI 開始',created_at:now-999},{id:3,kind:'progress',message:'驗證：測試成功',created_at:now-1},{id:4,kind:'finished',message:'本回合完成',created_at:now}];
@@ -52,6 +53,7 @@ function expect(locator){
      else if(path.endsWith('/entries')){const after=Number(new URL(req.url()).searchParams.get('after'));value=after?{entries:[{seq:3,message_id:'assistant',kind:'assistant',part:1,final:true,text:externalLong.slice(16000),at:external.observed_at}],next_after:3,has_more:false}:{entries:[{seq:1,message_id:'prompt',kind:'user',part:0,final:true,text:'<img src=x onerror="window.externalXss=1">完整提示詞',at:external.observed_at},{seq:2,message_id:'assistant',kind:'assistant',part:0,final:false,text:externalLong.slice(0,16000),at:external.observed_at}],next_after:2,has_more:true}}
      else value=external;
    }
+   else if(path==='/preferences'){if(req.method()==='PUT')switchDefault=req.postDataJSON().model_switch_default;value={model_switch_default:switchDefault}}
    else if(path==='/tasks')value=tasks;
    else if(path==='/machines')value=[{name:'vps',last_seen:now},{name:'windows',last_seen:now-1000,disabled:false}];
    else if(path==='/projects')value=[draft];
@@ -66,7 +68,7 @@ function expect(locator){
    else if(path==='/tasks/a123/conversation/settings'){settingsPosts++;pendingSettings=req.postDataJSON();value={pending_settings:pendingSettings}}
    else if(path==='/tasks/a123/conversation/interrupt'){stopPosts++;task.status='waiting_input';value={runtime_state:'interrupt_requested'}}
    else if(path.includes('/conversation/requests/')){answerPosts++;const result=req.postDataJSON().result;if(!result.answers?.direction?.answers?.[0])throw Error('missing answer');value={state:'answered',cursor:1003.5}}
-   else if(path==='/tasks/a123/conversation')value={state:'open',runtime_state:task.status==='running'?'running':'idle',messages,turn_plan_only:task.phase==='plan',goal:nativeGoal,pending_settings:pendingSettings,attach_command:'tmux attach',terminal_alive:true};
+   else if(path==='/tasks/a123/conversation')value={model_switch_default:switchDefault,state:'open',runtime_state:task.status==='running'?'running':'idle',messages,turn_plan_only:task.phase==='plan',goal:nativeGoal,pending_settings:pendingSettings,attach_command:'tmux attach',terminal_alive:true};
    else if(path==='/tasks/a123/messages'){
       const data=req.postDataJSON();round++;task.status='running';task.phase='work';messages.push({id:messages.length,client_id:data.client_id,role:'user',text:data.text,state:'submitted',created_at:now});value={state:'submitted'};
       setTimeout(()=>{task.status='waiting_input';task.output='後續結果 '+round;messages.push({id:messages.length,client_id:'answer-'+round,role:'assistant',text:task.output,state:'received',created_at:now});events.push({id:events.length+1,kind:'finished',message:task.output,created_at:now})},300);
@@ -258,6 +260,32 @@ function expect(locator){
  await page.locator('#chatMode').selectOption('plan');
  await expect(page.locator('#chatSettingsState')).toContainText('下一回合套用');
  if(settingsPosts!==1||pendingSettings.mode!=='plan')throw Error('mode setting not queued');
+ if(pendingSettings.apply_when!=='next_turn')throw Error('next-turn switch was not the default');
+ await page.locator('#chatApplyWhen').selectOption('immediate');
+ await page.waitForFunction(()=>document.getElementById('chatSettingsState').textContent.includes('立即停止並接續'));
+ if(pendingSettings.apply_when!=='immediate')throw Error('immediate switch policy not sent');
+ await page.evaluate(()=>window.__chatEvent({type:'settings',settings_status:'failed',settings_error:'模型確認逾時',pending_settings:{model:'gpt-6-sol',effort:'high',mode:'plan',apply_when:'immediate'}}));
+ await expect(page.locator('#chatSettingsState')).toContainText('切換未確認');
+ await expect(page.locator('#chatRetrySettings')).toBeVisible();
+ await page.evaluate(()=>window.__chatEvent({type:'settings',settings_status:'applied',settings_error:null,pending_settings:null,applied_settings:{model:'gpt-6-sol',effort:'high',mode:'plan',source:'codex',verified_at:1}}));
+ await expect(page.locator('#chatSettingsState')).toContainText('Codex 已確認：gpt-6-sol');
+ if(await page.locator('#chatRetrySettings').isVisible())throw Error('confirmed switch still offers retry');
+ await page.evaluate(()=>{
+  window.__chatEvent({type:'item',turn_id:'live',item:{id:'skill-evidence',type:'commandExecution',command:'cat /skills/demo/SKILL.md',status:'completed',exitCode:0,_complete:true}},1011);
+  window.__chatEvent({type:'skill_usage',item_id:'skill-evidence',skills:[{name:'demo <img onerror=bad()>',path:'/skills/demo/SKILL.md',evidence:'read',item_id:'skill-evidence',turn_id:'live'}]},1012);
+ });
+ await page.locator('#chatInfoToggle').click();
+ await expect(page.locator('#skillsPanel')).toContainText('demo <img onerror=bad()>');
+ if(await page.locator('#skillUsageList img').count())throw Error('skill metadata injected HTML');
+ await page.locator('#skillUsageList summary').click();
+ await page.locator('#skillUsageList button').click();
+ await expect(page.locator('#skillUsageList')).toContainText('回合 live');
+ await page.screenshot({path:'/tmp/ai-manager-skills-desktop.png',fullPage:true});
+ await page.setViewportSize({width:390,height:844});
+ await expect(page.locator('#skillsPanel')).toBeVisible();
+ await page.screenshot({path:'/tmp/ai-manager-skills-mobile.png',fullPage:true});
+ await page.setViewportSize({width:1440,height:1000});await page.locator('#chatInfoClose').click();
+
  await page.locator('#chatStop').click();
  if(stopPosts!==1)throw Error('stop not dispatched');
  await page.locator('#comment').fill('換行測試');await page.locator('#comment').press('Shift+Enter');
@@ -368,6 +396,13 @@ function expect(locator){
  await page.screenshot({path:'/tmp/ai-manager-external-desktop.png',fullPage:false});
  await page.locator('#externalClose').click();await page.locator('#externalRefresh').click();
  if(externalWrites)throw Error('external viewer attempted a write');
+ await page.evaluate(()=>setView('settings'));
+ await page.waitForFunction(()=>document.getElementById('modelSwitchDefault').value==='next_turn');
+ await page.locator('#modelSwitchDefault').selectOption('immediate');
+ await page.locator('#switchPreferenceForm button').click();
+ await expect(page.locator('#switchPreferenceStatus')).toContainText('已儲存');
+ await page.evaluate(()=>show('a123'));
+ if(await page.locator('#chatApplyWhen').inputValue()!=='immediate')throw Error('saved switch preference not loaded into conversation');
  const assetsBeforeLegacy=externalAssetRequests;externalAvailable=false;await page.reload();
  await expect(page.locator('#dashboardView')).toBeVisible();
  if(await page.locator('#navExternal').isVisible())throw Error('external feature exposed before backend deployment');
