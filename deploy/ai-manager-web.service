@@ -8,6 +8,7 @@ Type=simple
 User=ubuntu
 WorkingDirectory=/home/ubuntu/nex11/ai-manager
 EnvironmentFile=/home/ubuntu/nex11/auth/.env
+Environment=AI_MANAGER_CODEX_BIN=/home/ubuntu/.local/share/ai-manager/codex-0.159.2/node_modules/.bin/codex
 Environment=AI_MANAGER_DATA=/home/ubuntu/nex11/ai-manager/data
 Environment=AI_MANAGER_MAX_CONCURRENCY=4
 Environment=PATH=/home/ubuntu/.npm-global/bin:/home/ubuntu/.local/bin:/usr/local/bin:/usr/bin:/bin

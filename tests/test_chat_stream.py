@@ -114,6 +114,61 @@ class ChatStreamTests(unittest.TestCase):
         self.assertNotIn('response_hash', snapshot['requests'][0])
         self.assertNotIn('自己的回答', json.dumps(db.conversation_replay(self.id, 0), ensure_ascii=False))
 
+    def test_answer_resolution_cannot_be_overwritten_by_send_completion(self):
+        request = self.request()
+        chat.answer_request(self.id, request, {'answers': {'direction': {'answers': ['A']}}})
+        self.controller.rpc.ws.send.side_effect = lambda _: self.notify('serverRequest/resolved', requestId='rpc-request')
+        self.controller.respond_requests()
+        self.assertEqual(db.one('SELECT state FROM conversation_requests')['state'], 'resolved')
+        states = [e['payload']['request']['state'] for e in db.conversation_replay(self.id, 0)
+                  if e['payload']['type'] == 'request']
+        self.assertEqual(states, ['pending', 'answered', 'sending', 'resolved'])
+        self.assertIsNone(db.one('SELECT response FROM conversation_requests')['response'])
+
+    def test_expired_answer_cannot_return_to_sent(self):
+        request = self.request()
+        chat.answer_request(self.id, request, {'answers': {'direction': {'answers': ['A']}}})
+        self.controller.rpc.ws.send.side_effect = lambda _: db.expire_conversation_requests(self.id)
+        self.controller.respond_requests()
+        self.assertEqual(db.one('SELECT state FROM conversation_requests')['state'], 'expired')
+
+    def test_attention_counts_and_uncertain_answer_survive_disconnect(self):
+        request = self.request()
+        get_task = lambda: db.one(db.TASK_REVIEW_SELECT + ' WHERE tasks.id=?', (self.id,))
+        self.assertEqual(get_task()['pending_request_count'], 1)
+        chat.answer_request(self.id, request, {'answers': {'direction': {'answers': ['A']}}})
+        self.controller.rpc.ws.send.side_effect = OSError('disconnect')
+        with self.assertRaises(OSError):
+            self.controller.respond_requests()
+        db.expire_conversation_requests(self.id)
+        self.assertEqual(get_task()['pending_request_count'], 0)
+        self.assertEqual(get_task()['uncertain_request_count'], 1)
+        self.notify('serverRequest/resolved', requestId='rpc-request')
+        self.assertEqual(get_task()['uncertain_request_count'], 0)
+
+    def test_message_delivery_evidence_and_snapshot_revision(self):
+        start = db.conversation_snapshot(self.id)['cursor']
+        message = chat.enqueue(self.id, '追加要求', 'delivery-proof')
+        with db.connect() as conn:
+            db.conversation_message_update(conn, message['id'], 'submitting', dispatch_kind='steer')
+            db.conversation_message_update(conn, message['id'], 'submitted', turn_id='turn-a')
+        snapshot = db.conversation_snapshot(self.id)
+        saved = next(m for m in snapshot['messages'] if m['id'] == message['id'])
+        self.assertEqual(saved['dispatch_kind'], 'steer')
+        self.assertEqual(saved['turn_id'], 'turn-a')
+        self.assertIsNotNone(saved['accepted_at'])
+        events = [e['payload']['message'] for e in db.conversation_replay(self.id, start)
+                  if e['payload']['type'] == 'message']
+        self.assertEqual([m['state'] for m in events], ['queued', 'submitting', 'submitted'])
+        self.assertEqual(events[-1], saved)
+        self.assertEqual(db.conversation_stream_state(self.id)['cursor'], snapshot['cursor'])
+        chat.set_state(self.id, runtime_state='idle')
+        self.assertGreater(db.conversation_snapshot(self.id)['cursor'], snapshot['cursor'])
+        self.assertEqual(chat.enqueue(self.id, '追加要求', 'delivery-proof')['id'], message['id'])
+        with db.connect() as conn:
+            db.conversation_message_update(conn, message['id'], 'uncertain')
+        self.assertEqual(db.one(db.TASK_REVIEW_SELECT + ' WHERE tasks.id=?', (self.id,))['uncertain_message_count'], 1)
+
     def test_missing_answers_and_expired_terminal_resolution(self):
         request = self.request()
         for bad in ({}, {'answers': {}}, {'answers': {'direction': {'answers': []}}}):
@@ -281,8 +336,8 @@ class ChatStreamTests(unittest.TestCase):
 
     def test_sse_database_wait_does_not_block_health_requests(self):
         for target, cursor in (('db.conversation_snapshot', 0),
-                               ('db.conversation_replay', 1),
-                               ('server.conversation_stream_state', 1)):
+                               ('db.conversation_replay', db.conversation_snapshot(self.id)['cursor']),
+                               ('server.conversation_stream_state', db.conversation_snapshot(self.id)['cursor'])):
             with self.subTest(target=target):
                 started, release = threading.Event(), threading.Event()
                 health_during_wait = []
@@ -329,7 +384,7 @@ class ChatStreamTests(unittest.TestCase):
 
             with mock.patch.object(server, 'time') as clock, mock.patch.object(server, 'owner', side_effect=revoked):
                 clock.monotonic.side_effect = [0, 16]
-                stream = server.conversation_stream(self.id, 1, request)
+                stream = server.conversation_stream(self.id, db.conversation_snapshot(self.id)['cursor'], request)
                 try:
                     self.assertIn('"type": "state"', await anext(stream))
                     self.assertIn('event: auth-expired', await anext(stream))
@@ -345,7 +400,16 @@ class ChatStreamTests(unittest.TestCase):
         self.assertEqual(db.one('SELECT state FROM conversation_requests')['state'], 'pending')
         chat.expire_requests(self.id, connection_id='connection-a')
         self.assertEqual(db.one('SELECT state FROM conversation_requests')['state'], 'expired')
+        with db.connect() as conn:
+            conn.execute('DROP TRIGGER conversation_message_insert_event')
+            conn.execute('DROP TRIGGER conversation_message_update_event')
+            conn.execute('ALTER TABLE conversation_messages DROP COLUMN dispatch_kind')
+            conn.execute('ALTER TABLE conversation_messages DROP COLUMN accepted_at')
         db.init()
+        message = db.one('SELECT * FROM conversation_messages')
+        self.assertIsNone(message['dispatch_kind'])
+        self.assertIsNone(message['accepted_at'])
+        self.assertEqual(message['text'], 'Inspect')
         self.assertEqual(len(db.many('SELECT * FROM conversation_requests')), 1)
         self.assertEqual(db.one('SELECT * FROM tasks')['id'], self.id)
 

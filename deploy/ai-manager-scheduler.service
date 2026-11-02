@@ -7,6 +7,7 @@ Wants=network-online.target
 Type=simple
 User=ubuntu
 WorkingDirectory=/home/ubuntu/nex11/ai-manager
+Environment=AI_MANAGER_CODEX_BIN=/home/ubuntu/.local/share/ai-manager/codex-0.159.2/node_modules/.bin/codex
 Environment=AI_MANAGER_DATA=/home/ubuntu/nex11/ai-manager/data
 Environment=AI_MANAGER_MAX_CONCURRENCY=4
 Environment=AI_MANAGER_MAX_CONVERSATIONS=8

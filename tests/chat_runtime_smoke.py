@@ -63,6 +63,28 @@ def main():
             assert evidence['deltas_before_completion'] > 0, evidence
             assert 'STREAM_NATIVE_OK' in db.one('SELECT output FROM tasks WHERE id=?', (task['id'],))['output']
             print('PASS: native text deltas arrived before turn completion', flush=True)
+            chat.enqueue(task['id'], 'Reply with STEER_BASE_OK. No tools or file changes.', 'steer-base')
+            controller.dispatch()
+            chat.enqueue(task['id'], 'Additional instruction: include STEER_DELIVERY_OK in your reply.', 'steer-update')
+            controller.dispatch()
+            pump()
+            # A turn ending during steer is safely queued for the next turn.
+            if db.one("SELECT state FROM conversation_messages WHERE client_id='steer-update'")['state'] == 'queued':
+                controller.dispatch()
+                pump()
+            delivered = db.one("SELECT * FROM conversation_messages WHERE client_id='steer-update'")
+            assert delivered['state'] == 'submitted' and delivered['accepted_at'], delivered
+            assert delivered['dispatch_kind'] in {'steer', 'start'}, delivered
+            assert 'STEER_DELIVERY_OK' in db.one('SELECT output FROM tasks WHERE id=?', (task['id'],))['output']
+            controller.rpc.ws.close()
+            controller = chat.Controller(task['id'])
+            controller.open()
+            assert controller.task['thread_codex'] == thread
+            restored = db.conversation_snapshot(task['id'])
+            assert any(m['client_id'] == 'steer-update' and m['state'] == 'submitted' for m in restored['messages'])
+            evidence['delivery_kind'] = delivered['dispatch_kind']
+            evidence['reconnect_preserved_delivery'] = True
+            print('PASS: followup delivery evidence survives controller reconnect', flush=True)
             settings = {'model': controller.execution_model, 'effort': 'low', 'mode': 'plan'}
             chat.queue_settings(task['id'], settings)
             controller.apply_pending_settings()

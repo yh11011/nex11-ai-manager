@@ -38,6 +38,14 @@ class ConversationTests(unittest.TestCase):
         controller.execution_model = 'test-model'
         return controller
 
+    @mock.patch('conversations.command')
+    @mock.patch('conversations.active', return_value=False)
+    def test_pinned_conversation_cli_is_forwarded_to_controller(self, active, command):
+        with mock.patch.dict('os.environ', {'AI_MANAGER_CODEX_BIN': '/isolated/codex'}):
+            self.assertEqual(chat.codex_binary(), '/isolated/codex')
+            chat.launch(self.task()['id'])
+        self.assertIn('--setenv=AI_MANAGER_CODEX_BIN=/isolated/codex', command.call_args.args[0])
+
     def test_initial_message_and_batch_claim_are_separate(self):
         task = self.task()
         self.assertEqual(chat.row(task['id'])['state'], 'opening')
@@ -89,6 +97,7 @@ class ConversationTests(unittest.TestCase):
         self.assertEqual(params['expectedTurnId'], 'turn-1')
         self.assertEqual(chat.row(task['id'])['turn_id'], 'turn-1')
         self.assertEqual(db.one('SELECT state FROM conversation_messages')['state'], 'submitted')
+        self.assertEqual(db.one('SELECT dispatch_kind FROM conversation_messages')['dispatch_kind'], 'steer')
 
     @mock.patch('conversations.start_terminal')
     def test_idle_message_starts_new_turn_and_holds_lock(self, terminal):
@@ -97,6 +106,7 @@ class ConversationTests(unittest.TestCase):
         controller.rpc.call.return_value = {'turn': {'id': 'turn-2'}}
         controller.dispatch()
         self.assertEqual(controller.rpc.call.call_args.args[0], 'turn/start')
+        self.assertEqual(db.one('SELECT dispatch_kind FROM conversation_messages')['dispatch_kind'], 'start')
         self.assertEqual(chat.row(task['id'])['turn_id'], 'turn-2')
         self.assertEqual(db.one('SELECT task_id FROM workspace_locks')['task_id'], task['id'])
 
@@ -123,7 +133,7 @@ class ConversationTests(unittest.TestCase):
         task = self.task()
         controller = self.controller(task)
         with db.connect() as conn:
-            conn.execute("UPDATE conversation_messages SET state='submitting'")
+            conn.execute("UPDATE conversation_messages SET state='uncertain'")
         turn = {'id': 'turn-1', 'status': 'completed', 'items': [{'id': 'item-1', 'type': 'userMessage', 'content': [{'type': 'text', 'text': '[AI Manager message initial]\nOriginal'}]}]}
         controller.rpc.call.return_value = {'thread': {'id': 'thread-1', 'turns': [turn]}}
         controller.reconcile_history()

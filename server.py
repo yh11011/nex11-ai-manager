@@ -744,7 +744,7 @@ async def conversation_stream(task_id, after, request):
             except HTTPException:
                 yield 'event: auth-expired\ndata: {}\n\n'
                 return
-            yield ': heartbeat\n\n'
+            yield 'event: heartbeat\ndata: {}\n\n'
             heartbeat = time.monotonic()
         await asyncio.sleep(.15 if len(events) >= 200 else .5)
 

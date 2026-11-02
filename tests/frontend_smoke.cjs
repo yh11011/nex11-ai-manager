@@ -21,7 +21,7 @@ function expect(locator){
  const now=Math.floor(Date.now()/1000);
  let task={id:'a123',title:'修正後續對話回傳',status:'waiting_input',phase:'work',machine:'vps',provider:'codex',cwd:'/tmp/demo',attempts:1,created_at:now-1000,updated_at:now,output:'首輪結果',error:null,interactive:true,backup:true,codex_model:'gpt-6-sol',codex_effort:'high',github_url:'https://github.com/example/demo',prompt:'修正後續對話',review:false};
  Object.assign(task,{tmux_session:'ai-task-a123',attach_command:'tmux -S /tmp/demo.sock attach -t ai-task-a123',worker_pid:12345,ai_pid:12346,controller_seen:now,max_concurrency:4,pane:{pane_dead:false}});
- const tasks=[task,{...task,id:'b123',title:'正在改善控制台',status:'running',interactive:false},{...task,id:'c123',title:'準備新增功能',status:'queued'},{...task,id:'d123',title:'驗證部署失敗',status:'failed',interactive:false,error:'失敗原因',output:'部分成果'}];
+ const tasks=[task,{...task,id:'b123',title:'正在改善控制台',status:'running',interactive:false,pending_request_count:2},{...task,id:'c123',title:'準備新增功能',status:'queued'},{...task,id:'d123',title:'驗證部署失敗',status:'failed',interactive:false,error:'失敗原因',output:'部分成果'}];
  tasks.push({...task,id:'approved',title:'本人已確認',status:'delivered',human_approved:1,cwd:'/home/ubuntu/tw-stock-agent'}, {...task,id:'auto-delivered',title:'自動交付待審',status:'delivered',human_approved:0,cwd:''});
  let messages=Array.from({length:20},(_,i)=>({id:i,client_id:'message-'+i,role:i%2?'assistant':'user',text:'既有對話內容\n'.repeat(7),state:'received',created_at:now-i,turn_id:'first'}));
  let nativeGoal=null,pendingSettings=null,answerPosts=0,stopPosts=0,settingsPosts=0;
@@ -65,7 +65,7 @@ function expect(locator){
    else if(path==='/tasks/a123/events'){const after=Number(new URL(req.url()).searchParams.get('after'));value=events.filter(e=>e.id>after)}
    else if(path==='/tasks/a123/conversation/settings'){settingsPosts++;pendingSettings=req.postDataJSON();value={pending_settings:pendingSettings}}
    else if(path==='/tasks/a123/conversation/interrupt'){stopPosts++;task.status='waiting_input';value={runtime_state:'interrupt_requested'}}
-   else if(path.includes('/conversation/requests/')){answerPosts++;const result=req.postDataJSON().result;if(!result.answers?.direction?.answers?.[0])throw Error('missing answer');value={state:'answered'}}
+   else if(path.includes('/conversation/requests/')){answerPosts++;const result=req.postDataJSON().result;if(!result.answers?.direction?.answers?.[0])throw Error('missing answer');value={state:'answered',cursor:1003.5}}
    else if(path==='/tasks/a123/conversation')value={state:'open',runtime_state:task.status==='running'?'running':'idle',messages,turn_plan_only:task.phase==='plan',goal:nativeGoal,pending_settings:pendingSettings,attach_command:'tmux attach',terminal_alive:true};
    else if(path==='/tasks/a123/messages'){
       const data=req.postDataJSON();round++;task.status='running';task.phase='work';messages.push({id:messages.length,client_id:data.client_id,role:'user',text:data.text,state:'submitted',created_at:now});value={state:'submitted'};
@@ -81,6 +81,7 @@ function expect(locator){
  await page.route('https://aim.test/ai/',r=>r.fulfill({contentType:'text/html',body:fs.readFileSync(require('path').resolve(__dirname,'../static/index.html'),'utf8')}));
  await page.goto(smokeOrigin+'/ai/');
  await expect(page.locator('#taskCategories')).toContainText('正在改善控制台');
+ await expect(page.locator('#taskCategories')).toContainText('2 個問題待回答');
  await expect(page.locator('#taskCategories')).toContainText('整理股票代理文件');
  await expect(page.locator('#taskCategories')).toContainText('修正後續對話回傳');
  await expect(page.locator('#taskCategories')).not.toContainText('/tmp/demo');
@@ -206,11 +207,26 @@ function expect(locator){
  await expect(page.locator('#chatRequests')).toContainText('選擇實作方向');
  if(await page.locator('#chatRequests input:checked').count())throw Error('AI prompt silently selected an answer');
  await page.locator('#chatRequests textarea').fill('我的方向');
+ await page.setViewportSize({width:390,height:844});
+ await expect(page.locator('#chatAttention')).toContainText('1 個問題待回答');
+ await page.locator('#chatAttentionJump').click();
+ await expect(page.locator('#chatRequests textarea')).toBeVisible();
+ await page.screenshot({path:'/tmp/ai-manager-trust-question-mobile.png',fullPage:true});
+ await page.setViewportSize({width:1440,height:1000});
+ await page.screenshot({path:'/tmp/ai-manager-trust-question-desktop.png',fullPage:true});
  await page.evaluate(()=>window.__chatEvent({type:'delta',item_id:'live-answer',item_type:'agentMessage',field:'text',delta:'\n持續生成'},1003));
  if(await page.locator('#chatRequests textarea').inputValue()!=='我的方向')throw Error('streaming erased draft answer');
  await page.locator('#chatRequests button.primary').click();
  await expect(page.locator('#chatStatus')).toContainText('正在工作');
  if(answerPosts!==1||await page.locator('#chatRequests form').count())throw Error('AI answer not submitted exactly once');
+ await expect(page.locator('#chatRequests')).toContainText('回答已保存，等待送出');
+ await page.evaluate(request=>{
+   window.__streams.filter(x=>!x.closed).at(-1).listeners.snapshot({data:JSON.stringify({cursor:1003,messages:[],items:[],requests:[request]})});
+   window.__chatEvent({type:'request',request},1003.1);
+ },request);
+ await expect(page.locator('#chatRequests')).toContainText('回答已保存，等待送出');
+ await expect(page.locator('#chatAttention')).toContainText('回答等待 Codex 確認');
+
  await page.evaluate(()=>window.__chatEvent({type:'item',turn_id:'live',item:{id:'live-answer',type:'agentMessage',text:'正式回覆 <img src=x onerror="window.__unsafe=1">\n[危險連結](javascript:alert(1))',_complete:true,status:'completed'}},1004));
  await expect(page.locator('[data-role="assistant"]').last()).toContainText('正式回覆');
  if(await page.locator('.chat-message.streaming').count())throw Error('final text remained streaming');
@@ -220,6 +236,25 @@ function expect(locator){
  await page.evaluate(()=>window.__chatEvent({type:'item',turn_id:'live',item:{id:'live-command',type:'commandExecution',command:'python -m unittest',aggregatedOutput:'checks passed',status:'completed',_complete:true}},1005));
  await page.locator('.chat-tool summary').last().click();
  await expect(page.locator('.chat-tool pre').last()).toContainText('checks passed');
+ await page.evaluate(request=>window.__chatEvent({type:'request',request:{...request,state:'sent'}},1006),request);
+ await expect(page.locator('#chatRequests')).toContainText('回答已送出，等待 Codex 確認');
+ await page.evaluate(request=>window.__chatEvent({type:'request',request:{...request,state:'uncertain'}},1007),request);
+ await expect(page.locator('#chatAttention')).toContainText('傳送結果待確認');
+ await page.evaluate(request=>window.__chatEvent({type:'request',request:{...request,state:'resolved'}},1008),request);
+ await expect(page.locator('#chatRequests summary')).toContainText('Codex 已結束此提問');
+ await page.evaluate(()=>{
+   window.__chatEvent({type:'message',message:{id:900,client_id:'delivery',role:'user',text:'追加要求',state:'submitted',dispatch_kind:'steer',accepted_at:1}},1009);
+   window.__chatEvent({type:'item',turn_id:'live',item:{id:'delivery-item',type:'userMessage',content:[{type:'text',text:'[AI Manager message delivery]\n追加要求'}]}},1010);
+ });
+ await expect(page.locator('.chat-message.user').filter({hasText:'追加要求'})).toContainText('Codex 已接受 · 已加入當前回合');
+ if(!await page.locator('.chat-message.user').filter({hasText:'追加要求'}).locator('.chat-message-head').isVisible())throw Error('delivery evidence hidden by CSS');
+ await page.evaluate(()=>window.__chatEvent({type:'state',cursor:1000,runtime_state:'idle',messages:[]}));
+ await expect(page.locator('#chatStatus')).toContainText('正在工作');
+ await expect(page.locator('.chat-message.user').filter({hasText:'追加要求'})).toContainText('Codex 已接受');
+ await page.evaluate(()=>window.__streams.filter(x=>!x.closed).at(-1).onerror());
+ await expect(page.locator('#chatConnection')).toContainText('顯示上次狀態');
+ await page.evaluate(()=>window.__streams.filter(x=>!x.closed).at(-1).listeners.heartbeat({data:'{}'}));
+ await expect(page.locator('#chatConnection')).toContainText('即時連線');
  await page.locator('#chatMode').selectOption('plan');
  await expect(page.locator('#chatSettingsState')).toContainText('下一回合套用');
  if(settingsPosts!==1||pendingSettings.mode!=='plan')throw Error('mode setting not queued');

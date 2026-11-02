@@ -17,7 +17,7 @@ import terminals
 import workspaces
 
 CODEX_VERSION = "0.159.2"
-CONTROLLER_PROTOCOL = 5
+CONTROLLER_PROTOCOL = 6
 HERE = Path(__file__).resolve().parent
 
 
@@ -163,12 +163,18 @@ def active(task_id, component):
     return command(["systemctl", "--user", "is-active", unit(task_id, component)], False).stdout.strip() in {"active", "activating"}
 
 
+def codex_binary():
+    # Keep the conversation protocol independent of global CLI upgrades.
+    return os.environ.get('AI_MANAGER_CODEX_BIN') or 'codex'
+
+
 def launch_unit(task_id, component, argv, restart=False):
     if active(task_id, component):
         return
     command(["systemd-run", "--user", "--collect", "--unit=" + unit(task_id, component),
              "--setenv=AI_MANAGER_DATA=" + str(db.DATA_DIR),
              "--setenv=PATH=" + os.environ.get("PATH", ""),
+             "--setenv=AI_MANAGER_CODEX_BIN=" + codex_binary(),
              "--setenv=AI_MANAGER_MAX_CONCURRENCY=" + str(db.max_concurrency()),
              "--property=UMask=0077", "--property=Restart=" + ("on-failure" if restart else "no"),
              "--property=RestartSec=3", *argv])
@@ -291,7 +297,7 @@ def terminal_main(task_id):
     task = db.one("SELECT * FROM tasks WHERE id=?", (task_id,))
     config_file = path / "tmux.conf"
     config_file.write_text("set -g remain-on-exit on\nset -g history-limit 10000\n")
-    argv = ["codex", "resume", "--remote", "unix://" + str(path / "codex.sock"), task["thread_codex"], "--no-alt-screen"]
+    argv = [codex_binary(), "resume", "--remote", "unix://" + str(path / "codex.sock"), task["thread_codex"], "--no-alt-screen"]
     terminals.record(task_id)
     cwd = task["execution_cwd"] or task["cwd"]
     if terminals.pane(task_id):
@@ -373,7 +379,7 @@ class Controller:
         name = event["method"]
         task_id = self.task_id
         if name == 'serverRequest/resolved':
-            expire_requests(task_id, rpc_id=params['requestId'], state='resolved')
+            expire_requests(task_id, connection_id=self.rpc.connection_id, rpc_id=params['requestId'], state='resolved')
         elif name in {'item/agentMessage/delta', 'item/plan/delta', 'item/commandExecution/outputDelta'}:
             kind = {'item/agentMessage/delta': 'agentMessage', 'item/plan/delta': 'plan',
                     'item/commandExecution/outputDelta': 'commandExecution'}[name]
@@ -501,11 +507,11 @@ class Controller:
         # Resolve messages whose transport result was uncertain by exact user text.
         user_items = [(t["id"], i) for t in turns for i in t.get("items", []) if i.get("type") == "userMessage"]
         with db.connect() as conn:
-            for msg in conn.execute("SELECT * FROM conversation_messages WHERE task_id=? AND state='submitting'", (self.task_id,)).fetchall():
+            for msg in conn.execute("SELECT * FROM conversation_messages WHERE task_id=? AND state IN ('submitting','uncertain')", (self.task_id,)).fetchall():
                 marker = f"[AI Manager message {msg['client_id']}]"
-                matches = [(tid, item) for tid, item in user_items if any(marker in x.get("text", "") for x in item.get("content", []))]
+                matches = [(tid, item) for tid, item in user_items if any(x.get("text", "").startswith(marker + "\n") for x in item.get("content", []))]
                 if matches:
-                    conn.execute("UPDATE conversation_messages SET state='submitted',turn_id=? WHERE id=?", (matches[0][0], msg["id"]))
+                    db.conversation_message_update(conn, msg["id"], "submitted", turn_id=matches[0][0])
                 else:
                     conn.execute("UPDATE conversation_messages SET state='uncertain' WHERE id=?", (msg["id"],))
         # Native state commands have no userMessage marker. Compare persisted state,
@@ -521,11 +527,11 @@ class Controller:
                                       goal['objective'] == argument)))
                 if matched:
                     with db.connect() as conn:
-                        conn.execute("UPDATE conversation_messages SET state='submitted' WHERE id=?", (msg['id'],))
+                        db.conversation_message_update(conn, msg["id"], "submitted")
             elif msg['command'] in {'plan', 'default'} and not slash_commands.parse(msg['text'])[1]:
                 if row(self.task_id)['native_mode'] == ('plan' if msg['command'] == 'plan' else 'direct'):
                     with db.connect() as conn:
-                        conn.execute("UPDATE conversation_messages SET state='submitted' WHERE id=?", (msg['id'],))
+                        db.conversation_message_update(conn, msg["id"], "submitted")
         active_turn = next((t for t in turns if t["status"] == "inProgress"), None)
         if active_turn:
             set_state(self.task_id, runtime_state="running", turn_id=active_turn["id"])
@@ -550,10 +556,10 @@ class Controller:
         with db.connect() as conn:
             conn.execute("UPDATE tasks SET worker_pid=? WHERE id=?", (os.getpid(), task_id))
         if row(task_id)["state"] == "opening" and not active(task_id, "server"):
-            version = command(["codex", "--version"]).stdout.strip()
+            version = command([codex_binary(), "--version"]).stdout.strip()
             if not version.endswith(CODEX_VERSION):
                 raise RuntimeError(f"Codex version mismatch: expected {CODEX_VERSION}, got {version}")
-            launch_unit(task_id, "server", ["codex", "app-server", "--listen", "unix://" + str(path / "codex.sock"), "-c", "hooks=" + hook_config()])
+            launch_unit(task_id, "server", [codex_binary(), "app-server", "--listen", "unix://" + str(path / "codex.sock"), "-c", "hooks=" + hook_config()])
         if not active(task_id, "server"):
             raise RuntimeError("Codex server stopped; recover conversation explicitly")
         for _ in range(60):
@@ -571,7 +577,7 @@ class Controller:
             command(["systemctl", "--user", "stop", unit(task_id, "server")])
             state = config["hooks.state"]
             state_toml = "{" + ",".join(json.dumps(k) + "={trusted_hash=" + json.dumps(v["trusted_hash"]) + "}" for k, v in state.items()) + "}"
-            launch_unit(task_id, "server", ["codex", "app-server", "--listen", "unix://" + str(path / "codex.sock"), "-c", "hooks=" + hook_config(), "-c", "hooks.state=" + state_toml])
+            launch_unit(task_id, "server", [codex_binary(), "app-server", "--listen", "unix://" + str(path / "codex.sock"), "-c", "hooks=" + hook_config(), "-c", "hooks.state=" + state_toml])
             for _ in range(60):
                 try:
                     self.rpc = Rpc(path / "codex.sock", self.notify, self.request)
@@ -644,7 +650,9 @@ class Controller:
                 task_state_pending = True
             else:
                 task_state_pending = False
-                conn.execute("UPDATE conversation_messages SET state='submitting' WHERE id=? AND state='queued'", (msg["id"],))
+                db.conversation_message_update(conn, msg["id"], "submitting",
+                                               dispatch_kind="control" if goal_request or msg["command"] and not argument else
+                                               "steer" if current["runtime_state"] == "running" else "start")
         if task_state_pending:
             task_state(task_id, "queued")
             return
@@ -693,8 +701,7 @@ class Controller:
                 else:
                     self.apply_mode(mode)
                 with db.connect() as conn:
-                    conn.execute("UPDATE conversation_messages SET state='submitted',turn_id=? WHERE id=?",
-                                 (row(task_id)['turn_id'], msg['id']))
+                    db.conversation_message_update(conn, msg["id"], "submitted", turn_id=row(task_id)["turn_id"])
                 if row(task_id)['runtime_state'] == 'idle':
                     release(task_id)
                 if goal_request and action in {'set', 'resume'}:
@@ -735,7 +742,7 @@ class Controller:
                 result = self.rpc.call("turn/start", params)
                 turn_id = result["turn"]["id"]
             with db.connect() as conn:
-                conn.execute("UPDATE conversation_messages SET state='submitted',turn_id=? WHERE id=?", (turn_id, msg["id"]))
+                db.conversation_message_update(conn, msg["id"], "submitted", turn_id=turn_id)
             if current["runtime_state"] == "idle":
                 set_state(task_id, native_mode=mode)
                 db.record_conversation_mode(task_id, plan_only)

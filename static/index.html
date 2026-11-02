@@ -88,6 +88,7 @@
                 <section id="conversationPanel" class="card section-card content-block wide" hidden>
                   <div class="thread-status"><span id="chatStatus" role="status">正在連線</span><span id="chatConnection" class="muted"></span></div>
                   <p id="conversationState" class="muted"></p>
+                  <div id="chatAttention" role="status" hidden><span id="chatAttentionText"></span><button id="chatAttentionJump" class="text-button" type="button">查看問題</button></div>
                   <div id="conversationMessages" class="event-list" tabindex="0" aria-label="任務對話" aria-live="off"></div>
                   <div id="chatRequests" aria-label="AI 提問"></div>
                   <button id="latestConversation" class="secondary" type="button">回到最新訊息 ↓</button>
@@ -945,7 +946,11 @@ $('scheduleForm').onsubmit=async event=>{event.preventDefault();try{
   $('scheduleForm').reset();$('scheduleZone').value='Asia/Taipei';await loadSchedules();
 }catch(error){msg(error)}};
 const dateText=value=>value?new Date(value*1000).toLocaleString():'—';
+function taskAttention(t){
+  return [t.pending_request_count?`${t.pending_request_count} 個問題待回答`:'',t.uncertain_request_count||t.uncertain_message_count?`${(t.uncertain_request_count||0)+(t.uncertain_message_count||0)} 筆傳送待確認`:''].filter(Boolean).join(' · ');
+}
 function taskHealth(t){
+  if(taskAttention(t))return taskAttention(t);
   if(t.status==='running'&&t.lease_until&&t.lease_until<Date.now()/1000)return '租約已過期，等待系統復原；請檢查執行機器';
   if(t.status==='waiting_review')return '需要人工確認交付';
   if(t.status==='waiting_input')return t.error?'回合失敗或中止，請檢查錯誤後繼續':'回合完成，等待使用者回覆';
@@ -959,7 +964,7 @@ function githubLink(url){
 let historyPageKey=null;
 function historyTaskButton(t){
   const b=document.createElement('button');b.type='button';b.className='task';b.title=t.title;
-  const title=document.createElement('span'),sub=document.createElement('span');title.className='task-title';title.textContent=shortTitle(t);sub.className='task-sub';sub.textContent=`${statusLabels[t.status]||t.status} · ${workspaceGroup(t).label} · ${dateText(t.updated_at)}`;b.append(title,sub);
+  const title=document.createElement('span'),sub=document.createElement('span');title.className='task-title';title.textContent=shortTitle(t);sub.className='task-sub';sub.textContent=`${taskAttention(t)||statusLabels[t.status]||t.status} · ${workspaceGroup(t).label} · ${dateText(t.updated_at)}`;b.append(title,sub);
   b.onclick=()=>show(t.id);return b;
 }
 function renderHistoryPage(){
@@ -977,7 +982,7 @@ function renderMobileConsole(tasks,machines){
   for(const [label,predicate] of [
     ['AI 正在執行',t=>['running','claimed','upload_pending'].includes(t.status)],
     ['排隊／等待執行',t=>['queued','waiting_quota'].includes(t.status)||t.pending_input],
-    ['需要你處理／審查',t=>['waiting_review','waiting_input','delivered','paused'].includes(t.status)&&!t.human_approved&&!t.pending_input],
+    ['需要你處理／審查',t=>taskAttention(t)||['waiting_review','waiting_input','delivered','paused'].includes(t.status)&&!t.human_approved&&!t.pending_input],
     ['失敗',t=>t.status==='failed']]){
     const items=tasks.filter(predicate);if(!items.length)continue;
     const section=document.createElement('section'),h=document.createElement('h2');h.textContent=`${label} · ${items.length}`;section.append(h);
@@ -1003,7 +1008,7 @@ function renderDashboard(tasks,machines,projects,schedules){
     if(!items.length)$(id).textContent='目前沒有任務';
   };
   render('activeTasks',tasks);
-  const categorySignature=JSON.stringify([tasks.map(t=>[t.id,t.title,t.status,Boolean(t.error),Boolean(t.human_approved),Boolean(t.pending_input)]),projects.map(p=>[p.id,p.title,p.status])]);
+  const categorySignature=JSON.stringify([tasks.map(t=>[t.id,t.title,t.status,Boolean(t.error),Boolean(t.human_approved),Boolean(t.pending_input),t.pending_request_count,t.uncertain_request_count,t.uncertain_message_count]),projects.map(p=>[p.id,p.title,p.status])]);
   if($('taskCategories').dataset.signature!==categorySignature){
     $('taskCategories').dataset.signature=categorySignature;$('taskCategories').replaceChildren();
     for(const [label,items,isProject] of [
@@ -1012,7 +1017,7 @@ function renderDashboard(tasks,machines,projects,schedules){
       ['已完成待審查',tasks.filter(t=>['delivered','waiting_input','waiting_review'].includes(t.status)&&!t.error&&!t.human_approved&&!t.pending_input),false],
       ['已審查確認',tasks.filter(t=>Boolean(t.human_approved)),false]]){
       const section=document.createElement('section'),heading=document.createElement('h3');heading.textContent=`${label} · ${items.length}`;section.append(heading);
-      const add=(parent,item)=>{const b=document.createElement('button');b.type='button';b.className='title-card';b.textContent=shortTitle(item);b.title=item.title;b.onclick=()=>{if(isProject){selectedProject=item.id;setView('projects')}else show(item.id)};parent.append(b)};
+      const add=(parent,item)=>{const b=document.createElement('button');b.type='button';b.className='title-card';b.textContent=shortTitle(item);if(!isProject&&taskAttention(item)){const badge=document.createElement('small');badge.className='task-attention';badge.textContent=taskAttention(item);b.append(badge)}b.title=item.title;b.onclick=()=>{if(isProject){selectedProject=item.id;setView('projects')}else show(item.id)};parent.append(b)};
       for(const item of items.slice(0,6))add(section,item);
       if(!items.length){const p=document.createElement('p');p.className='muted';p.textContent='目前沒有';section.append(p)}
       if(items.length>6){const details=document.createElement('details'),summary=document.createElement('summary');summary.textContent=`查看其餘 ${items.length-6} 筆`;details.append(summary);for(const item of items.slice(6))add(details,item);section.append(details)}

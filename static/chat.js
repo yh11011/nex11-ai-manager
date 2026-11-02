@@ -2,7 +2,7 @@
 const ChatUI=(()=>{
   const byId=id=>document.getElementById(id);
   const el=(tag,className,text)=>{const node=document.createElement(tag);if(className)node.className=className;if(text!==undefined)node.textContent=text;return node};
-  let task=null,state=null,source=null,streamTask=null,cursor=0,items=new Map(),requests=new Map(),nodes=new Map(),frame=null,settingsSignature='',sending=false,settingsWrite=Promise.resolve();
+  let task=null,state=null,source=null,streamTask=null,cursor=0,items=new Map(),requests=new Map(),nodes=new Map(),frame=null,settingsSignature='',sending=false,settingsWrite=Promise.resolve(),stateCursor=0,connectionTimer=null,lastContact=0,answerFloor=0;
   const nearBottom=()=>{const box=byId('conversationMessages');return box.scrollHeight-box.scrollTop-box.clientHeight<75};
   function safeLink(url){try{const parsed=new URL(url,location.origin);return ['https:','http:'].includes(parsed.protocol)?parsed.href:null}catch{return null}}
   function inline(parent,text){
@@ -45,6 +45,7 @@ const ChatUI=(()=>{
     return root;
   }
   function close(){
+    if(connectionTimer)clearInterval(connectionTimer);connectionTimer=null;stateCursor=0;lastContact=0;answerFloor=0;
     if(source)source.close();source=null;streamTask=null;task=null;state=null;cursor=0;items.clear();requests.clear();nodes.clear();settingsSignature='';
     document.body.classList.remove('chat-active','info-open','rail-collapsed','legacy-task');
     if(frame){cancelAnimationFrame(frame);frame=null}
@@ -52,6 +53,14 @@ const ChatUI=(()=>{
   function view(name){if(name!=='detail')close()}
   function latest(){const box=byId('conversationMessages');box.scrollTop=box.scrollHeight;byId('latestConversation').hidden=true;box.dataset.followLatest='true'}
   function requestRender(){if(!frame)frame=requestAnimationFrame(()=>{frame=null;render()})}
+  function deliveryText(message){
+    if(message.role!=='user')return '';
+    const label={queued:'Manager 已收到，等待提交',submitting:'正在提交給 Codex',submitted:'Codex 已接受',failed:'提交失敗',uncertain:'送達結果待確認，未自動重送',canceled:'已取消'}[message.state]||'';
+    if(message.state==='queued'&&message.command&&['running','finalizing'].includes(state.runtime_state))return label+' · 模式指令等待回合結束';
+    if(message.state!=='submitted')return label;
+    const kind={steer:'已加入當前回合',start:'已啟動新回合',control:'原生指令已接受'}[message.dispatch_kind]||'提交方式未記錄';
+    return label+' · '+kind+(message.accepted_at?' · '+new Date(message.accepted_at*1000).toLocaleTimeString():'');
+  }
   function messageNode(entry){
     const {role,text,streaming,delivery}=entry;
     const card=el('article','chat-message '+role+(streaming?' streaming':''));card.dataset.role=role;
@@ -81,7 +90,7 @@ const ChatUI=(()=>{
       const item=row.item;
       if(item.type==='userMessage'){
         const raw=(item.content||[]).filter(x=>x.type==='text').map(x=>x.text).join('\n'),marker=raw.match(/\[AI Manager message ([^\]]+)\]/),message=marker?messages.find(m=>m.client_id===marker[1]):null;
-        if(message){represented.add(message.id);entries.push({key:'message:'+message.id,role:'user',text:message.text})}
+        if(message){represented.add(message.id);entries.push({key:'message:'+message.id,role:'user',text:message.text,delivery:deliveryText(message)})}
         else if(!marker)entries.push({key:'item:'+item.id,role:'user',text:raw});
       }else if(item.type==='agentMessage'||item.type==='plan'){
         for(const message of messages)if(message.item_id===item.id||message.client_id==='codex:'+item.id)represented.add(message.id);
@@ -91,7 +100,7 @@ const ChatUI=(()=>{
     const legacy=[],pending=[];
     for(const message of messages){
       if(represented.has(message.id)||((message.client_id||'').startsWith('codex:')&&message.role==='user'&&message.text.includes('[AI Manager message ')))continue;
-      const delivery={queued:'已入列',submitting:'提交中',submitted:'已送出',failed:'提交失敗',uncertain:'提交結果待確認',canceled:'已取消'}[message.state];
+      const delivery=deliveryText(message);
       const entry={key:'message:'+message.id,role:message.role,text:message.text,delivery};
       if(['queued','submitting','uncertain','failed','canceled'].includes(message.state)||message.role==='user'&&message.state==='submitted'&&items.size&&message.created_at>=firstItemTime)pending.push(entry);else legacy.push(entry);
     }
@@ -112,9 +121,16 @@ const ChatUI=(()=>{
   function renderState(){
     if(!task?.interactive)return;
     const running=state.runtime_state==='running';
-    const pending=[...requests.values()].some(x=>x.state==='pending');
+    const pending=[...requests.values()].filter(x=>x.state==='pending').length;
     const labels={starting:'準備對話中',idle:'等待你的訊息',running:'Codex 正在工作',finalizing:'整理成果與備份',finalize_failed:'整理成果失敗',interrupt_requested:'正在停止',stopped:'對話已結束'};
-    byId('chatStatus').textContent=pending?'Codex 有問題需要你回答':labels[state.runtime_state]||state.runtime_state;
+    const lifecycle={opening:'正在恢復或準備對話',interrupted:'對話已中斷，需要恢復',closing:'正在關閉對話',closed:'對話已結束'}[state.state];
+    const queued=(state.messages||[]).filter(x=>['queued','submitting'].includes(x.state)).length;
+    byId('chatStatus').textContent=lifecycle||(pending?`Codex 有 ${pending} 個問題需要你回答`:state.runtime_state==='idle'&&queued?`${queued} 則訊息等待提交`:labels[state.runtime_state]||state.runtime_state);
+    const uncertain=[...requests.values()].filter(x=>x.state==='uncertain').length+(state.messages||[]).filter(x=>x.state==='uncertain').length;
+    const delivering=[...requests.values()].filter(x=>['answered','sending','sent'].includes(x.state)).length;
+    const notice=byId('chatAttention');notice.hidden=!(pending||uncertain||delivering);
+    byId('chatAttentionText').textContent=[pending?`${pending} 個問題待回答`:'',delivering?`${delivering} 個回答等待 Codex 確認`:'',uncertain?`${uncertain} 筆傳送結果待確認`:''].filter(Boolean).join(' · ');
+    byId('chatAttentionJump').textContent=pending?'查看問題':delivering?'查看回答狀態':'查看待確認項目';
     byId('chatStop').hidden=!running;byId('chatStop').disabled=false;
     const closed=['closing','closed'].includes(state.state);byId('comment').disabled=closed;byId('chatSend').disabled=closed||sending;
     const mode=state.native_mode||(state.turn_plan_only?'plan':'direct');
@@ -174,7 +190,7 @@ const ChatUI=(()=>{
     const actions=el('div','request-actions');card.append(actions,error);
     const submit=async result=>{
       error.textContent='';const id=task?.id;if(!id)return;for(const button of actions.querySelectorAll('button'))button.disabled=true;
-      try{const value=await api('/tasks/'+id+'/conversation/requests/'+request.id+'/answer','POST',{result});if(task?.id===id){request.state=value.state;requests.set(request.id,request);renderRequests();renderState()}}
+      try{const value=await api('/tasks/'+id+'/conversation/requests/'+request.id+'/answer','POST',{result});if(task?.id===id){if(requests.get(request.id)?.state==='pending'){answerFloor=Math.max(answerFloor,value.cursor||cursor);requests.set(request.id,{...request,state:value.state,_cursor:value.cursor||cursor})}renderRequests();renderState()}}
       catch(failure){error.textContent=failure.message||String(failure);for(const button of actions.querySelectorAll('button'))button.disabled=false}
     };
     const button=(text,decision,primary=false)=>{const node=el('button',primary?'primary':'secondary',text);node.type='button';node.onclick=()=>submit(decision);actions.append(node)};
@@ -191,21 +207,40 @@ const ChatUI=(()=>{
     return card;
   }
   function renderRequests(){
-    const host=byId('chatRequests'),pending=new Set();
-    for(const request of requests.values())if(request.state==='pending'){
-      pending.add(request.id);if(![...host.children].some(x=>x.dataset.requestId===request.id))host.append(createRequest(request));
+    const host=byId('chatRequests'),active=new Set();
+    const labels={answered:'回答已保存，等待送出',sending:'正在送出回答',sent:'回答已送出，等待 Codex 確認',resolved:'Codex 已結束此提問',expired:'提問已失效，不能再提交',uncertain:'回答傳送結果待確認，未自動重送'};
+    for(const request of requests.values()){
+      active.add(request.id);
+      const existing=[...host.children].find(x=>x.dataset.requestId===request.id);
+      if(existing?.dataset.state===request.state)continue; // Preserve drafts and expanded history.
+      let node;
+      if(request.state==='pending')node=createRequest(request);
+      else{
+        const ended=['resolved','expired'].includes(request.state);
+        node=el(ended?'details':'article','chat-request request-status');
+        node.append(el(ended?'summary':'strong','',labels[request.state]||request.state));
+        for(const question of request.params.questions||[])node.append(el('p','',question.question));
+        if(!(request.params.questions||[]).length)node.append(el('p','',request.params.reason||request.params.message||'Codex 確認要求'));
+        if(request.state==='uncertain')node.append(el('p','', '請核對後續對話；此要求不會自動重送。需要繼續時，可在對話中請 Codex 重新確認。'));
+        if(request.state==='expired')node.append(el('p','', '原回合或連線已結束；若仍需決策，請 Codex 重新提問。'));
+      }
+      node.dataset.requestId=request.id;node.dataset.state=request.state;node.tabIndex=-1;
+      if(existing)existing.replaceWith(node);else host.append(node);
     }
-    for(const node of [...host.children])if(!pending.has(node.dataset.requestId))node.remove();
+    for(const node of [...host.children])if(!active.has(node.dataset.requestId))node.remove();
   }
   function apply(payload,eventId){
     if(eventId&&Number(eventId)<=cursor)return;if(eventId)cursor=Number(eventId);
+    if(payload.type==='state'&&payload.cursor!=null&&payload.cursor<Math.max(cursor,stateCursor))return;
     if(payload.type==='item'){
       const previous=items.get(payload.item.id);items.set(payload.item.id,{...previous,item:payload.item,turn_id:payload.turn_id,created_at:previous?.created_at||Date.now()/1000});
     }else if(payload.type==='delta'){
       const row=items.get(payload.item_id)||{item:{id:payload.item_id,type:payload.item_type,status:'inProgress'},turn_id:payload.turn_id,created_at:Date.now()/1000};
       if(!row.item._complete){row.item[payload.field]=(row.item[payload.field]||'')+payload.delta;items.set(payload.item_id,row)}
-    }else if(payload.type==='request')requests.set(payload.request.id,payload.request);
-    else if(payload.type==='state'||payload.type==='settings'){Object.assign(state,payload);if(payload.type==='settings'&&payload.error)msg(payload.error)}
+    }else if(payload.type==='message'){
+      if(!eventId||Number(eventId)>=stateCursor){const list=state.messages||[],index=list.findIndex(x=>x.id===payload.message.id);if(index<0)list.push(payload.message);else list[index]=payload.message;state.messages=list}
+    }else if(payload.type==='request'){if(!eventId||Number(eventId)>=(requests.get(payload.request.id)?._cursor||0))requests.set(payload.request.id,payload.request);}
+    else if(payload.type==='state'||payload.type==='settings'){Object.assign(state,payload);if(payload.type==='state')stateCursor=Math.max(stateCursor,payload.cursor||0);if(payload.type==='settings'&&payload.error)msg(payload.error)}
     else if(payload.type==='progress'){
       const params=payload.params;if(payload.method==='turn/plan/updated'){state.plan=params.plan;}
       else if(params.itemId&&items.has(params.itemId)){const row=items.get(params.itemId);row.item.aggregatedOutput=(row.item.aggregatedOutput||'')+'\n'+(params.message||'');}
@@ -216,20 +251,25 @@ const ChatUI=(()=>{
     if(source)source.close();streamTask=id;
     source=new EventSource('/ai/api/tasks/'+id+'/conversation/stream?after='+cursor);
     const current=source;
-    current.onopen=()=>{if(source===current)byId('chatConnection').textContent='即時連線'};
-    current.onerror=()=>{if(source===current)byId('chatConnection').textContent='重新連線中…'};
-    current.addEventListener('snapshot',event=>{if(task?.id!==id||source!==current)return;const snapshot=JSON.parse(event.data);cursor=snapshot.cursor;items=new Map((snapshot.items||[]).map(x=>[x.item_id,x]));requests=new Map((snapshot.requests||[]).map(x=>[x.id,x]));state.messages=snapshot.messages;requestRender()});
-    current.addEventListener('update',event=>{if(task?.id===id&&source===current)apply(JSON.parse(event.data),event.lastEventId)});
-    current.addEventListener('auth-expired',()=>{if(source===current){current.close();byId('chatConnection').textContent='登入已過期，請重新登入'}});
+    const contact=()=>{lastContact=Date.now();byId('chatConnection').textContent='即時連線 · '+new Date(lastContact).toLocaleTimeString()+' 更新'};
+    byId('chatConnection').textContent='正在連線，等待同步…';
+    current.onopen=()=>{if(source===current)byId('chatConnection').textContent='已連線，正在同步…'};
+    if(connectionTimer)clearInterval(connectionTimer);
+    connectionTimer=setInterval(()=>{if(source===current&&lastContact&&Date.now()-lastContact>45000)byId('chatConnection').textContent='超過 45 秒未收到更新，資訊可能過期'},5000);
+    current.addEventListener('heartbeat',()=>{if(source===current)contact()});
+    current.onerror=()=>{if(source===current)byId('chatConnection').textContent='重新連線中，顯示上次狀態…'};
+    current.addEventListener('snapshot',event=>{if(task?.id!==id||source!==current)return;const snapshot=JSON.parse(event.data);contact();if(snapshot.cursor<Math.max(cursor,stateCursor,answerFloor))return;cursor=snapshot.cursor;stateCursor=cursor;items=new Map((snapshot.items||[]).map(x=>[x.item_id,x]));requests=new Map((snapshot.requests||[]).map(x=>[x.id,x]));Object.assign(state,snapshot);requestRender()});
+    current.addEventListener('update',event=>{if(task?.id===id&&source===current){contact();apply(JSON.parse(event.data),event.lastEventId)}});
+    current.addEventListener('auth-expired',()=>{if(source===current){current.close();clearInterval(connectionTimer);byId('chatConnection').textContent='登入已過期，請重新登入'}});
   }
   function open(nextTask,nextState,reset){
     if(byId('detailView').hidden)return;
     const changed=task?.id!==nextTask.id;
-    if(changed){close();task=nextTask;state=nextState;byId('conversationMessages').replaceChildren();byId('chatRequests').replaceChildren();nodes.clear();items=new Map((nextState.items||[]).map(x=>[x.item_id,x]));requests=new Map((nextState.requests||[]).map(x=>[x.id,x]));cursor=nextState.cursor||0;byId('conversationMessages').dataset.followLatest='true'}
+    if(changed){close();task=nextTask;state=nextState;byId('conversationMessages').replaceChildren();byId('chatRequests').replaceChildren();nodes.clear();items=new Map((nextState.items||[]).map(x=>[x.item_id,x]));requests=new Map((nextState.requests||[]).map(x=>[x.id,x]));cursor=nextState.cursor||0;stateCursor=cursor;byId('conversationMessages').dataset.followLatest='true'}
     else{
       task=nextTask;
       // A polling response can precede newer SSE events; don't overwrite newer projections.
-      if((nextState.cursor||0)>=cursor){items=new Map((nextState.items||[]).map(x=>[x.item_id,x]));requests=new Map((nextState.requests||[]).map(x=>[x.id,x]));cursor=nextState.cursor||cursor;state=nextState}
+      if((nextState.cursor||0)>=Math.max(cursor,stateCursor,answerFloor)){items=new Map((nextState.items||[]).map(x=>[x.item_id,x]));requests=new Map((nextState.requests||[]).map(x=>[x.id,x]));cursor=nextState.cursor||cursor;stateCursor=cursor;state=nextState}
     }
     document.body.classList.remove('legacy-task');
     byId('comment').placeholder='詢問 Codex，或描述接下來的工作…';
@@ -268,6 +308,11 @@ const ChatUI=(()=>{
   function resizeComposer(){const input=byId('comment');if(!document.body.classList.contains('chat-active'))return;input.style.height='auto';input.style.height=Math.min(180,Math.max(52,input.scrollHeight))+'px'}
   function info(open){document.body.classList.toggle('info-open',open);byId('chatInfoToggle').setAttribute('aria-expanded',String(open));if(!open)byId('chatInfoToggle').focus()}
   document.addEventListener('DOMContentLoaded',()=>{
+    new ResizeObserver(()=>byId('conversationPanel').style.setProperty('--chat-request-offset',(byId('chatRequests').offsetHeight+12)+'px')).observe(byId('chatRequests'));
+    byId('chatAttentionJump').onclick=()=>{
+      const node=byId('chatRequests').querySelector('[data-state="pending"], [data-state="uncertain"], [data-state="answered"], [data-state="sending"], [data-state="sent"]');
+      if(node){node.scrollIntoView({block:'nearest'});node.focus()}else latest();
+    };
     byId('chatBack').onclick=()=>setView(detailReturnView);
     byId('chatInfoToggle').onclick=()=>info(!document.body.classList.contains('info-open'));byId('chatInfoClose').onclick=()=>info(false);
     byId('chatRailToggle').onclick=()=>{if(matchMedia('(max-width:650px)').matches){document.body.classList.toggle('menu-open');byId('mobileMenu').setAttribute('aria-expanded',String(document.body.classList.contains('menu-open')))}else{document.body.classList.toggle('rail-collapsed');byId('chatRailToggle').setAttribute('aria-expanded',String(!document.body.classList.contains('rail-collapsed')))}};

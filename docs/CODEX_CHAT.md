@@ -45,3 +45,21 @@ CONTROLLER_PROTOCOL 4 使用既有 idle 邊界升級機制，運行中控制器�
 - `.venv/bin/python -m unittest discover -s tests -v`：含 tests/test_chat_stream.py 的串流、真實 HTTP SSE、重連、請求回答、設定競態與認證回歸；全部使用暫存資料與 mock AI。
 - `NODE_PATH=/home/ubuntu/nex11/word/node_modules node tests/frontend_smoke.cjs`：隔離 API 與 EventSource，驗證桌面／手機、串流、提問、Markdown 安全、鍵盤與既有流程。截圖寫入 /tmp/ai-manager-chat-desktop.png 與 /tmp/ai-manager-chat-mobile.png。
 - `.venv/bin/python tests/chat_runtime_smoke.py --live`：選用真實 Codex 與既有 CLI 登入，僅使用暫存資料／工作目錄，確認回合結束前收到增量、Plan 提問可由控制器回答，以及 thread 保留。無正式任務或 GitHub 備份副作用。
+
+## 訊息送達與待回答提醒
+
+每則使用者訊息保留 Manager 接收、提交中、Codex 接受、失敗或結果不確定的標示，與原生 userMessage 合併後仍顯示。`dispatch_kind` 記錄 `start`／`steer`／`control`，`accepted_at` 記錄取得接受證據的時間；舊資料缺值時不推測。RPC 回應或帶有訊息識別碼的歷史只證明接受，不代表理解或完成。結果不明不自動重送；控制器重連會重新核對歷史。
+
+回答卡片經 answered／sending／sent 持續顯示傳遞狀態，resolved／expired 收合保留紀錄，uncertain 保留待確認提示。resolved 表示 Codex 已結束提問，可能由終端處理，不宣稱一定是網頁答案被採用。狀態轉移不得覆蓋已結束的提問；回答 API 回傳 `cursor`，避免舊輪詢或晚到事件讓已回答問題重新變成待回答。答案內容不加入快照或事件。
+
+任務頁固定顯示待回答／待確認提示與跳轉；列表及首頁提供 `pending_request_count`、`uncertain_request_count`、`uncertain_message_count`。第一版只有站內提醒，關閉網頁不發送通知。
+
+訊息新增／變更以資料庫 trigger 寫入同交易的 `message` 事件；對話狀態變更以 `invalidate` 事件推進版本，涵蓋閒置升級前的舊控制器。快照包含同一讀取交易內的對話狀態與 cursor；state 投影亦帶 cursor，前端拒絕舊投影，但不因此跳過尚未接收的 item 事件。具名 `heartbeat` 每 15 秒更新連線標示，45 秒未收到更新提示資訊可能過期；連線狀態與工作狀態分開。
+
+Controller protocol 6 沿用閒置邊界更新。對話 app-server 與 tmux 可用 `AI_MANAGER_CODEX_BIN` 指定獨立 CLI，避免全域升級破壞固定的 0.159.2 協定；未設定仍使用 PATH 的 codex。部署模板指定：
+
+```sh
+npm install --prefix /home/ubuntu/.local/share/ai-manager/codex-0.159.2 --no-audit --no-fund --ignore-scripts @openai/codex@0.159.2
+```
+
+安裝後先以 `AI_MANAGER_CODEX_BIN=/home/ubuntu/.local/share/ai-manager/codex-0.159.2/node_modules/.bin/codex .venv/bin/python tests/chat_runtime_smoke.py --live` 驗證隔離工作目錄的追加訊息、控制器重連及 Plan 提問回答，再依既有服務部署流程設定同名環境變數。全域 CLI 與一般批次任務不切換版本。

@@ -279,7 +279,7 @@ def init():
             if {'provider', 'machine'} <= columns:
                 db.execute("UPDATE tasks SET codex_mode='plan' WHERE plan_only=1 AND provider='codex' AND machine='vps' AND EXISTS (SELECT 1 FROM conversations c WHERE c.task_id=tasks.id)")
         message_columns = {row["name"] for row in db.execute("PRAGMA table_info(conversation_messages)")}
-        for name, definition in (("command", "TEXT"), ("plan_only", "INTEGER")):
+        for name, definition in (("command", "TEXT"), ("plan_only", "INTEGER"), ("dispatch_kind", "TEXT"), ("accepted_at", "INTEGER")):
             if name not in message_columns:
                 db.execute(f"ALTER TABLE conversation_messages ADD COLUMN {name} {definition}")
         if "turn_plan_only" not in {row["name"] for row in db.execute("PRAGMA table_info(conversations)")}:
@@ -293,6 +293,23 @@ def init():
                 db.execute(f"ALTER TABLE conversations ADD COLUMN {name} {definition}")
                 if name == 'native_mode':
                     db.execute("UPDATE conversations SET native_mode=CASE WHEN turn_plan_only=1 THEN 'plan' ELSE (SELECT codex_mode FROM tasks WHERE id=task_id) END")
+        # Triggers also cover updates from older controllers until their idle upgrade.
+        message_fields = ('id', 'task_id', 'client_id', 'role', 'text', 'state', 'turn_id',
+                          'item_id', 'created_at', 'command', 'plan_only', 'dispatch_kind', 'accepted_at')
+        message_json = ','.join(f"'{key}',NEW.{key}" for key in message_fields)
+        for operation in ('INSERT', 'UPDATE'):
+            changed = ' WHEN ' + ' OR '.join(f'NEW.{key} IS NOT OLD.{key}' for key in message_fields) if operation == 'UPDATE' else ''
+            db.execute(f"""CREATE TRIGGER IF NOT EXISTS conversation_message_{operation.lower()}_event
+                AFTER {operation} ON conversation_messages{changed} BEGIN
+                INSERT INTO conversation_events(task_id,payload,created_at)
+                VALUES(NEW.task_id,json_object('type','message','message',json_object({message_json})),
+                       CAST(strftime('%s','now') AS INTEGER)); END""")
+        db.execute("""CREATE TRIGGER IF NOT EXISTS conversation_state_event
+            AFTER UPDATE OF state,runtime_state,turn_id,error,native_mode,goal_json,
+                            pending_settings_json,applied_settings_json,turn_plan_only ON conversations
+            BEGIN INSERT INTO conversation_events(task_id,payload,created_at)
+            VALUES(NEW.task_id,'{"type":"invalidate"}',CAST(strftime('%s','now') AS INTEGER)); END""")
+        db.execute('CREATE INDEX IF NOT EXISTS conversation_requests_task_state ON conversation_requests(task_id,state)')
         if "cwd" not in {row["name"] for row in db.execute("PRAGMA table_info(schedules)")}:
             db.execute("ALTER TABLE schedules ADD COLUMN cwd TEXT")
             db.execute("""UPDATE schedules SET cwd=(SELECT cwd FROM ai_presets WHERE id=schedules.preset_id)
@@ -336,7 +353,11 @@ TASK_REVIEW_SELECT = """SELECT tasks.*,
                      AND state IN ('queued','submitting'))
     ) AS human_approved,
     EXISTS (SELECT 1 FROM conversation_messages WHERE task_id=tasks.id AND state IN ('queued','submitting'))
-    AS pending_input FROM tasks"""
+    AS pending_input,
+    (SELECT COUNT(*) FROM conversation_requests WHERE task_id=tasks.id AND state='pending') AS pending_request_count,
+    (SELECT COUNT(*) FROM conversation_requests WHERE task_id=tasks.id AND state='uncertain') AS uncertain_request_count,
+    (SELECT COUNT(*) FROM conversation_messages WHERE task_id=tasks.id AND state='uncertain') AS uncertain_message_count
+    FROM tasks"""
 
 
 def approve_task(task_id):
@@ -975,10 +996,25 @@ def conversation_item(task_id, thread_id, turn_id, item, *, delta=None, field='t
         conversation_event(conn, task_id, event_payload)
 
 
+def conversation_message_update(conn, message_id, state, *, turn_id=None, dispatch_kind=None):
+    """Persist delivery evidence; the trigger publishes the same committed projection."""
+    conn.execute("""UPDATE conversation_messages SET state=?,turn_id=COALESCE(?,turn_id),
+                    dispatch_kind=COALESCE(?,dispatch_kind),
+                    accepted_at=CASE WHEN ?='submitted' THEN COALESCE(accepted_at,?) ELSE accepted_at END
+                    WHERE id=?""", (state, turn_id, dispatch_kind, state, now(), message_id))
+
+
+def conversation_projection(current):
+    return {**dict(current), 'goal': json.loads(current['goal_json'] or 'null'),
+            'pending_settings': json.loads(current['pending_settings_json'] or 'null'),
+            'applied_settings': json.loads(current['applied_settings_json'] or 'null')}
+
+
 def conversation_snapshot(task_id):
     """One SQLite read snapshot: the event cursor cannot skip a concurrent delta."""
     with connect() as conn:
         conn.execute('BEGIN')
+        current = conn.execute('SELECT * FROM conversations WHERE task_id=?', (task_id,)).fetchone()
         cursor = conn.execute('SELECT COALESCE(MAX(id),0) FROM conversation_events WHERE task_id=?',
                               (task_id,)).fetchone()[0]
         items = [dict(row) for row in conn.execute('SELECT * FROM conversation_items WHERE task_id=? ORDER BY id', (task_id,))]
@@ -991,7 +1027,7 @@ def conversation_snapshot(task_id):
         # Answers can contain secrets; never return the persisted response to the browser.
         for key in ('response', 'response_hash', 'connection_id', 'rpc_id'):
             request.pop(key, None)
-    return {'cursor': cursor, 'items': items, 'requests': requests, 'messages': messages}
+    return {**(conversation_projection(current) if current else {}), 'cursor': cursor, 'items': items, 'requests': requests, 'messages': messages}
 
 
 def conversation_stream_state(task_id):
@@ -1003,11 +1039,9 @@ def conversation_stream_state(task_id):
             raise KeyError(task_id)
         messages = [dict(row) for row in conn.execute(
             'SELECT * FROM conversation_messages WHERE task_id=? ORDER BY id', (task_id,))]
-    return {'type': 'state', 'state': current['state'], 'runtime_state': current['runtime_state'],
-            'native_mode': current['native_mode'], 'turn_id': current['turn_id'], 'error': current['error'],
-            'goal': json.loads(current['goal_json'] or 'null'), 'messages': messages,
-            'pending_settings': json.loads(current['pending_settings_json'] or 'null'),
-            'applied_settings': json.loads(current['applied_settings_json'] or 'null')}
+        cursor = conn.execute('SELECT COALESCE(MAX(id),0) FROM conversation_events WHERE task_id=?',
+                              (task_id,)).fetchone()[0]
+    return {**conversation_projection(current), 'type': 'state', 'cursor': cursor, 'messages': messages}
 
 
 def conversation_replay(task_id, after, limit=200):
@@ -1029,7 +1063,9 @@ def conversation_request_update(conn, request_id, state, *, clear_response=False
 def expire_conversation_requests(task_id, *, connection_id=None, turn_id=None, rpc_id=None, state='expired'):
     with connect() as conn:
         conn.execute('BEGIN IMMEDIATE')
-        for request in conn.execute("SELECT * FROM conversation_requests WHERE task_id=? AND state IN ('pending','answered','sending','sent')", (task_id,)).fetchall():
+        for request in conn.execute("SELECT * FROM conversation_requests WHERE task_id=? AND state IN ('pending','answered','sending','sent','uncertain')", (task_id,)).fetchall():
+            if request['state'] == 'uncertain' and state != 'resolved':
+                continue
             if connection_id is not None and request['connection_id'] != connection_id:
                 continue
             if turn_id is not None and json.loads(request['params']).get('turnId') != turn_id:
@@ -1052,7 +1088,7 @@ def answer_conversation_request(task_id, request_id, result):
             raise KeyError(request_id)
         if request['state'] != 'pending':
             if request['state'] in {'answered', 'sending', 'sent', 'resolved'} and request['response_hash'] == response_hash:
-                return {'state': request['state']}
+                return {'state': request['state'], 'cursor': conn.execute('SELECT COALESCE(MAX(id),0) FROM conversation_events WHERE task_id=?', (task_id,)).fetchone()[0]}
             raise ValueError('此提問已回答或失效，請更新對話')
         current = conn.execute('SELECT state,runtime_state FROM conversations WHERE task_id=?', (task_id,)).fetchone()
         if current['state'] != 'open' or current['runtime_state'] in {'interrupt_requested', 'stopped'}:
@@ -1087,7 +1123,8 @@ def answer_conversation_request(task_id, request_id, result):
         conn.execute('UPDATE conversation_requests SET response=?,response_hash=? WHERE id=?',
                      (json.dumps(result, ensure_ascii=False), response_hash, request_id))
         conversation_request_update(conn, request_id, 'answered')
-    return {'state': 'answered'}
+        cursor = conn.execute('SELECT COALESCE(MAX(id),0) FROM conversation_events WHERE task_id=?', (task_id,)).fetchone()[0]
+    return {'state': 'answered', 'cursor': cursor}
 
 
 def validate_elicitation(schema, content):
@@ -1156,13 +1193,20 @@ def answered_conversation_requests(task_id, connection_id):
 
 def claim_conversation_answer(request_id):
     with connect() as conn:
-        return bool(conn.execute("UPDATE conversation_requests SET state='sending' WHERE id=? AND state='answered'",
-                                 (request_id,)).rowcount)
+        conn.execute('BEGIN IMMEDIATE')
+        request = conn.execute('SELECT state FROM conversation_requests WHERE id=?', (request_id,)).fetchone()
+        if not request or request['state'] != 'answered':
+            return False
+        conversation_request_update(conn, request_id, 'sending')
+        return True
 
 
 def finish_conversation_answer(request_id, state):
     with connect() as conn:
-        conversation_request_update(conn, request_id, state, clear_response=True)
+        conn.execute('BEGIN IMMEDIATE')
+        request = conn.execute('SELECT state FROM conversation_requests WHERE id=?', (request_id,)).fetchone()
+        if request and request['state'] == 'sending':
+            conversation_request_update(conn, request_id, state, clear_response=True)
 
 
 def reject_conversation_settings(task_id, original, error):
