@@ -95,7 +95,7 @@
                 </section>
                 <section id="composerPanel" class="card section-card content-block wide">
                   <h2 id="messageTitle">補充要求</h2><p id="messageHelp" class="muted">對目前任務提供後續指示。</p>
-                  <form id="commentForm"><label for="comment">訊息</label><textarea id="comment" class="comment-area" placeholder="詢問 Codex，或描述接下來的工作…" rows="2"></textarea><div class="composer-toolbar"><div id="chatControls" class="chat-only"><select id="chatMode" aria-label="Codex 模式"><option value="direct">Direct</option><option value="plan">Plan</option><option value="goal">Goal</option></select><select id="chatModel" aria-label="Codex 模型"><option value="">目前模型</option></select><select id="chatEffort" aria-label="推理強度"><option value="">預設推理</option></select></div><div class="form-actions"><button id="chatStop" class="secondary chat-only" type="button" hidden aria-label="停止目前回合">■ 停止</button><button id="chatSend" class="primary" type="submit" aria-label="送出訊息">↑ <span>送出</span></button></div></div><p id="chatSettingsState" class="chat-only" role="status"></p></form>
+                  <form id="commentForm"><label for="comment">訊息</label><textarea id="comment" class="comment-area" placeholder="詢問 Codex，或描述接下來的工作…" rows="2"></textarea><div class="composer-toolbar"><div id="chatControls" class="chat-only"><select id="chatMode" aria-label="Codex 模式"><option value="direct">Direct</option><option value="plan">Plan</option><option value="goal">Goal</option></select><select id="chatModel" aria-label="Codex 模型"><option value="">目前模型</option></select><select id="chatEffort" aria-label="推理強度"><option value="">預設推理</option></select></div><div class="form-actions"><button id="chatStop" class="secondary chat-only" type="button" hidden aria-label="停止目前回合">■ 停止</button><button id="chatSend" class="primary" type="submit" aria-label="送出訊息">↑ <span>送出</span></button></div></div><p id="chatSettingsState" class="chat-only" role="status"></p><button id="chatRetrySettings" class="text-button" type="button" hidden>重試保存設定</button><p id="chatSendState" role="status"></p></form>
                   <p class="composer-footnote chat-only">Enter 送出 · Shift + Enter 換行</p>
                 </section>
               </div>
@@ -1153,12 +1153,14 @@ function renderEvent(event){
   if(raw){const details=document.createElement('details'),summary=document.createElement('summary'),pre=document.createElement('pre');summary.textContent='查看原始資料';pre.textContent=raw;details.append(summary,pre);row.append(details)}
   return row;
 }
-let conversationTask=false,pendingMessage=null,detailReturnView="tasks";
+let conversationTask=false,detailReturnView="tasks";
+const pendingMessages=new Map();
 $("mobileDetailBack").onclick=()=>setView(detailReturnView);
 async function show(id,reset=true){
+  if(!reset&&selected!==id)return;
   const generation=++detailGeneration;
   try{
-    if(reset){detailReturnView=$("historyView").hidden?"tasks":"history";$("mobileDetailBack").textContent=detailReturnView==="history"?"← 返回專案歷史":"← 返回工作控制台";selected=id;lastEvent=0;observedEvents=[];$('events').replaceChildren();$('technicalEvents').replaceChildren();delete $('events').dataset.empty;setView('detail');closeHistory()}
+    if(reset){detailReturnView=$("historyView").hidden?"tasks":"history";$("mobileDetailBack").textContent=detailReturnView==="history"?"← 返回專案歷史":"← 返回工作控制台";selected=id;ChatUI.loading();lastEvent=0;observedEvents=[];$('events').replaceChildren();$('technicalEvents').replaceChildren();delete $('events').dataset.empty;setView('detail');closeHistory()}
     const t=await api('/tasks/'+id);
     if(selected!==id||generation!==detailGeneration)return;
     $('emptyState').hidden=true;$('detailContent').hidden=false;
@@ -1243,13 +1245,14 @@ async function show(id,reset=true){
 }
 $('showTools').onclick=async()=>{try{const list=await api('/tools');$('toolsInventory').hidden=false;$('toolsInventory').replaceChildren();for(const item of list){const details=document.createElement('details'),title=document.createElement('summary'),pre=document.createElement('pre');title.textContent=item.machine+' · '+dateText(item.checked_at);pre.textContent=item.markdown;details.append(title,pre);$('toolsInventory').append(details)}}catch(e){msg(e)}};
 $('loginForm').onsubmit=async e=>{e.preventDefault();try{await api('/login','POST',{username:$('username').value,password:$('password').value});$('login').style.display='none';$('app').classList.add('ready');$('password').value='';await enableExternalRecords(await api('/me'));refresh().then(loadPresets).then(()=>{if(!$('externalView').hidden)return ExternalRecords.load();if(!$('projectsView').hidden)return loadProjects();if(!$('schedulesView').hidden)return loadSchedules();if(!$('settingsView').hidden)return loadSettings()}).catch(msg);quota();loadCodexCatalog()}catch(x){alert(x)}};
-$('commentForm').onsubmit=async e=>{
-  e.preventDefault();if(!selected)return;
-  const id=selected,text=$('comment').value;if(!text.trim())return;
+$('commentForm').onsubmit=async (e,submission)=>{
+  e.preventDefault();if(!submission)return;
+  const {id,text,interactive}=submission;if(!text.trim())return;
+  const command=/^\/[A-Za-z][A-Za-z0-9_-]*(?=\s|$)/.test(text)||text==='/';
   try{
-    const command=/^\/[A-Za-z][A-Za-z0-9_-]*(?=\s|$)/.test(text)||text==='/';
-    if(command||conversationTask){
-      if(!pendingMessage||pendingMessage.task!==id||pendingMessage.text!==text)pendingMessage={task:id,text,client_id:crypto.randomUUID()};
+    if(command||interactive){
+      let pendingMessage=pendingMessages.get(id);
+      if(!pendingMessage||pendingMessage.text!==text){pendingMessage={text,client_id:crypto.randomUUID()};pendingMessages.set(id,pendingMessage)}
       let confirmed=false;
       if(command){
         const name=text.match(/^\/([^\s]+)/)?.[1].toLowerCase();
@@ -1258,12 +1261,13 @@ $('commentForm').onsubmit=async e=>{
         if(descriptor?.requires_confirmation){if(!confirm('/'+descriptor.name+'：'+descriptor.description))return;confirmed=true}
       }
       const result=await api('/tasks/'+id+(command?'/commands':'/messages'),'POST',{text,client_id:pendingMessage.client_id,...(command?{confirmed}:{})});
-      if(command)slashInputs.comment.feedback.textContent=result.message||(result.plan_only?'/plan 已加入佇列，將切換 Codex 原生 Plan 模式。':`指令已處理：/${result.command||text.slice(1).split(/\s/)[0]}`);
-      pendingMessage=null;
+      if(command&&selected===id)slashInputs.comment.feedback.textContent=result.message||(result.plan_only?'/plan 已加入佇列，將切換 Codex 原生 Plan 模式。':`指令已處理：/${result.command||text.slice(1).split(/\s/)[0]}`);
+      if(pendingMessages.get(id)===pendingMessage)pendingMessages.delete(id);
     }else await api('/tasks/'+id+'/comments','POST',{text});
-    if(selected===id&&$('comment').value===text){$('comment').value='';ChatUI.resizeComposer()}
+    ChatUI.submitted(id,text,command?'指令已處理。':'Manager 已收到，後續送達狀態請看對話。');
+    if(selected!==id||$('detailView').hidden)return;
     slashInputs.comment.close();$('conversationMessages').dataset.followLatest='true';await show(id,false);
-  }catch(x){msg(x)}
+  }catch(x){ChatUI.submissionFailed(id,x,command||interactive)}
 };
 const slashInputs={};
 function attachSlashMenu(inputId,context){

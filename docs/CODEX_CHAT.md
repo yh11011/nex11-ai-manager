@@ -63,3 +63,13 @@ npm install --prefix /home/ubuntu/.local/share/ai-manager/codex-0.159.2 --no-aud
 ```
 
 安裝後先以 `AI_MANAGER_CODEX_BIN=/home/ubuntu/.local/share/ai-manager/codex-0.159.2/node_modules/.bin/codex .venv/bin/python tests/chat_runtime_smoke.py --live` 驗證隔離工作目錄的追加訊息、控制器重連及 Plan 提問回答，再依既有服務部署流程設定同名環境變數。全域 CLI 與一般批次任務不切換版本。
+
+## 傳送前的設定確認與任務草稿
+
+設定保存失敗時阻止訊息送出，保留選擇與原文並提供「重試保存設定」；保存成功後仍由使用者送出，不自動執行先前被擋住的訊息。等待設定時鎖定按送出當下的文字，後續輸入不會被混入該次要求或被較慢的成功回應清掉。
+
+草稿、設定保存佇列、送出狀態與訊息重試編號依任務區隔；切換任務載入期間停用舊輸入框，避免對著舊畫面送到新任務。等待設定期間離開頁面會保留草稿並取消尚未發出的送出；已發出的請求仍等待回應，但不干擾另一個任務的文字或詳情載入。相同任務、相同文字的失敗重試沿用 client_id。
+
+以上草稿與尚未確認的送出編號只留在目前頁面的記憶體，切換任務可保留，整頁重新整理或關閉頁面不保留。已被 Manager 接收的訊息仍由後端持久保存。沒有將輸入內容寫入 localStorage。
+
+驗證：`NODE_PATH=/home/ubuntu/nex11/word/node_modules node tests/chat_submission_smoke.cjs`，隔離模擬設定失敗、慢速保存／傳送、跨任務切換與重試；不寫正式任務。可設定 `AI_MANAGER_SMOKE_ORIGIN=https://nex11.me` 驗證公開版靜態介面，API 仍全部攔截模擬。

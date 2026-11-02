@@ -149,3 +149,6 @@ input,select,textarea{font-size:.86rem;border-radius:8px}
 .task-attention{display:block;font-size:.72rem;color:var(--danger);white-space:normal}
 .request-status summary{cursor:pointer;font-weight:600}.request-status strong{display:block;margin-bottom:8px}
 @media(max-width:650px){#chatAttention{margin:4px 12px;padding:8px;flex-wrap:wrap}.chat-message.user{max-width:95%}}
+
+#chatSendState{font-size:.73rem;color:var(--muted);margin:5px 4px 0;overflow-wrap:anywhere}
+#chatSendState:empty{display:none}#chatRetrySettings{font-size:.73rem;margin:3px 4px}
