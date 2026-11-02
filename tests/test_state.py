@@ -17,6 +17,54 @@ import server
 
 
 class TaskStateTests(unittest.TestCase):
+    def test_task_list_index_upgrade_preserves_results_and_reduces_work(self):
+        with db.connect() as conn:
+            # Model an existing database before these indexes were introduced.
+            for name in ('tasks_created', 'events_task_kind', 'conversation_messages_task_state'):
+                conn.execute(f'DROP INDEX {name}')
+            for i in range(12):
+                task_id = f'index-test-{i}'
+                conn.execute("""INSERT INTO tasks(id,title,prompt,machine,provider,cwd,status,error,created_at,updated_at)
+                    VALUES(?, 'Index regression', 'Inspect', 'vps', 'codex', ?, ?, ?, ?, ?)""",
+                    (task_id, self.temp.name, 'queued' if i == 0 else 'waiting_input',
+                     'Failed' if i == 1 else None, i, i))
+                conn.executemany("INSERT INTO events(task_id,kind,message,created_at) VALUES(?,?, '', 1)",
+                    [(task_id, 'finished'), (task_id, 'approved')] + [(task_id, 'heartbeat')] * 300)
+                conn.executemany("""INSERT INTO conversation_messages(task_id,client_id,text,state,created_at)
+                    VALUES(?,?, '', 'received', 1)""", [(task_id, str(j)) for j in range(30)])
+                if i in (2, 3):
+                    conn.execute("""INSERT INTO conversation_messages(task_id,client_id,text,state,created_at)
+                        VALUES(?, 'pending', '', ?, 1)""", (task_id, 'queued' if i == 2 else 'submitting'))
+                if i == 4:
+                    conn.execute("INSERT INTO events(task_id,kind,message,created_at) VALUES(?, 'comment', '', 1)", (task_id,))
+
+        query = db.TASK_REVIEW_SELECT + ' ORDER BY created_at DESC LIMIT 200'
+
+        def measured_query():
+            steps = 0
+
+            def progress():
+                nonlocal steps
+                steps += 1
+                return 0
+
+            with db.connect() as conn:
+                conn.set_progress_handler(progress, 1)
+                rows = [dict(row) for row in conn.execute(query)]
+                conn.set_progress_handler(None, 0)
+            return rows, steps
+
+        before, before_steps = measured_query()
+        db.init()
+        db.init()  # Startup migrations remain safe to repeat.
+        after, after_steps = measured_query()
+        self.assertEqual(after, before)
+        self.assertEqual([row['id'] for row in after if row['human_approved']],
+                         [f'index-test-{i}' for i in range(11, 4, -1)])
+        self.assertEqual([row['id'] for row in after if row['pending_input']],
+                         ['index-test-3', 'index-test-2'])
+        self.assertLess(after_steps, before_steps // 5)
+
     def test_api_native_modes_and_preset_creation(self):
         body = {'title': 'Native test', 'prompt': 'Inspect', 'machine': 'vps', 'provider': 'codex',
                 'cwd': self.temp.name, 'backup': False}

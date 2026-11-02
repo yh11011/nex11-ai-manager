@@ -105,6 +105,7 @@ def init():
           turn_id TEXT, item_id TEXT, created_at INTEGER NOT NULL,
           UNIQUE(task_id,client_id)
         );
+        CREATE INDEX IF NOT EXISTS conversation_messages_task_state ON conversation_messages(task_id,state);
         CREATE TABLE IF NOT EXISTS conversation_items (
           id INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT NOT NULL,
           thread_id TEXT NOT NULL, turn_id TEXT, item_id TEXT NOT NULL,
@@ -151,6 +152,7 @@ def init():
           FOREIGN KEY(task_id) REFERENCES tasks(id)
         );
         CREATE INDEX IF NOT EXISTS events_task ON events(task_id,id);
+        CREATE INDEX IF NOT EXISTS events_task_kind ON events(task_id,kind,id);
         CREATE TABLE IF NOT EXISTS machines (
           name TEXT PRIMARY KEY, token_hash TEXT NOT NULL,
           last_seen INTEGER, disabled INTEGER NOT NULL DEFAULT 0
@@ -259,6 +261,8 @@ def init():
             if name not in project_columns:
                 db.execute(f"ALTER TABLE projects ADD COLUMN {name} {definition}")
         columns = {row["name"] for row in db.execute("PRAGMA table_info(tasks)")}
+        if 'created_at' in columns:
+            db.execute('CREATE INDEX IF NOT EXISTS tasks_created ON tasks(created_at)')
         for name in ("codex_model", "codex_effort", "agy_model", "agy_effort", "plan_only"):
             if name not in columns:
                 db.execute(f"ALTER TABLE tasks ADD COLUMN {name} {'INTEGER NOT NULL DEFAULT 0' if name == 'plan_only' else 'TEXT'}")
