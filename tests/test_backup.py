@@ -15,6 +15,12 @@ class BackupTests(unittest.TestCase):
             source.mkdir()
             (source / "readme.md").write_text("before")
             (source / ".env").write_text("SECRET=hidden")
+            (source / "local.properties").write_text("sdk.dir=/Users/dev/Android/Sdk")
+            (source / "release.keystore").write_bytes(b"keystore")
+            (source / "release.jks").write_bytes(b"jks")
+            build_dir = source / "android" / "app" / "build"
+            build_dir.mkdir(parents=True)
+            (build_dir / "app-debug.apk").write_bytes(b"PK\x03\x04apk")
             (source / "key.txt").write_text("-----BEGIN PRIVATE KEY-----\nsecret")
             (source / "big.bin").write_bytes(b"x" * 100)
             original_command = backup.command
@@ -35,6 +41,10 @@ class BackupTests(unittest.TestCase):
                 self.assertEqual(url, "https://github.com/example/private")
                 self.assertEqual(count, 2)
                 self.assertIn(".env", skipped)
+                self.assertIn("local.properties", skipped)
+                self.assertIn("release.keystore", skipped)
+                self.assertIn("release.jks", skipped)
+                self.assertFalse((root / "data" / "snapshots" / "task1" / "files" / "android" / "app" / "build").exists())
                 self.assertIn("key.txt", skipped)
                 (source / "readme.md").write_text("after")
                 backup.snapshot("task1", str(source), "after")

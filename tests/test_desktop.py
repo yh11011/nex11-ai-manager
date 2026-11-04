@@ -349,6 +349,37 @@ class DesktopTests(unittest.TestCase):
                 command = cli_paths.resolve(['codex','exec','-C','folder & name','-'])
         self.assertEqual(command, ['node.exe',str(entry),'exec','-C','folder & name','-'])
 
+    def test_mobile_release_and_apk_download_requires_owner_auth(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('publish_mobile', Path(__file__).resolve().parents[1] / 'deploy' / 'publish-mobile.py')
+        publish_mobile = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(publish_mobile)
+
+        unauth = TestClient(server.app)
+        self.assertEqual(unauth.get('/ai/api/mobile/release').status_code, 401)
+        self.assertEqual(unauth.get('/ai/api/mobile/apk').status_code, 401)
+
+        self.assertEqual(self.client.get('/ai/api/mobile/release').json(), {'available': False})
+        self.assertEqual(self.client.get('/ai/api/mobile/apk').status_code, 503)
+
+        apk_path = Path(self.temp.name) / 'test.apk'
+        apk_bytes = b'PK\x03\x04fake-apk-payload'
+        apk_path.write_bytes(apk_bytes)
+        commit = 'a' * 40
+        meta = publish_mobile.publish(apk_path, commit, '1.2.0')
+        self.assertEqual(meta['commit'], commit)
+        self.assertEqual(meta['version_name'], '1.2.0')
+
+        rel = self.client.get('/ai/api/mobile/release').json()
+        self.assertTrue(rel['available'])
+        self.assertEqual(rel['sha256'], hashlib.sha256(apk_bytes).hexdigest())
+
+        dl = self.client.get('/ai/api/mobile/apk')
+        self.assertEqual(dl.status_code, 200)
+        self.assertEqual(dl.content, apk_bytes)
+        self.assertEqual(dl.headers['X-App-Commit'], commit)
+        self.assertEqual(dl.headers['X-Checksum-SHA256'], meta['sha256'])
+
 
 if __name__ == '__main__':
     unittest.main()

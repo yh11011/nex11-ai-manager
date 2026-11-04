@@ -1,0 +1,3 @@
+-keep class me.nex11.aimanager.data.** { *; }
+-dontwarn okhttp3.**
+-dontwarn okio.**

@@ -21,6 +21,7 @@
 | VPS CLI 執行、tmux 並行與 SSH 診斷 | `runner.py`、`terminals.py` | `scheduler.py`、`db.py`、`static/index.html` | tests/test_runner.py、tests/test_parallel.py、tests/parallel_smoke.py --live |
 | 同專案並行隔離與任務分支 | `workspaces.py` | `db.py`、`conversations.py`、`backup.py` | tests/test_parallel.py、tests/parallel_smoke.py --live |
 | Windows 桌面版與跨機器步驟 | `desktop/`、`desktop_api.py` | `desktop_worker.py`、`desktop_dispatch.py`、`db.py`、`docs/DESKTOP.md` | tests/test_desktop.py、desktop/npm test、Windows CI smoke |
+| Android 原生手機版 | `android/`、`desktop_api.py` | `deploy/publish-mobile.py`、`static/index.html`、`backup.py`、`docs/MOBILE.md` | tests/test_desktop.py、tests/test_backup.py、android/gradlew testDebugUnitTest assembleDebug |
 | 工具 Markdown 清單 | `tool_inventory.py` | `scheduler.py`、`desktop_worker.py`、`TOOLS.notes.md`（data／本機執行資料） | tests/test_desktop.py |
 | Windows 代理 | `agent.py` | `deploy/install-windows.ps1`、`tests/test_runner.py` | tests/test_runner.py |
 | 工作備份 | `backup.py` | `tests/test_backup.py` | tests/test_backup.py |
@@ -39,6 +40,7 @@
 
 每輪修改後核對並新增一筆，最多 20 筆，最新在前；純討論與唯讀查詢不新增。
 
+- 2026-11-04：新增 Android 原生手機版（android/）、APK 發布腳本 deploy/publish-mobile.py、/ai/api/mobile/* 認證下載路由與備份排除規則，補齊單元與回歸測試。
 - 2026-11-04：修正歷史任務搜尋未涵蓋顯示標題，保留完整標題與內容搜尋；新增瀏覽器回歸驗證，路徑與職責不變。
 - 2026-11-02：模型切換改以 Codex 實際設定確認，新增下回合／立即接續與可保存預設；右側新增 Skills 讀取證據，新增 conversation_skills.py 及真實模型切換驗證。
 - 2026-11-02：修正設定保存失敗仍送出、跨任務草稿混用與慢速回應干擾；新增 tests/chat_submission_smoke.cjs 驗證傳送前設定確認、文字快照及重試編號保留。
@@ -58,4 +60,3 @@
 - 2026-10-05：派工驗收後指引改為明確設定 600 秒並背景啟動，主對話預算 900 秒；紀錄工具補充更新必傳 project_id 的說明與回傳欄位，路徑與職責無變動。
 - 2026-10-05：新增 OpenClaw 專案管理派工指引與 stdio MCP 紀錄橋接，只建立／更新既有專案草稿、不觸發執行器，加入隔離回歸測試。
 - 2026-10-02：所有頁面統一 Codex 桌面風格；一般／桌面任務共用紀錄、輸入框與資訊側欄，static/chat.js 新增既有任務呈現，既有 API 與執行流程不變。
-- 2026-10-01：記錄使用者桌面指派偏好：使用 MCP 建立指定本機機器與 cwd 的一般任務，由桌面端自行領取；不以監督父任務／直接資料庫操作替代，路徑與職責無變動。

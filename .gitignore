@@ -2,10 +2,16 @@
 __pycache__/
 .pytest_cache/
 data/
+!android/**/data/
+!android/**/data/**
 *.pyc
 
 desktop/node_modules/
 desktop/out/
 desktop/worker/
+android/.gradle/
+android/local.properties
+*.keystore
+*.jks
 build/
 *.spec

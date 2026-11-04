@@ -145,6 +145,32 @@ def register_routes(app, owner, machine_auth):
         return FileResponse(path, filename='AI-Manager-Setup.exe', media_type='application/octet-stream',
                             headers={'Cache-Control': 'private, no-store', 'X-Installer-Commit': release['commit'], 'X-Checksum-SHA256': release['sha256']})
 
+    @app.get('/ai/api/mobile/release')
+    def mobile_release(_=Depends(owner)):
+        root = db.DATA_DIR / 'mobile-release'
+        metadata = root / 'release.json'
+        path = root / 'AI-Manager.apk'
+        if not metadata.is_file() or not path.is_file():
+            return {'available': False}
+        import json
+        release = json.loads(metadata.read_text())
+        return {'available': True, **release}
+
+    @app.get('/ai/api/mobile/apk')
+    def mobile_apk(_=Depends(owner)):
+        root = db.DATA_DIR / 'mobile-release'
+        metadata = root / 'release.json'
+        if not metadata.is_file():
+            raise HTTPException(503, 'Android APK is still being built')
+        import json
+        release = json.loads(metadata.read_text())
+        path = root / 'AI-Manager.apk'
+        if not path.is_file():
+            raise HTTPException(503, 'Android APK unavailable')
+        return FileResponse(path, filename='AI-Manager.apk', media_type='application/vnd.android.package-archive',
+                            headers={'Cache-Control': 'private, no-store', 'X-App-Commit': release['commit'],
+                                     'X-Checksum-SHA256': release['sha256']})
+
     @app.post('/ai/api/desktop/register')
     def register(body: Registration, _=Depends(owner)):
         try:
