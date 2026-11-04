@@ -124,6 +124,17 @@ class WorkbenchTests(unittest.TestCase):
         controller.rpc.call.assert_called_once_with('thread/goal/set', {'threadId': 'native-thread', 'status': 'paused'})
         self.assertEqual(json.loads(conversations.row(self.coordinator)['goal_json'])['status'], 'paused')
 
+    def test_completed_workbench_allows_coordinator_final_summary(self):
+        self.decision()
+        self.finish()
+        self.decision('complete')
+        controller = conversations.Controller(self.coordinator)
+        controller.rpc = mock.Mock()
+        conversations.set_state(self.coordinator, state='open', runtime_state='running', turn_id='summary')
+        controller.dispatch()
+        self.assertEqual(conversations.row(self.coordinator)['runtime_state'], 'running')
+        controller.rpc.call.assert_not_called()
+
     def test_handoff_rejects_old_stage_input_and_preserves_user_intervention(self):
         stage = self.decision()
         conversations.enqueue(stage['task_id'], 'Also check edge case', 'user-1')

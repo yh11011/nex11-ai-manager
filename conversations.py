@@ -673,7 +673,7 @@ class Controller:
             if goal and goal.get('status') == 'active':
                 result = self.rpc.call('thread/goal/set', {'threadId': self.task['thread_codex'], 'status': 'paused'})
                 self.save_goal(result.get('goal'))
-            if current['runtime_state'] == 'running' and current['turn_id']:
+            if membership['state'] != 'active' and current['runtime_state'] == 'running' and current['turn_id']:
                 set_state(self.task_id, runtime_state='interrupt_requested')
             return
         task_id = self.task_id
