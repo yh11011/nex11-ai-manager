@@ -1080,7 +1080,7 @@ function scheduleHistoryClose(){clearTimeout(historyTimer);if(!historyPinned)his
 function fillHistoryItems(query=''){
   const list=$('historyItems');list.replaceChildren();
   const tasks=historyGroups.get(historyKey)?.tasks||[];
-  for(const t of tasks.filter(t=>(t.title+' '+(t.prompt||'')).toLocaleLowerCase().includes(query.toLocaleLowerCase()))){
+  for(const t of tasks.filter(t=>[t.display_title,t.title,t.prompt].filter(Boolean).join(' ').toLocaleLowerCase().includes(query.toLocaleLowerCase()))){
     const b=document.createElement('button');b.type='button';b.className='task'+(selected===t.id?' active':'');b.dataset.id=t.id;b.title=t.title;
     const title=document.createElement('span');title.className='task-title';title.textContent=shortTitle(t);
     const sub=document.createElement('span');sub.className='task-sub';sub.textContent=`${statusLabels[t.status]||t.status} · ${dateText(t.updated_at)}`;

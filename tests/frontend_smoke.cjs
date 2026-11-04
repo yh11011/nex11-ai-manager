@@ -116,6 +116,9 @@ function expect(locator){
  const demo=projects.filter({hasText:'demo'});await demo.click();
  await page.locator('#historySearch').fill('所有歷史工作');await expect(page.locator('#historyItems')).toContainText('強化任務總覽');
  if(await page.locator('#historyItems button').count()!==1)throw Error('full title search failed');
+ await page.locator('#historySearch').fill('強化任務總覽');
+ await expect(page.locator('#historyItems')).toContainText('強化任務總覽');
+ if(await page.locator('#historyItems button').count()!==1)throw Error('display title search failed');
  await page.keyboard.press('Escape');
  await page.screenshot({path:'/tmp/ai-manager-dashboard-desktop.png',fullPage:true});
  await page.locator('#navCreate').click();await page.locator('#chooseTask').click();
