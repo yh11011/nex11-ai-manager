@@ -123,7 +123,8 @@ const ChatUI=(()=>{
   }
   function renderComposer(){
     if(!task)return;
-    const closed=task.interactive&&['closing','closed'].includes(state?.state);
+    const workbenchClosed=task.workbench&&(task.workbench.state!=='active'||task.workbench.project_status==='complete'||task.id!==task.workbench.coordinator_task_id&&!task.workbench.stages.some(s=>s.task_id===task.id&&s.state==='running'));
+    const closed=workbenchClosed||task.interactive&&['closing','closed'].includes(state?.state);
     const loading=selected!==task.id;
     byId('comment').disabled=!!closed||loading;byId('chatSend').disabled=!!closed||loading||sendingTasks.has(task.id);
     for(const control of byId('chatControls').querySelectorAll('select'))control.disabled=!!closed||loading;
@@ -344,6 +345,7 @@ const ChatUI=(()=>{
       box.replaceChildren(messageNode({role:'user',text:task.prompt}));
       for(const event of events){
         if(event.kind==='comment')box.append(messageNode({role:'user',text:event.message}));
+        else if(event.kind.startsWith('acp_')){const detail=el('details',''),summary=el('summary','','Antigravity 工具／設定／進度');detail.append(summary,el('pre','',event.message));box.append(detail)}
         else if(['start','progress','finished','error','canceled','resume','approved'].includes(event.kind))box.append(renderEvent(event));
       }
       if(task.output)box.append(messageNode({role:'assistant',text:task.output}));

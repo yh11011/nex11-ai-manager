@@ -115,6 +115,7 @@ def enqueue(task_id, text, client_id, *, command=None, plan_only=None):
             if existing["text"] != text or existing['command'] != command or existing['plan_only'] != plan_only:
                 raise ValueError("Message ID already used for different text")
             return dict(existing)
+        db.assert_workbench_input(conn, task_id)
         conversation = conn.execute("SELECT state FROM conversations WHERE task_id=?", (task_id,)).fetchone()
         if not conversation:
             raise KeyError(task_id)
@@ -122,6 +123,10 @@ def enqueue(task_id, text, client_id, *, command=None, plan_only=None):
             raise ValueError("Conversation is closed")
         cursor = conn.execute("INSERT INTO conversation_messages(task_id,client_id,text,command,plan_only,created_at) VALUES (?,?,?,?,?,?)",
                               (task_id, client_id, text, command, int(plan_only) if plan_only is not None else None, db.now()))
+        stage = conn.execute('SELECT project_id FROM project_stages WHERE task_id=?', (task_id,)).fetchone()
+        if stage and conn.execute('SELECT 1 FROM workbenches WHERE project_id=?', (stage['project_id'],)).fetchone():
+            conn.execute('INSERT INTO project_decisions(project_id,action,actor,note,created_at) VALUES(?,?,?,?,?)',
+                         (stage['project_id'], 'user_input', 'user', text, db.now()))
         conn.execute("INSERT INTO events(task_id,kind,message,created_at) VALUES(?,?,?,?)",
                      (task_id, "message_queued", "使用者追加新回合，等待 AI 處理", db.now()))
         return dict(conn.execute("SELECT * FROM conversation_messages WHERE id=?", (cursor.lastrowid,)).fetchone())
@@ -661,6 +666,16 @@ class Controller:
             start_terminal(task_id, self.task["thread_codex"])
 
     def dispatch(self):
+        membership = db.workbench_for_task(self.task_id)
+        if membership and (membership['state'] != 'active' or membership['project_status'] == 'complete'):
+            current = row(self.task_id)
+            goal = json.loads(current['goal_json'] or 'null')
+            if goal and goal.get('status') == 'active':
+                result = self.rpc.call('thread/goal/set', {'threadId': self.task['thread_codex'], 'status': 'paused'})
+                self.save_goal(result.get('goal'))
+            if current['runtime_state'] == 'running' and current['turn_id']:
+                set_state(self.task_id, runtime_state='interrupt_requested')
+            return
         task_id = self.task_id
         current = row(task_id)
         if current["pending_settings_json"] or current["settings_status"] in {"failed", "applying", "interrupting"}:
@@ -845,6 +860,11 @@ class Controller:
             set_state(task_id, runtime_state="idle", turn_id=None, error=error)
             db.event(task_id, "finished", "本回合完成，等待下一則訊息" if turn["status"] == "completed" else "本回合已中止或失敗，對話仍保留")
             release(task_id)
+            # A workbench stage completes after its interactive turn, not after
+            # the owner manually closes the conversation. Preserve its transcript.
+            membership = db.workbench_for_task(task_id)
+            if membership and membership['coordinator_task_id'] != task_id:
+                db.finish_workbench_turn(task_id, turn['status'] == 'completed', error)
         except Exception as exc:
             set_state(task_id, runtime_state="finalize_failed", error=str(exc))
             task_state(task_id, "paused", error=str(exc))

@@ -1,0 +1,8 @@
+#workbenchTaskBar {padding:12px 16px; border-bottom:1px solid var(--border); overflow-wrap:anywhere}
+#workbenchTaskBar > strong {display:block; margin-bottom:8px}
+#workbenchTaskBar > select {max-width:100%; margin-bottom:8px}
+#workbenchTaskBar > button, #workbenchProjectActions > button {margin:0 8px 8px 0}
+#workbenchTaskBar pre {white-space:pre-wrap; overflow-wrap:anywhere; max-height:260px; overflow:auto}
+#workbenchTaskBar form {display:grid; gap:12px}
+#workbenchTaskBar form label {display:grid; gap:6px}
+#workbenchTaskBar small {display:block}

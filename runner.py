@@ -140,6 +140,9 @@ def cli_command(provider: str, cwd: str, thread_id: str | None,
 
 def run_ai(task_id: str, provider: str, prompt: str, cwd: str, thread_id: str | None = None, *, conversation_review=False):
     settings = db.one("SELECT codex_model,codex_effort,agy_model,agy_effort,plan_only FROM tasks WHERE id=?", (task_id,))
+    if provider == 'agy' and db.workbench_for_task(task_id):
+        import antigravity
+        return antigravity.run(task_id, prompt, cwd, thread_id, settings)
     command = cli_command(provider, cwd, thread_id,
                           settings[f"{provider}_model"], settings[f"{provider}_effort"], plan_only=bool(settings["plan_only"]))
     if not shutil.which(command[0]):

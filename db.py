@@ -254,6 +254,21 @@ def init():
             WHERE kind='refresh' AND expires>? AND resource='https://nex11.me/ai/mcp'
             ORDER BY expires DESC""", (time.time(),))
         project_columns = {row["name"] for row in db.execute("PRAGMA table_info(projects)")}
+        db.execute("""CREATE TABLE IF NOT EXISTS workbenches (
+            project_id TEXT PRIMARY KEY REFERENCES projects(id),
+            coordinator_task_id TEXT UNIQUE NOT NULL REFERENCES tasks(id),
+            state TEXT NOT NULL DEFAULT 'active',
+            notified_version INTEGER NOT NULL DEFAULT 0)""")
+        db.execute("""CREATE TABLE IF NOT EXISTS workbench_inputs (
+            task_id TEXT NOT NULL REFERENCES tasks(id), client_id TEXT NOT NULL,
+            text TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'queued', created_at INTEGER NOT NULL,
+            PRIMARY KEY(task_id,client_id))""")
+        db.execute("""CREATE TABLE IF NOT EXISTS workbench_requests (
+            id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES tasks(id),
+            connection TEXT NOT NULL, method TEXT NOT NULL, params TEXT NOT NULL,
+            state TEXT NOT NULL DEFAULT 'pending', response TEXT, created_at INTEGER NOT NULL)""")
+        if 'terminal_task_id' not in {r['name'] for r in db.execute('PRAGMA table_info(workbenches)')}:
+            db.execute('ALTER TABLE workbenches ADD COLUMN terminal_task_id TEXT')
         for name, definition in (("workflow_mode", "TEXT NOT NULL DEFAULT 'legacy'"),
                                  ("version", "INTEGER NOT NULL DEFAULT 1"),
                                  ("coordination_json", "TEXT"), ("autonomous", "INTEGER NOT NULL DEFAULT 0"),
@@ -363,8 +378,10 @@ TASK_REVIEW_SELECT = """SELECT tasks.*,
     ) AS human_approved,
     EXISTS (SELECT 1 FROM conversation_messages WHERE task_id=tasks.id AND state IN ('queued','submitting'))
     AS pending_input,
-    (SELECT COUNT(*) FROM conversation_requests WHERE task_id=tasks.id AND state='pending') AS pending_request_count,
-    (SELECT COUNT(*) FROM conversation_requests WHERE task_id=tasks.id AND state='uncertain') AS uncertain_request_count,
+    ((SELECT COUNT(*) FROM conversation_requests WHERE task_id=tasks.id AND state='pending') +
+     (SELECT COUNT(*) FROM workbench_requests WHERE task_id=tasks.id AND state='pending')) AS pending_request_count,
+    ((SELECT COUNT(*) FROM conversation_requests WHERE task_id=tasks.id AND state='uncertain') +
+     (SELECT COUNT(*) FROM workbench_requests WHERE task_id=tasks.id AND state='uncertain')) AS uncertain_request_count,
     (SELECT COUNT(*) FROM conversation_messages WHERE task_id=tasks.id AND state='uncertain') AS uncertain_message_count
     FROM tasks"""
 
@@ -682,11 +699,13 @@ def coordinated_operation(project_id, operation_key, expected_version, request, 
                 raise ValueError('Idempotency key was already used for a different request')
             return json.loads(previous['result_json'])
         row = conn.execute('SELECT * FROM projects WHERE id=?', (project_id,)).fetchone()
-        if not row or row['workflow_mode'] != 'chatgpt':
+        if not row or row['workflow_mode'] not in ('chatgpt', 'codex'):
             raise ValueError('Not a ChatGPT-coordinated project')
         if row['version'] != expected_version:
             raise ValueError('Project version changed; read the latest project before proceeding')
         result = mutate(conn, dict(row))
+        if row['workflow_mode'] == 'codex' and actor.startswith('codex:'):
+            conn.execute('UPDATE workbenches SET notified_version=? WHERE project_id=?', (expected_version + 1, project_id))
         conn.execute('UPDATE projects SET version=version+1,updated_at=? WHERE id=?', (now(), project_id))
         result['version'] = expected_version + 1
         result['project_id'] = project_id
@@ -711,10 +730,16 @@ def collect_coordinated_results():
             if row['task_status'] in {'waiting_quota', 'upload_pending'}:
                 # These states have an existing automatic recovery path.
                 continue
+            if row['task_status'] == 'waiting_input' and conn.execute("SELECT 1 FROM workbenches WHERE project_id=?", (row['project_id'],)).fetchone():
+                if conn.execute("SELECT 1 FROM conversation_messages WHERE task_id=? AND state='queued'", (row['task_id'],)).fetchone():
+                    continue
             complete = row['task_status'] == 'delivered'
+            pending = conn.execute("SELECT 1 FROM workbench_inputs WHERE task_id=? AND state IN ('queued','sending','submitted','uncertain')", (row['task_id'],)).fetchone()
+            if pending:
+                complete = False
             state = 'completed' if complete else 'failed'
             conn.execute('UPDATE project_stages SET state=?,result=?,error=?,finished_at=? WHERE id=?',
-                         (state, row['output'], row['task_error'], now(), row['id']))
+                         (state, row['output'], '補充要求尚未確認送達；請核對後接續' if pending else row['task_error'], now(), row['id']))
             if complete and row['stage'] == 'plan':
                 conn.execute('UPDATE projects SET plan=?,accepted_plan_by=NULL WHERE id=?',
                              (row['output'], row['project_id']))
@@ -830,6 +855,15 @@ def apply_coordination(conn, row, request, actor):
     action = request['action']
     current_config = json.loads(row['coordination_json'])
     latest = conn.execute('SELECT * FROM project_stages WHERE project_id=? ORDER BY rowid DESC LIMIT 1', (project_id,)).fetchone()
+    workbench = row['workflow_mode'] == 'codex'
+    if workbench:
+        control = conn.execute('SELECT * FROM workbenches WHERE project_id=?', (project_id,)).fetchone()
+        if not control or (actor != 'user' and actor != 'codex:' + control['coordinator_task_id']):
+            raise ValueError('Only the assigned coordinator may dispatch this workbench')
+        if control['state'] != 'active' and action != 'approve_result':
+            raise ValueError('Workbench is stopped; resume from the website first')
+        if actor == 'user' and action != 'approve_result':
+            raise ValueError('Send instructions to the coordinator instead')
     if action == 'start':
         if row['status'] != 'draft':
             raise ValueError('Project already started')
@@ -864,13 +898,18 @@ def apply_coordination(conn, row, request, actor):
         conn.execute('UPDATE projects SET accepted_plan_by=?,status=? WHERE id=?', (actor, 'awaiting_coordinator', project_id))
         return {'status': 'awaiting_coordinator', 'accepted_plan_by': actor}
     if action == 'complete':
-        if not latest or latest['stage'] != 'review' or latest['state'] != 'completed':
+        if workbench and latest and latest['stage'] == 'execute' and latest['state'] == 'completed':
+            complex_work = conn.execute("SELECT 1 FROM project_stages WHERE project_id=? AND stage IN ('execute','fix') AND difficulty!='simple'", (project_id,)).fetchone()
+            if latest['difficulty'] != 'simple' or complex_work or not request.get('note', '').strip():
+                raise ValueError('Only verified simple work can finish without independent review')
+        elif not latest or latest['stage'] != 'review' or latest['state'] != 'completed':
             raise ValueError('A completed review is required')
-        verdict = _json_result(latest['result'])
-        if verdict.get('pass') is not True or verdict.get('issues') != []:
-            raise ValueError('Review must pass without unresolved issues')
+        else:
+            verdict = _json_result(latest['result'])
+            if verdict.get('pass') is not True or verdict.get('issues') != []:
+                raise ValueError('Review must pass without unresolved issues')
         conn.execute("UPDATE projects SET status='complete',completed_by=? WHERE id=?", (actor, project_id))
-        return {'status': 'complete', 'completed_by': actor, 'human_approved': not actor.startswith('chatgpt:')}
+        return {'status': 'complete', 'completed_by': actor, 'human_approved': actor == 'user'}
     stage = request['stage']
     retry_of, retries = None, 0
     if action == 'retry':
@@ -886,8 +925,15 @@ def apply_coordination(conn, row, request, actor):
         allowed = {'research': {'plan'}, 'plan': {'plan', 'execute'},
                    'execute': {'execute', 'review'}, 'review': {'fix'}, 'fix': {'review'}}
         first = 'plan' if current_config['skip_research'] else 'research'
-        if (not latest and stage != first) or (latest and stage not in allowed.get(previous_stage, set())):
+        first_allowed = {'research', 'plan', 'execute'} if workbench else {first}
+        if (not latest and stage not in first_allowed) or (latest and stage not in allowed.get(previous_stage, set())):
             raise ValueError('Invalid stage transition')
+        if workbench and not latest and stage == 'execute':
+            if request['difficulty'] != 'simple' or not request.get('instruction', '').strip():
+                raise ValueError('Direct execution requires a simple bounded assignment with acceptance checks')
+            conn.execute('UPDATE projects SET plan=?,accepted_plan_by=? WHERE id=?',
+                         (request['instruction'], actor, project_id))
+            row['plan'], row['accepted_plan_by'] = request['instruction'], actor
         if stage == 'fix':
             verdict = _json_result(latest['result'])
             if verdict.get('pass') is not False or not isinstance(verdict.get('issues'), list) or not verdict['issues']:
@@ -925,7 +971,11 @@ def apply_coordination(conn, row, request, actor):
     fields = {request['provider'] + '_model': request['model'], request['provider'] + '_effort': request['effort']}
     task = create_task(row['title'] + ' · ' + stage, prompt, row['machine'], request['provider'], row['cwd'],
                           plan_only=stage in {'research', 'plan', 'review'},
-                          backup=stage in {'execute', 'fix'}, connection=conn, **fields)
+                          backup=stage in {'execute', 'fix'}, connection=conn,
+                          interactive=workbench and request['provider'] == 'codex', **fields)
+    if workbench and action == 'retry' and request['provider'] == 'agy' and latest['provider'] == 'agy':
+        conn.execute('UPDATE tasks SET thread_agy=(SELECT thread_agy FROM tasks WHERE id=?) WHERE id=?',
+                     (latest['task_id'], task['id']))
     stage_id = secrets.token_hex(16)
     conn.execute('''INSERT INTO project_stages(id,project_id,task_id,stage,provider,model,effort,difficulty,
         selection_reason,instruction,retry_of,retries,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)''',
@@ -988,7 +1038,7 @@ def conversation_item(task_id, thread_id, turn_id, item, *, delta=None, field='t
             if payload.get('_complete'):
                 return
             payload.update({key: value for key, value in item.items() if key not in payload})
-            payload[field] = payload.get(field, '') + delta
+            payload[field] = (payload.get(field) or '') + delta
             event_payload = {'type': 'delta', 'item_id': item['id'], 'field': field,
                              'delta': delta, 'item_type': payload.get('type'), 'turn_id': turn_id}
         else:
@@ -1578,3 +1628,236 @@ def append_external_entries(record_id, owner_id, entries):
             conn.execute('UPDATE external_work_records SET last_seq=?,state=?,observed_at=?,updated_at=?,chain_sha256=? WHERE id=?',
                          (last_seq, state, observed_at, int(time.time()), chain, record_id))
     return external_record(record_id, owner_id)
+
+
+def create_workbench(title, idea, acceptance, cwd, coordinator_cwd, prompt):
+    """Create the coordinator and its authority record in one transaction."""
+    project_id = secrets.token_hex(8)
+    configuration = {'acceptance': acceptance, 'policies': {
+        stage: {'providers': ['codex', 'agy']} for stage in ('research', 'plan', 'execute', 'review')},
+        'skip_research': True, 'selection_policy': 'codex-v1',
+        'authorization': 'Work only within the saved goal and acceptance criteria. At most two correction rounds and two retries per stage. VPS first; delegate only steps requiring desktop resources. Do not add costs or perform destructive data operations without owner authorization.'}
+    with connect() as conn:
+        conn.execute('BEGIN IMMEDIATE')
+        task = create_task(title + ' · Codex 統籌', prompt, 'vps', 'codex', coordinator_cwd,
+                           backup=False, interactive=True, connection=conn)
+        conn.execute('''INSERT INTO projects(id,title,idea,status,machine,cwd,workflow_mode,
+            coordination_json,autonomous,created_at,updated_at) VALUES(?,?,?,'ready','vps',?,'codex',?,1,?,?)''',
+                     (project_id, title, idea, cwd, json.dumps(configuration, ensure_ascii=False), now(), now()))
+        conn.execute('INSERT INTO workbenches(project_id,coordinator_task_id,notified_version) VALUES(?,?,1)', (project_id, task['id']))
+    return project_id
+
+
+def workbench_for_task(task_id):
+    return one('''SELECT w.*,p.status AS project_status FROM workbenches w JOIN projects p ON p.id=w.project_id
+        WHERE w.coordinator_task_id=? OR EXISTS
+        (SELECT 1 FROM project_stages s WHERE s.project_id=w.project_id AND s.task_id=?)''', (task_id, task_id))
+
+
+def assert_workbench_input(conn, task_id):
+    row = conn.execute('''SELECT w.*,p.status AS project_status FROM workbenches w JOIN projects p ON p.id=w.project_id
+        WHERE w.coordinator_task_id=? OR EXISTS
+        (SELECT 1 FROM project_stages s WHERE s.project_id=w.project_id AND s.task_id=?)''', (task_id, task_id)).fetchone()
+    if not row:
+        return
+    if row['state'] != 'active' or row['project_status'] == 'complete':
+        raise ValueError('Workbench is stopped or completed')
+    if task_id != row['coordinator_task_id']:
+        stage = conn.execute('SELECT state FROM project_stages WHERE task_id=?', (task_id,)).fetchone()
+        if stage['state'] != 'running':
+            raise ValueError('This stage has handed off; send instructions to the coordinator')
+
+
+def workbench_input(task_id, text, client_id):
+    if not text.strip():
+        raise ValueError('Message cannot be empty')
+    with connect() as conn:
+        conn.execute('BEGIN IMMEDIATE')
+        old = conn.execute('SELECT * FROM workbench_inputs WHERE task_id=? AND client_id=?', (task_id, client_id)).fetchone()
+        if old:
+            if old['text'] != text:
+                raise ValueError('Message ID already used for different text')
+            return dict(old)
+        assert_workbench_input(conn, task_id)
+        stage = conn.execute('SELECT * FROM project_stages WHERE task_id=?', (task_id,)).fetchone()
+        if not stage or not conn.execute('SELECT 1 FROM workbenches WHERE project_id=?', (stage['project_id'],)).fetchone():
+            raise ValueError('Not a workbench stage')
+        conn.execute('INSERT INTO workbench_inputs(task_id,client_id,text,created_at) VALUES(?,?,?,?)',
+                     (task_id, client_id, text, now()))
+        conn.execute('INSERT INTO events(task_id,kind,message,created_at) VALUES(?,?,?,?)',
+                     (task_id, 'comment', json.dumps({'text': text}, ensure_ascii=False), now()))
+        conn.execute('INSERT INTO project_decisions(project_id,action,actor,note,created_at) VALUES(?,?,?,?,?)',
+                     (stage['project_id'], 'user_input', 'user', text, now()))
+        return dict(conn.execute('SELECT * FROM workbench_inputs WHERE task_id=? AND client_id=?', (task_id, client_id)).fetchone())
+
+
+def take_workbench_inputs(task_id):
+    with connect() as conn:
+        conn.execute('BEGIN IMMEDIATE')
+        assert_workbench_input(conn, task_id)
+        rows = conn.execute("SELECT * FROM workbench_inputs WHERE task_id=? AND state='queued' ORDER BY created_at,rowid", (task_id,)).fetchall()
+        conn.execute("UPDATE workbench_inputs SET state='sending' WHERE task_id=? AND state='queued'", (task_id,))
+        return [dict(row) for row in rows]
+
+
+def settle_workbench_inputs(task_id, state):
+    if state not in ('submitted', 'resolved', 'uncertain'):
+        raise ValueError('Invalid delivery state')
+    with connect() as conn:
+        conn.execute("UPDATE workbench_inputs SET state=? WHERE task_id=? AND state IN ('sending','submitted')", (state, task_id))
+
+
+def set_workbench_state(project_id, action):
+    if action not in ('stop', 'resume'):
+        raise ValueError('Unknown workbench action')
+    with connect() as conn:
+        conn.execute('BEGIN IMMEDIATE')
+        w = conn.execute('SELECT * FROM workbenches WHERE project_id=?', (project_id,)).fetchone()
+        if not w:
+            raise ValueError('Workbench not found')
+        if conn.execute('SELECT status FROM projects WHERE id=?', (project_id,)).fetchone()['status'] == 'complete':
+            raise ValueError('Workbench is complete')
+        if action == 'resume':
+            if w['terminal_task_id']:
+                raise ValueError('Return terminal control before resuming the workbench')
+            # Never revive a process or repeat a stage. The coordinator must inspect it.
+            conn.execute("UPDATE workbenches SET state='active',notified_version=0 WHERE project_id=?", (project_id,))
+            conn.execute('UPDATE projects SET version=version+1 WHERE id=?', (project_id,))
+            conn.execute("UPDATE conversation_messages SET state='queued' WHERE task_id=? AND client_id='initial' AND state='canceled' AND NOT EXISTS (SELECT 1 FROM tasks WHERE id=? AND thread_codex IS NOT NULL)", (w['coordinator_task_id'], w['coordinator_task_id']))
+        else:
+            conn.execute("UPDATE workbenches SET state='stopped' WHERE project_id=?", (project_id,))
+            ids = [w['coordinator_task_id']] + [r['task_id'] for r in conn.execute("SELECT task_id FROM project_stages WHERE project_id=? AND state='running'", (project_id,))]
+            for task_id in ids:
+                conn.execute("UPDATE conversation_messages SET state='canceled' WHERE task_id=? AND state='queued'", (task_id,))
+                conn.execute("UPDATE conversations SET runtime_state=CASE WHEN runtime_state='running' THEN 'interrupt_requested' ELSE runtime_state END,settings_resume_turn=NULL WHERE task_id=?", (task_id,))
+                conn.execute("UPDATE tasks SET status='canceled',version=version+1 WHERE id=? AND NOT EXISTS (SELECT 1 FROM conversations WHERE task_id=?) AND status NOT IN ('delivered','failed','canceled')", (task_id, task_id))
+                conn.execute("UPDATE workbench_inputs SET state=CASE WHEN state='queued' THEN 'canceled' ELSE 'uncertain' END WHERE task_id=? AND state IN ('queued','sending','submitted')", (task_id,))
+                conn.execute("UPDATE workbench_requests SET state=CASE WHEN state IN ('sending','sent') THEN 'uncertain' ELSE 'expired' END,response=NULL WHERE task_id=? AND state IN ('pending','answered','sending','sent')", (task_id,))
+                if task_id != w['coordinator_task_id']:
+                    conn.execute("UPDATE tasks SET status='canceled',version=version+1 WHERE id=? AND status='queued'", (task_id,))
+                    conn.execute("UPDATE conversations SET state='closing' WHERE task_id=? AND EXISTS (SELECT 1 FROM tasks WHERE id=? AND status='canceled')", (task_id, task_id))
+        conn.execute('INSERT INTO project_decisions(project_id,action,actor,note,created_at) VALUES(?,?,?,?,?)',
+                     (project_id, action, 'user', '網頁' + action, now()))
+    return dict(w)
+
+
+def notify_workbench(project_id):
+    """Outbox and cursor are committed together, so a restart cannot duplicate a handoff."""
+    with connect() as conn:
+        conn.execute('BEGIN IMMEDIATE')
+        row = conn.execute('''SELECT w.*,p.version,p.status FROM workbenches w JOIN projects p ON p.id=w.project_id
+            WHERE w.project_id=?''', (project_id,)).fetchone()
+        if not row or row['state'] != 'active' or row['version'] <= row['notified_version'] or row['status'] not in ('awaiting_coordinator', 'needs_attention', 'ready'):
+            return
+        text = 'Manager 狀態已更新。請用 workbench.py inspect 讀取最新階段成果、使用者補充及版本，再決定下一步。狀態：' + row['status']
+        conn.execute('INSERT OR IGNORE INTO conversation_messages(task_id,client_id,text,created_at) VALUES(?,?,?,?)',
+                     (row['coordinator_task_id'], 'workbench:' + str(row['version']), text, now()))
+        conn.execute('UPDATE workbenches SET notified_version=? WHERE project_id=?', (row['version'], project_id))
+
+
+def save_workbench_request(task_id, connection, method, params):
+    request_id = secrets.token_hex(16)
+    with connect() as conn:
+        assert_workbench_input(conn, task_id)
+        conn.execute('INSERT INTO workbench_requests(id,task_id,connection,method,params,created_at) VALUES(?,?,?,?,?,?)',
+                     (request_id, task_id, connection, method, json.dumps(params, ensure_ascii=False), now()))
+    return request_id
+
+
+def workbench_requests(task_id):
+    rows = many('SELECT id,method,params,state,created_at FROM workbench_requests WHERE task_id=? ORDER BY created_at,rowid', (task_id,))
+    for row in rows:
+        row['params'] = json.loads(row['params'])
+    return rows
+
+
+def answer_workbench_request(task_id, request_id, result):
+    import antigravity
+    with connect() as conn:
+        conn.execute('BEGIN IMMEDIATE')
+        row = conn.execute('SELECT * FROM workbench_requests WHERE id=? AND task_id=?', (request_id, task_id)).fetchone()
+        if not row:
+            raise ValueError('Request not found')
+        if row['state'] != 'pending':
+            raise ValueError('Request already answered or expired; refresh the task')
+        assert_workbench_input(conn, task_id)
+        antigravity.validate_answer(row['method'], json.loads(row['params']), result)
+        conn.execute("UPDATE workbench_requests SET response=?,state='answered' WHERE id=?", (json.dumps(result), request_id))
+    return {'state': 'answered'}
+
+
+def take_workbench_answer(request_id, connection):
+    with connect() as conn:
+        conn.execute('BEGIN IMMEDIATE')
+        row = conn.execute("SELECT * FROM workbench_requests WHERE id=? AND connection=? AND state='answered'", (request_id, connection)).fetchone()
+        if not row:
+            return None
+        conn.execute("UPDATE workbench_requests SET state='sending',response=NULL WHERE id=?", (request_id,))
+        return json.loads(row['response'])
+
+
+def finish_workbench_request(request_id, state):
+    with connect() as conn:
+        conn.execute('UPDATE workbench_requests SET state=?,response=NULL WHERE id=?', (state, request_id))
+
+
+def expire_workbench_requests(task_id, connection=None):
+    with connect() as conn:
+        conn.execute("UPDATE workbench_requests SET state=CASE WHEN state IN ('sending','sent') THEN 'uncertain' ELSE 'expired' END,response=NULL WHERE task_id=? AND (? IS NULL OR connection=?) AND state IN ('pending','answered','sending','sent')", (task_id, connection, connection))
+
+
+def finish_workbench_turn(task_id, succeeded, error=None):
+    with connect() as conn:
+        conn.execute('BEGIN IMMEDIATE')
+        if conn.execute("SELECT id FROM conversation_messages WHERE task_id=? AND state IN ('queued','submitting','uncertain')", (task_id,)).fetchone():
+            return
+        conn.execute('UPDATE tasks SET status=?,error=?,version=version+1 WHERE id=?',
+                     ('delivered' if succeeded else 'paused', error, task_id))
+        if succeeded:
+            conn.execute("UPDATE conversations SET state='closing' WHERE task_id=?", (task_id,))
+
+
+def reserve_workbench_terminal(task_id):
+    with connect() as conn:
+        conn.execute('BEGIN IMMEDIATE')
+        stage = conn.execute('SELECT project_id FROM project_stages WHERE task_id=?', (task_id,)).fetchone()
+        w = conn.execute('SELECT * FROM workbenches WHERE project_id=?', (stage['project_id'],)).fetchone() if stage else None
+        task = conn.execute('SELECT * FROM tasks WHERE id=?', (task_id,)).fetchone()
+        if not w or w['state'] != 'stopped' or w['terminal_task_id']:
+            raise ValueError('Stop the workbench before terminal takeover')
+        if task['provider'] != 'agy' or not task['thread_agy'] or task['ai_pid'] or task['status'] == 'running':
+            raise ValueError('Wait for Antigravity to stop before terminal takeover')
+        if not acquire_workspace(conn, task_id, task['execution_cwd'] or task['cwd']):
+            raise ValueError('Workspace is still in use')
+        conn.execute("UPDATE workbenches SET state='terminal',terminal_task_id=? WHERE project_id=?", (task_id, w['project_id']))
+    return dict(task)
+
+
+def return_workbench_terminal(task_id):
+    with connect() as conn:
+        conn.execute('BEGIN IMMEDIATE')
+        w = conn.execute('SELECT * FROM workbenches WHERE terminal_task_id=?', (task_id,)).fetchone()
+        if not w:
+            raise ValueError('No terminal takeover for this task')
+        conn.execute("UPDATE workbenches SET state='stopped',terminal_task_id=NULL WHERE project_id=?", (w['project_id'],))
+        conn.execute('DELETE FROM workspace_locks WHERE task_id=?', (task_id,))
+        conn.execute('INSERT INTO project_decisions(project_id,action,actor,note,created_at) VALUES(?,?,?,?,?)',
+                     (w['project_id'], 'terminal_return', 'user', '人工終端操作已結束；恢復後須檢查同一段 Antigravity 對話及實際檔案，不重複執行。', now()))
+    return w['project_id']
+
+
+def acp_runtime(task_id, *, pid=None, thread_id=None, output=None, clear_pid=None):
+    with connect() as conn:
+        if pid is not None:
+            conn.execute('UPDATE tasks SET ai_pid=? WHERE id=?', (pid, task_id))
+        if thread_id is not None:
+            conn.execute('UPDATE tasks SET thread_agy=? WHERE id=?', (thread_id, task_id))
+        if output is not None:
+            conn.execute('UPDATE tasks SET output=? WHERE id=?', (output, task_id))
+        if clear_pid is not None:
+            conn.execute('UPDATE tasks SET ai_pid=NULL WHERE id=? AND ai_pid=?', (task_id, clear_pid))
+
+
+def resolve_workbench_requests(task_id, connection):
+    with connect() as conn:
+        conn.execute("UPDATE workbench_requests SET state='resolved' WHERE task_id=? AND connection=? AND state='sent'", (task_id, connection))

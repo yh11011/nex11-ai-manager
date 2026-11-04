@@ -19,6 +19,12 @@ def prepare(task_id):
     conflicts = db.many("SELECT cwd FROM workspace_locks WHERE task_id!=? UNION SELECT COALESCE(execution_cwd,cwd) AS cwd FROM tasks WHERE machine='vps' AND status='running' AND id!=?", (task_id, task_id))
     if not any(db.overlap(db.workspace_path(task["cwd"]), db.workspace_path(other["cwd"])) for other in conflicts):
         return
+    if db.workbench_for_task(task_id):
+        # Sequential handoffs must inspect the exact files produced by the prior
+        # stage, including uncommitted changes. Wait instead of branching from HEAD.
+        with db.connect() as conn:
+            conn.execute("UPDATE tasks SET queue_reason=? WHERE id=?", ('等待工作目錄鎖；保留接力成果', task_id))
+        return
     try:
         root = Path(git(task["cwd"], "rev-parse", "--show-toplevel")).resolve()
         relative = Path(task["cwd"]).resolve().relative_to(root)

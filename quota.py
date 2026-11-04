@@ -10,7 +10,8 @@ import time
 
 
 def request(method, params=None, timeout=12):
-    proc = subprocess.Popen([os.environ.get("AI_MANAGER_CODEX_BIN") or "codex", "app-server", "--listen", "stdio://"],
+    from cli_paths import resolve
+    proc = subprocess.Popen(resolve([os.environ.get("AI_MANAGER_CODEX_BIN") or "codex", "app-server", "--listen", "stdio://"]),
                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                             text=True, bufsize=1)
     messages = queue.Queue()

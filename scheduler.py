@@ -35,6 +35,12 @@ def reconcile():
         if task["machine"] == "vps" and (unit_active(task["id"]) or terminals.running(task["id"])):
             continue
         try:
+            if db.workbench_for_task(task['id']):
+                db.update(task['id'], task['version'], status='paused', lease_owner=None,
+                          lease_until=None, error='工作程序中斷，結果可能不明；須核對原生對話與檔案後再決定是否重試')
+                db.expire_workbench_requests(task['id'])
+                db.event(task['id'], 'recovery_required', '已停止自動重跑，等待統籌核對')
+                continue
             db.update(task["id"], task["version"], status="queued", lease_owner=None,
                       lease_until=None, error="執行程序中斷；恢復前將重新檢查工作狀態")
             conversations.release(task["id"])
@@ -44,6 +50,17 @@ def reconcile():
 
     for lock in db.many("SELECT l.task_id FROM workspace_locks l JOIN tasks t ON t.id=l.task_id "
                         "WHERE t.status!='running' AND NOT EXISTS (SELECT 1 FROM conversations c WHERE c.task_id=t.id)"):
+        membership = db.workbench_for_task(lock['task_id'])
+        if membership and membership['terminal_task_id'] == lock['task_id']:
+            continue
+        if membership:
+            task = db.one('SELECT ai_pid FROM tasks WHERE id=?', (lock['task_id'],))
+            if task and task['ai_pid']:
+                try:
+                    os.kill(task['ai_pid'], 0)
+                    continue  # An unverified survivor must not overlap a retry.
+                except ProcessLookupError:
+                    pass
         if not unit_active(lock["task_id"]) and not terminals.running(lock["task_id"]):
             conversations.release(lock["task_id"])
 
@@ -70,6 +87,8 @@ def tick():
     terminals.cleanup()
     conversations.sweep()
     workflows.advance_projects()
+    import workbench
+    workbench.tick()
     workflows.tick_schedules()
     due = db.one("SELECT * FROM tasks WHERE machine='vps' AND status='waiting_quota' AND resume_at<=? ORDER BY created_at LIMIT 1", (db.now(),))
     if due:

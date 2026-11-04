@@ -80,7 +80,7 @@
           </div>
           <div id="detailContent" class="detail-content" hidden>
             <header class="detail-header">
-              <div class="detail-title-row"><div class="chat-heading"><button id="chatRailToggle" class="secondary icon-button chat-only" type="button" aria-label="收合專案導覽" aria-expanded="true">☰</button><button id="chatBack" class="text-button chat-only" type="button">← 任務</button><div><div class="eyebrow">任務對話</div><h1 id="detailTitle">選取任務</h1><p id="chatWorkspace" class="chat-only"></p></div></div><button id="chatInfoToggle" class="secondary chat-only" type="button" aria-controls="taskInfoPanel" aria-expanded="false">任務資訊／Skills ◫</button></div>
+              <div id="workbenchTaskBar" hidden></div><div class="detail-title-row"><div class="chat-heading"><button id="chatRailToggle" class="secondary icon-button chat-only" type="button" aria-label="收合專案導覽" aria-expanded="true">☰</button><button id="chatBack" class="text-button chat-only" type="button">← 任務</button><div><div class="eyebrow">任務對話</div><h1 id="detailTitle">選取任務</h1><p id="chatWorkspace" class="chat-only"></p></div></div><button id="chatInfoToggle" class="secondary chat-only" type="button" aria-controls="taskInfoPanel" aria-expanded="false">任務資訊／Skills ◫</button></div>
             </header>
             <div class="detail-layout">
               <div class="dialogue-column">
@@ -215,6 +215,15 @@
           <div class="page-head"><div><div class="eyebrow">PROJECTS</div><h1>完整專案</h1><p>先記下點子，再交給 AI 搜尋、討論、執行與審查。</p></div></div>
           <button class="text-button" type="button" data-back-new>← 重新選擇類型</button>
           <div class="content-grid">
+            <section id="workbenchCreatePanel" class="card section-card" hidden><h2>Codex 統籌工作台</h2><p>依難度選擇 AI、模型與強度。VPS 優先，必要步驟才交給電腦。</p>
+              <form id="workbenchForm">
+                <div class="field"><label for="workbenchTitle">工作名稱</label><input id="workbenchTitle" required maxlength="180"></div>
+                <div class="field"><label for="workbenchGoal">目標</label><textarea id="workbenchGoal" required maxlength="20000"></textarea></div>
+                <div class="field"><label for="workbenchAcceptance">驗收標準</label><textarea id="workbenchAcceptance" required maxlength="20000" placeholder="完成哪些事情、如何確認結果正確"></textarea></div>
+                <div class="field"><label for="workbenchCwdProject">VPS 工作專案</label><select id="workbenchCwdProject" required></select><input id="workbenchCwd" hidden maxlength="1000"><p id="workbenchCwdHelp" class="field-help"></p></div>
+                <button id="workbenchCreate" class="primary" type="submit">啟動 Codex 統籌</button><p id="workbenchCreateStatus" role="status"></p>
+              </form>
+            </section>
             <section class="card section-card"><h2 id="draftFormHeading">新增草稿</h2><form id="draftForm">
               <div class="field"><label for="draftTitle">標題</label><input id="draftTitle" required maxlength="180"></div>
               <div class="field"><label for="draftIdea">想法</label><textarea id="draftIdea" required placeholder="先記下目前想到的內容，之後可以修改。"></textarea></div>
@@ -223,7 +232,7 @@
             <section class="card section-card"><h2>專案清單</h2><div id="projectList"></div></section>
             <section id="projectDetail" class="card section-card" hidden>
               <h2 id="projectTitle"></h2><p id="projectStatus" class="muted"></p>
-              <div id="projectCoordination" hidden><h3>ChatGPT 分工協調</h3><p id="projectCoordinationState" class="muted"></p><pre id="projectCoordinationPolicy"></pre><p id="projectCoordinationApproval"></p><button id="approveCoordinatedResult" class="secondary" type="button" hidden>人工驗收成果</button><details><summary>專案計畫</summary><pre id="projectCoordinatedPlan"></pre></details><h3>階段與成果</h3><div id="projectStages"></div></div>
+              <div id="projectCoordination" hidden><h3 id="coordinationHeading">ChatGPT 分工協調</h3><div id="workbenchProjectActions" hidden></div><p id="projectCoordinationState" class="muted"></p><pre id="projectCoordinationPolicy"></pre><p id="projectCoordinationApproval"></p><button id="approveCoordinatedResult" class="secondary" type="button" hidden>人工驗收成果</button><details><summary>專案計畫</summary><pre id="projectCoordinatedPlan"></pre></details><h3>階段與成果</h3><div id="projectStages"></div></div>
               <div id="projectDraftEditor" hidden><div class="field"><label for="editProjectTitle">標題</label><input id="editProjectTitle" maxlength="180"></div><div class="field"><label for="editProjectIdea">想法</label><textarea id="editProjectIdea"></textarea></div><button id="saveProjectDraft" class="secondary" type="button">儲存修改</button>
                 <div class="field"><label for="projectMachine">執行機器</label><select id="projectMachine"></select></div>
                 <div class="field"><label for="projectCwdProject">工作專案</label><select id="projectCwdProject" required><option value="">請選擇工作專案</option></select><input id="projectCwd" maxlength="1000" placeholder="其他專案的完整路徑" hidden><p id="projectCwdHelp" class="field-help">選擇專案名稱即可，不必輸入完整路徑。</p></div>
@@ -295,6 +304,8 @@
     </main>
   </div>
 <script src="/ai/assets/chat.js"></script>
+<link rel="stylesheet" href="/ai/assets/workbench.css">
+<script src="/ai/assets/workbench.js"></script>
 <script>
 
 let selected=null,lastEvent=0,detailGeneration=0,refreshing=false;
@@ -380,7 +391,7 @@ async function loadWorkspace(id,machine){
     machine==='vps'?'選擇專案名稱即可，不必輸入完整路徑。':'列出這台機器曾使用的專案；其他專案可手動指定路徑。';
   if(id==='cwd')updateReview();
 }
-for(const id of ['cwd','projectCwd','scheduleCwd']){
+for(const id of ['cwd','projectCwd','scheduleCwd','workbenchCwd']){
   $(id+'Project').addEventListener('change',()=>{
     const custom=$(id+'Project').value==='custom';
     $(id).hidden=!custom;$(id).required=custom;
@@ -833,6 +844,7 @@ async function api(path,method='GET',body){
   return r.json();
 }
 async function enableExternalRecords(me){
+  $('workbenchCreatePanel').hidden=!me.capabilities?.workbench;
   const available=Boolean(me.capabilities?.external_records);
   if(available&&!window.ExternalRecords){
     await Promise.all(['external-records.css','external-records.js'].map(name=>new Promise((resolve,reject)=>{
@@ -856,6 +868,7 @@ function fillPresetSelect(id){
   select.value=previous;
 }
 async function loadProjects(){
+  await loadWorkspace('workbenchCwd','vps');
   await loadPresets();
   for(const id of ['simplePreset','difficultPreset'])fillPresetSelect(id);
   const [projects,machines]=await Promise.all([api('/projects'),api('/machines')]);
@@ -874,15 +887,17 @@ async function loadProjects(){
 async function showProject(id){
   const p=await api('/projects/'+id);selectedProject=id;$('projectDetail').hidden=false;
   $('projectTitle').textContent=p.title;$('projectStatus').textContent=projectStatuses[p.status]||p.status;
-  const coordinated=p.workflow_mode==='chatgpt';
+  const coordinated=['chatgpt','codex'].includes(p.workflow_mode),isWorkbench=p.workflow_mode==='codex';
+  WorkbenchUI.project(p);
   $('projectCoordination').hidden=!coordinated;
   $('projectLegacyJobs').hidden=coordinated;
   if(coordinated){
     const c=p.coordination,stageNames={research:'研究',plan:'規劃',execute:'執行',review:'審查',fix:'修正'},providerNames={agy:'Antigravity',codex:'Codex'};
     $('projectCoordinationState').textContent=p.waiting_for?'目前等待 ChatGPT 讀取成果並安排下一步。':p.status==='draft'?'請在 ChatGPT 訂閱此專案，再授權啟動。':'目前由已派出的 AI 執行，完成後會通知 ChatGPT。';
+    if(isWorkbench)$('projectCoordinationState').textContent=p.workbench.state==='stopped'?'已停止接力，恢復後由 Codex 核對現況。':'Codex 按任務難度安排工作；可隨時進入對話補充要求。';
     if(p.status==='complete')$('projectCoordinationState').textContent='專案已完成。';
-    $('projectCoordinationPolicy').textContent=['驗收條件：'+c.acceptance,'模型與推理強度：由 ChatGPT 依難度與風險選擇',...Object.entries(c.policies).map(([stage,policy])=>stageNames[stage]+'：'+policy.providers.map(x=>providerNames[x]||x).join(' / ')+(policy.model_family?' / '+policy.model_family:'')+(policy.model?' · '+policy.model:' · 自動選模型')+(policy.effort?' · '+policy.effort:''))].join('\n');
-    $('projectCoordinationApproval').textContent='自主授權：'+(p.autonomous?'已授權此目標內的派工、計畫接受與有限度修正':'尚未啟動')+'；計畫接受：'+(p.accepted_plan_by?(p.accepted_plan_by.startsWith('chatgpt:')?'ChatGPT 已接受':'使用者已確認'):'尚未接受')+'；成果：'+(p.human_approved_by?'使用者已驗收':p.completed_by?'AI 自主完成，待人工驗收':'尚未完成');
+    $('projectCoordinationPolicy').textContent=['驗收條件：'+c.acceptance,'模型與推理強度：由 '+(isWorkbench?'Codex':'ChatGPT')+' 依難度與風險選擇',...Object.entries(c.policies).map(([stage,policy])=>stageNames[stage]+'：'+policy.providers.map(x=>providerNames[x]||x).join(' / ')+(policy.model_family?' / '+policy.model_family:'')+(policy.model?' · '+policy.model:' · 自動選模型')+(policy.effort?' · '+policy.effort:''))].join('\n');
+    $('projectCoordinationApproval').textContent='自主授權：'+(p.autonomous?'已授權此目標內的派工、計畫接受與有限度修正':'尚未啟動')+'；計畫接受：'+(p.accepted_plan_by?(p.accepted_plan_by.startsWith('chatgpt:')?'ChatGPT 已接受':p.accepted_plan_by.startsWith('codex:')?'Codex 已接受':'使用者已確認'):'尚未接受')+'；成果：'+(p.human_approved_by?'使用者已驗收':p.completed_by?'AI 自主完成，待人工驗收':'尚未完成');
     $('approveCoordinatedResult').hidden=p.status!=='complete'||!!p.human_approved_by;
     $('approveCoordinatedResult').dataset.version=p.version;
     $('projectCoordinatedPlan').textContent=p.plan||'尚無計畫';
@@ -1169,6 +1184,7 @@ async function show(id,reset=true){
     if(selected!==id||generation!==detailGeneration)return;
     $('emptyState').hidden=true;$('detailContent').hidden=false;
     $('detailTitle').textContent=t.title;
+    WorkbenchUI.task(t);
     $('detailMeta').replaceChildren();
     const meta=[['狀態',statusLabels[t.status]||t.status],['階段',t.phase],['機器',t.machine],['AI',t.provider]];
     if(t.provider!=='agy'||t.review)meta.push(['Codex 模型',t.codex_model||'CLI 預設'],['Codex 推理',t.codex_effort||'CLI 預設']);
@@ -1267,6 +1283,9 @@ $('commentForm').onsubmit=async (e,submission)=>{
       const result=await api('/tasks/'+id+(command?'/commands':'/messages'),'POST',{text,client_id:pendingMessage.client_id,...(command?{confirmed}:{})});
       if(command&&selected===id)slashInputs.comment.feedback.textContent=result.message||(result.plan_only?'/plan 已加入佇列，將切換 Codex 原生 Plan 模式。':`指令已處理：/${result.command||text.slice(1).split(/\s/)[0]}`);
       if(pendingMessages.get(id)===pendingMessage)pendingMessages.delete(id);
+    }else if(WorkbenchUI.isStage(id)){
+      let pending=pendingMessages.get(id);if(!pending||pending.text!==text){pending={text,client_id:crypto.randomUUID()};pendingMessages.set(id,pending)}
+      await api('/tasks/'+id+'/workbench-message','POST',pending);if(pendingMessages.get(id)===pending)pendingMessages.delete(id);
     }else await api('/tasks/'+id+'/comments','POST',{text});
     ChatUI.submitted(id,text,command?'指令已處理。':'Manager 已收到，後續送達狀態請看對話。');
     if(selected!==id||$('detailView').hidden)return;

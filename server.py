@@ -278,7 +278,7 @@ def logout(response: Response):
 
 @app.get("/ai/api/me")
 def me(_=Depends(owner)):
-    return {"username": "yh", "capabilities": {"external_records": True}}
+    return {"username": "yh", "capabilities": {"external_records": True, "workbench": True}}
 
 
 class TaskIn(BaseModel):
@@ -676,6 +676,11 @@ def task(task_id: str, _=Depends(owner)):
     row["display_title"] = display_title(row["title"])
     row["interactive"] = bool(db.one("SELECT task_id FROM conversations WHERE task_id=?", (task_id,)))
     import terminals
+    row['workbench'] = db.workbench_for_task(task_id)
+    if row['workbench']:
+        row['workbench']['stages'] = db.many('SELECT task_id,stage,provider,model,effort,state FROM project_stages WHERE project_id=? ORDER BY rowid', (row['workbench']['project_id'],))
+        row['workbench']['inputs'] = db.many('SELECT client_id,state FROM workbench_inputs WHERE task_id=? ORDER BY created_at,rowid', (task_id,))
+        row['workbench']['requests'] = db.workbench_requests(task_id)
     return terminals.detail(row)
 
 
@@ -708,6 +713,68 @@ def comment(task_id: str, body: Comment, _=Depends(owner)):
 class ConversationMessage(BaseModel):
     text: str = Field(min_length=1, max_length=20000)
     client_id: str = Field(min_length=1, max_length=100)
+
+
+class WorkbenchIn(DraftIn):
+    acceptance: str = Field(min_length=1, max_length=20000)
+    cwd: str = Field(min_length=1, max_length=1000)
+
+
+class WorkbenchAnswer(BaseModel):
+    result: dict
+
+
+@app.post('/ai/api/tasks/{task_id}/workbench-requests/{request_id}/answer')
+def workbench_answer(task_id: str, request_id: str, body: WorkbenchAnswer, _=Depends(owner)):
+    try:
+        return db.answer_workbench_request(task_id, request_id, body.result)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+@app.post('/ai/api/tasks/{task_id}/workbench-terminal/{action}')
+def workbench_terminal(task_id: str, action: str, _=Depends(owner)):
+    import workbench
+    try:
+        return workbench.terminal(task_id, action)
+    except (ValueError, RuntimeError) as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+@app.post('/ai/api/workbenches')
+def create_workbench(body: WorkbenchIn, _=Depends(owner)):
+    import workbench
+    if not all(value.strip() for value in (body.title, body.idea, body.acceptance)):
+        raise HTTPException(400, 'Title, goal and acceptance criteria are required')
+    validate_destination('vps', body.cwd)
+    return workbench.create(body.title.strip(), body.idea.strip(), body.acceptance.strip(), body.cwd)
+
+
+@app.post('/ai/api/workbenches/{project_id}/{action}')
+def workbench_control(project_id: str, action: str, _=Depends(owner)):
+    import workbench
+    try:
+        return workbench.control(project_id, action)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+@app.get('/ai/api/tasks/{task_id}/workbench')
+def task_workbench(task_id: str, _=Depends(owner)):
+    membership = db.workbench_for_task(task_id)
+    if not membership:
+        return None
+    result = workflows.project(membership['project_id'])
+    result['inputs'] = db.many('SELECT client_id,state,created_at FROM workbench_inputs WHERE task_id=? ORDER BY created_at,rowid', (task_id,))
+    return result
+
+
+@app.post('/ai/api/tasks/{task_id}/workbench-message')
+def workbench_message(task_id: str, body: ConversationMessage, _=Depends(owner)):
+    try:
+        return db.workbench_input(task_id, body.text, body.client_id)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
 
 
 @app.get("/ai/api/tasks/{task_id}/conversation")
@@ -847,6 +914,11 @@ def conversation_message(task_id: str, body: ConversationMessage, _=Depends(owne
 @app.post("/ai/api/tasks/{task_id}/conversation/{action}")
 def conversation_action(task_id: str, action: str, _=Depends(owner)):
     try:
+        membership = db.workbench_for_task(task_id)
+        if membership and membership['coordinator_task_id'] == task_id and action in ('interrupt', 'close'):
+            import workbench
+            workbench.control(membership['project_id'], 'stop')
+            return conversations.row(task_id)
         return conversations.control(task_id, action)
     except KeyError:
         raise HTTPException(404, "Conversation not found")
@@ -1132,6 +1204,7 @@ oauth.register_oauth_routes(app, oauth_authenticate)
 mcp = create_mcp(sys.modules[__name__])
 import desktop_api
 desktop_api.register_routes(app, owner, machine_auth)
+model_capabilities.register_routes(app, machine_auth)
 
 # Explicit parent lifespan runs the mounted MCP session manager.
 app.mount("/ai", EventMcpTransport(mcp))

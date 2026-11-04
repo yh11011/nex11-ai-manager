@@ -251,6 +251,14 @@ class Worker:
                 refresh = self.root / 'refresh-tools'
                 if time.time() - self.last_tools > 900 or refresh.exists():
                     self.api('POST', '/tools', {'markdown': tool_inventory.generate(self.root)})
+                    import model_capabilities
+                    models = {}
+                    for provider in ('codex', 'agy'):
+                        try:
+                            models[provider] = model_capabilities.probe_models(provider)
+                        except Exception:
+                            models[provider] = []
+                    self.api('POST', '/model-capabilities', models)
                     self.last_tools = time.time()
                     refresh.unlink(missing_ok=True)
                 active = self.api('GET', '/jobs')

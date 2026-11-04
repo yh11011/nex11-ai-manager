@@ -17,6 +17,7 @@
 | 專案流程與定期任務 | `workflows.py` | `server.py`、`scheduler.py`、`tests/test_workflows.py` | tests/test_workflows.py |
 | 階段進度與重要進展 | `runner.py` 的 `TaskProgress` | `agent.py`、`static/index.html` | tests/test_runner.py、頁面紀錄分流 |
 | Codex 持續對話、即時串流、AI 提問與 tmux | `conversations.py` | `static/chat.js`、`static/chat.css`、`db.py`、`server.py`、`conversation_hook.py`、`docs/CODEX_CHAT.md` | tests/test_chat_stream.py、tests/test_conversations.py、tests/frontend_smoke.cjs、tests/chat_submission_smoke.cjs、tests/chat_runtime_smoke.py --live |
+| Codex 統籌工作台與 Antigravity ACP | `workbench.py`、`antigravity.py` | `db.py`、`model_capabilities.py`、`static/workbench.js`、`docs/WORKBENCH.md` | tests/test_workbench.py、tests/workbench_smoke.cjs、tests/workbench_runtime_smoke.py --live |
 | 模型切換確認、切換預設與 Skills 使用證據 | `conversations.py`、`conversation_skills.py` | `db.py`、`server.py`、`static/chat.js`、`docs/CODEX_CHAT.md` | tests/test_chat_stream.py、tests/test_conversation_skills.py、tests/model_switch_runtime_smoke.py --live、tests/frontend_smoke.cjs |
 | VPS CLI 執行、tmux 並行與 SSH 診斷 | `runner.py`、`terminals.py` | `scheduler.py`、`db.py`、`static/index.html` | tests/test_runner.py、tests/test_parallel.py、tests/parallel_smoke.py --live |
 | 同專案並行隔離與任務分支 | `workspaces.py` | `db.py`、`conversations.py`、`backup.py` | tests/test_parallel.py、tests/parallel_smoke.py --live |
@@ -40,6 +41,7 @@
 
 每輪修改後核對並新增一筆，最多 20 筆，最新在前；純討論與唯讀查詢不新增。
 
+- 2026-11-04：新增 Codex 統籌工作台、Antigravity ACP 原生互動與 tmux 接手；加入桌面模型能力回報、交接／停止防重與隔離實測。
 - 2026-11-04：新增 Android 原生手機版（android/）、APK 發布腳本 deploy/publish-mobile.py、/ai/api/mobile/* 認證下載路由與備份排除規則，補齊單元與回歸測試。
 - 2026-11-04：修正歷史任務搜尋未涵蓋顯示標題，保留完整標題與內容搜尋；新增瀏覽器回歸驗證，路徑與職責不變。
 - 2026-11-02：模型切換改以 Codex 實際設定確認，新增下回合／立即接續與可保存預設；右側新增 Skills 讀取證據，新增 conversation_skills.py 及真實模型切換驗證。
@@ -59,4 +61,3 @@
 - 2026-10-05：記錄 Codex 0.159.1 隔離安裝與 appServer.command，預設改為 6.1 Sol／6 Sol fallback，補充代理覆蓋及 Gateway 驗收；入口與職責無變動。
 - 2026-10-05：派工驗收後指引改為明確設定 600 秒並背景啟動，主對話預算 900 秒；紀錄工具補充更新必傳 project_id 的說明與回傳欄位，路徑與職責無變動。
 - 2026-10-05：新增 OpenClaw 專案管理派工指引與 stdio MCP 紀錄橋接，只建立／更新既有專案草稿、不觸發執行器，加入隔離回歸測試。
-- 2026-10-02：所有頁面統一 Codex 桌面風格；一般／桌面任務共用紀錄、輸入框與資訊側欄，static/chat.js 新增既有任務呈現，既有 API 與執行流程不變。
