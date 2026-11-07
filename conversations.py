@@ -35,8 +35,13 @@ def location(task_id):
         raise ValueError("Invalid task ID")
     # Short paths avoid the Unix socket length limit; isolate test data directories.
     import hashlib
+    import tempfile
     tag = hashlib.sha256(str(db.DB_PATH.resolve()).encode()).hexdigest()[:10]
-    root = Path(f"/run/user/{os.getuid()}/aim-{tag}")
+    uid = getattr(os, "getuid", None)
+    if uid is not None:
+        root = Path(f"/run/user/{uid()}/aim-{tag}")
+    else:
+        root = Path(tempfile.gettempdir()) / f"aim-{tag}"
     return root / task_id
 
 

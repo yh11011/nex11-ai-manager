@@ -391,9 +391,13 @@ class TaskStateTests(unittest.TestCase):
 
     def test_existing_task_table_gains_model_columns(self):
         db.DB_PATH.unlink()
-        with sqlite3.connect(db.DB_PATH) as conn:
+        conn = sqlite3.connect(db.DB_PATH)
+        try:
             conn.execute("CREATE TABLE tasks (id TEXT PRIMARY KEY, title TEXT)")
             conn.execute("INSERT INTO tasks(id,title) VALUES('old','Existing')")
+            conn.commit()
+        finally:
+            conn.close()
         db.init()
         row = db.one("SELECT * FROM tasks WHERE id='old'")
         self.assertEqual(row["title"], "Existing")
@@ -433,6 +437,15 @@ class TaskStateTests(unittest.TestCase):
         retry = db.claim("vps", f"runner:{t['id']}")
         self.assertEqual(retry["phase"], "backup_after")
         self.assertEqual(retry["output"], "Completed work")
+
+    def test_all_index_assets_are_served(self):
+        client = TestClient(app)
+        res = client.get('/ai/')
+        self.assertEqual(res.status_code, 200)
+        for asset in ('chat.css', 'chat.js', 'external-records.css', 'external-records.js', 'workbench.css', 'workbench.js'):
+            r = client.get(f'/ai/assets/{asset}')
+            self.assertEqual(r.status_code, 200, f'Asset {asset} failed with {r.status_code}')
+        self.assertEqual(client.get('/ai/assets/unknown.js').status_code, 404)
 
 
 if __name__ == "__main__":

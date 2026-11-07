@@ -1190,7 +1190,7 @@ def index():
 
 @app.get('/ai/assets/{name}')
 def chat_asset(name: str):
-    if name not in {'chat.js', 'chat.css', 'external-records.js', 'external-records.css'}:
+    if name not in {'chat.js', 'chat.css', 'external-records.js', 'external-records.css', 'workbench.js', 'workbench.css'}:
         raise HTTPException(404)
     return FileResponse(STATIC / name, headers={'Cache-Control': 'no-cache'})
 
