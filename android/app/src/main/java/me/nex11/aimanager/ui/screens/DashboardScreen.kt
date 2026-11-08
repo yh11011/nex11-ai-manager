@@ -62,8 +62,8 @@ fun DashboardScreen(
     onRefreshClick: () -> Unit
 ) {
     val attentionTasks = tasks.filter { it.needsAttention }
-    val runningTasks = tasks.filter { it.status in setOf("queued", "claimed", "running", "waiting_input") }
-    val waitingReviewTasks = tasks.filter { it.status in setOf("waiting_review", "delivered") && !it.humanApproved }
+    val runningTasks = tasks.filter { it.status in setOf("queued", "claimed", "running", "waiting_quota", "upload_pending") }
+    val waitingReviewTasks = tasks.filter { it.status in setOf("waiting_review", "delivered", "waiting_input") && !it.humanApproved }
     val approvedTasks = tasks.filter { it.humanApproved }
     val draftProjects = projects.filter { it.status == "draft" }
 
@@ -103,6 +103,49 @@ fun DashboardScreen(
                     Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(4.dp))
                     Text("新增任務")
+                }
+            }
+        }
+
+        // Needs Attention Section (Questions, Waiting Review, Failed)
+        if (attentionTasks.isNotEmpty()) {
+            item {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                    )
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                Icons.Default.NotificationsActive,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "需要你處理的事項 (${attentionTasks.size})",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+
+                        attentionTasks.take(8).forEach { task ->
+                            TaskQuickCard(
+                                task = task,
+                                onClick = { onOpenTask(task.id) },
+                                onApprove = if (task.status in setOf("waiting_review", "delivered", "waiting_input") && !task.humanApproved) {
+                                    { onApproveTask(task.id) }
+                                } else null
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -188,49 +231,6 @@ fun DashboardScreen(
             }
         }
 
-        // Needs Attention Section (Questions, Waiting Review, Failed)
-        if (attentionTasks.isNotEmpty()) {
-            item {
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(14.dp),
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
-                    )
-                ) {
-                    Column(
-                        modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                Icons.Default.NotificationsActive,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(20.dp)
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = "需要你處理的事項 (${attentionTasks.size})",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-
-                        attentionTasks.take(8).forEach { task ->
-                            TaskQuickCard(
-                                task = task,
-                                onClick = { onOpenTask(task.id) },
-                                onApprove = if (task.status in setOf("waiting_review", "delivered") && !task.humanApproved) {
-                                    { onApproveTask(task.id) }
-                                } else null
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
         // 4-Stage Lifecycle Summary Grid
         item {
             Row(
@@ -288,7 +288,7 @@ fun DashboardScreen(
             TaskQuickCard(
                 task = task,
                 onClick = { onOpenTask(task.id) },
-                onApprove = if (task.status in setOf("waiting_review", "delivered") && !task.humanApproved) {
+                onApprove = if (task.status in setOf("waiting_review", "delivered", "waiting_input") && !task.humanApproved) {
                     { onApproveTask(task.id) }
                 } else null
             )

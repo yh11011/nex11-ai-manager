@@ -95,7 +95,7 @@ object NotificationHelper {
     fun classifyTaskNotification(task: TaskItem): NotificationSpec? {
         val name = task.effectiveTitle
         return when {
-            task.pendingRequestCount > 0 || task.status == "waiting_input" -> NotificationSpec(
+            task.pendingRequestCount > 0 -> NotificationSpec(
                 channelId = CHANNEL_QUESTIONS,
                 title = "等待回覆：$name",
                 body = if (task.pendingRequestCount > 0) {
@@ -114,7 +114,7 @@ object NotificationHelper {
                 title = "任務執行失敗：$name",
                 body = task.error?.take(120) ?: "點擊查看錯誤原因或接續執行"
             )
-            task.status in setOf("waiting_review", "delivered") && !task.humanApproved -> NotificationSpec(
+            task.status in setOf("waiting_review", "delivered", "waiting_input") && !task.humanApproved -> NotificationSpec(
                 channelId = CHANNEL_REVIEWS,
                 title = "完成待驗收：$name",
                 body = "AI 已完成回合交付，點擊檢視結果並點選「本人驗收確認」"
@@ -123,7 +123,7 @@ object NotificationHelper {
         }
     }
 
-    private fun postNotification(
+    fun postNotification(
         context: Context,
         taskId: String,
         channelId: String,

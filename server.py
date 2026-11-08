@@ -36,6 +36,7 @@ from mcp_app import create_mcp
 from mcp_transport import EventMcpTransport
 import mcp_events
 import model_capabilities
+import mobile_push
 
 
 @asynccontextmanager
@@ -43,9 +44,13 @@ async def lifespan(app):
     db.init()
     async with mcp.session_manager.run():
         delivery = asyncio.create_task(mcp_events.delivery_loop())
+        push_delivery = asyncio.create_task(mobile_push.delivery_loop())
         try:
             yield
         finally:
+            push_delivery.cancel()
+            with suppress(asyncio.CancelledError):
+                await push_delivery
             delivery.cancel()
             with suppress(asyncio.CancelledError):
                 await delivery
@@ -271,7 +276,8 @@ async def login(body: Login, response: Response):
 
 
 @app.post("/ai/api/logout")
-def logout(response: Response):
+def logout(response: Response, request: Request):
+    db.remove_mobile_push(digest(request.cookies.get("ai_session", "")))
     response.delete_cookie("ai_session", path="/ai")
     return {"ok": True}
 
@@ -1205,6 +1211,29 @@ mcp = create_mcp(sys.modules[__name__])
 import desktop_api
 desktop_api.register_routes(app, owner, machine_auth)
 model_capabilities.register_routes(app, machine_auth)
+
+
+class MobilePushRegistration(BaseModel):
+    token: str = Field(min_length=20, max_length=4096, pattern=r"^[A-Za-z0-9_:\-]+$")
+
+
+@app.post("/ai/api/mobile/push")
+def register_mobile_push(body: MobilePushRegistration, request: Request, _=Depends(owner)):
+    cookie = request.cookies.get("ai_session", "")
+    try:
+        payload = jwt.decode(cookie, JWT_SECRET, algorithms=["HS256"])
+        expires = int(payload["exp"])
+    except (JWTError, KeyError, ValueError, TypeError):
+        raise HTTPException(401, "Mobile login required")
+    db.register_mobile_push(body.token, digest(cookie), expires)
+    return {"enabled": mobile_push.configured()}
+
+
+@app.delete("/ai/api/mobile/push")
+def unregister_mobile_push(request: Request, _=Depends(owner)):
+    db.remove_mobile_push(digest(request.cookies.get("ai_session", "")))
+    return {"ok": True}
+
 
 # Explicit parent lifespan runs the mounted MCP session manager.
 app.mount("/ai", EventMcpTransport(mcp))

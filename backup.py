@@ -10,7 +10,7 @@ from pathlib import Path
 import db
 
 SKIP_DIRS = {".git", ".venv", "venv", "node_modules", "__pycache__", ".codex", ".gemini", ".ssh", "build"}
-SKIP_NAMES = {".env", "id_rsa", "id_ed25519", "credentials.json", "secrets.json", "hosts.yml", "local.properties"}
+SKIP_NAMES = {".env", "id_rsa", "id_ed25519", "credentials.json", "secrets.json", "hosts.yml", "local.properties", "google-services.json"}
 SKIP_SUFFIX = {".pem", ".p12", ".pfx", ".key", ".keystore", ".jks", ".db", ".sqlite", ".sqlite3"}
 KEEP_HIDDEN = {".gitignore", ".gitattributes", ".editorconfig"}
 SECRET = re.compile(rb"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----|sk-(?:proj-)?[A-Za-z0-9_-]{20,}")

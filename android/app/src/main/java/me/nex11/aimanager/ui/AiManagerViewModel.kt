@@ -127,6 +127,7 @@ class AiManagerViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch {
             sessionStore.isLoggedIn.collect { loggedIn ->
                 if (loggedIn) {
+                    me.nex11.aimanager.notifications.PushRegistrationWorker.schedule(getApplication())
                     refreshAll(isInitial = !hasCompletedInitialSync)
                     hasCompletedInitialSync = true
                 } else {
@@ -374,6 +375,7 @@ class AiManagerViewModel(application: Application) : AndroidViewModel(applicatio
                 }
                 val resultObj = JSONObject().put("answers", answersObj)
                 api.answerConversationRequest(taskId, requestId, resultObj)
+                _bannerMessage.value = "回答已送達伺服器，正在確認 AI 接續狀態"
                 refreshTasksAndActiveDetail()
             } catch (e: Exception) {
                 _bannerMessage.value = "送出回答失敗：${e.message}"
@@ -386,6 +388,7 @@ class AiManagerViewModel(application: Application) : AndroidViewModel(applicatio
             try {
                 val resultObj = JSONObject().put("decision", decision)
                 api.answerConversationRequest(taskId, requestId, resultObj)
+                _bannerMessage.value = "回答已送達伺服器，正在確認 AI 接續狀態"
                 refreshTasksAndActiveDetail()
             } catch (e: Exception) {
                 _bannerMessage.value = "送出核准決定失敗：${e.message}"
@@ -398,6 +401,7 @@ class AiManagerViewModel(application: Application) : AndroidViewModel(applicatio
             try {
                 val resultObj = JSONObject().put("action", action)
                 api.answerConversationRequest(taskId, requestId, resultObj)
+                _bannerMessage.value = "回答已送達伺服器，正在確認 AI 接續狀態"
                 refreshTasksAndActiveDetail()
             } catch (e: Exception) {
                 _bannerMessage.value = "回應 MCP 請求失敗：${e.message}"

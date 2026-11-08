@@ -57,7 +57,27 @@ android {
     }
 }
 
+// Configuration is supplied locally; never commit Firebase project files.
+val firebaseConfig = file("google-services.json")
+if (firebaseConfig.exists()) {
+    val config = groovy.json.JsonSlurper().parseText(firebaseConfig.readText()) as Map<*, *>
+    val project = config["project_info"] as Map<*, *>
+    val client = (config["client"] as List<*>).map { it as Map<*, *> }.first {
+        val info = it["client_info"] as Map<*, *>
+        (info["android_client_info"] as Map<*, *>)["package_name"] == "me.nex11.aimanager"
+    }
+    val info = client["client_info"] as Map<*, *>
+    val key = (client["api_key"] as List<*>).first() as Map<*, *>
+    android.defaultConfig {
+        resValue("string", "google_app_id", info["mobilesdk_app_id"].toString())
+        resValue("string", "gcm_defaultSenderId", project["project_number"].toString())
+        resValue("string", "project_id", project["project_id"].toString())
+        resValue("string", "google_api_key", key["current_key"].toString())
+    }
+}
+
 dependencies {
+    implementation("com.google.firebase:firebase-messaging:24.1.1")
     implementation(libs.core.ktx)
     implementation(libs.lifecycle.runtime)
     implementation(libs.lifecycle.runtime.compose)

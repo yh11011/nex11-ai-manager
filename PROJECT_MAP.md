@@ -22,7 +22,7 @@
 | VPS CLI 執行、tmux 並行與 SSH 診斷 | `runner.py`、`terminals.py` | `scheduler.py`、`db.py`、`static/index.html` | tests/test_runner.py、tests/test_parallel.py、tests/parallel_smoke.py --live |
 | 同專案並行隔離與任務分支 | `workspaces.py` | `db.py`、`conversations.py`、`backup.py` | tests/test_parallel.py、tests/parallel_smoke.py --live |
 | Windows 桌面版與跨機器步驟 | `desktop/`、`desktop_api.py` | `desktop_worker.py`、`desktop_dispatch.py`、`db.py`、`docs/DESKTOP.md` | tests/test_desktop.py、desktop/npm test、Windows CI smoke |
-| Android 原生手機版 | `android/`、`desktop_api.py` | `deploy/publish-mobile.py`、`static/index.html`、`backup.py`、`docs/MOBILE.md` | tests/test_desktop.py、tests/test_backup.py、android/gradlew testDebugUnitTest assembleDebug |
+| Android 原生手機版 | `android/`、`desktop_api.py`、`mobile_push.py` | `deploy/publish-mobile.py`、`static/index.html`、`backup.py`、`docs/MOBILE.md` | tests/test_mobile_push.py、tests/test_desktop.py、tests/test_backup.py、android/gradlew testDebugUnitTest assembleDebug |
 | 工具 Markdown 清單 | `tool_inventory.py` | `scheduler.py`、`desktop_worker.py`、`TOOLS.notes.md`（data／本機執行資料） | tests/test_desktop.py |
 | Windows 代理 | `agent.py` | `deploy/install-windows.ps1`、`tests/test_runner.py` | tests/test_runner.py |
 | 工作備份 | `backup.py` | `tests/test_backup.py` | tests/test_backup.py |
@@ -41,6 +41,7 @@
 
 每輪修改後核對並新增一筆，最多 20 筆，最新在前；純討論與唯讀查詢不新增。
 
+- 2026-11-08：新增 Android FCM 裝置註冊與背景通知服務、請求去重與失敗重試；首頁待辦優先，修正完成回合通知分類。Firebase 設定與真機驗收待完成。
 - 2026-11-05：修復 /ai/assets/ 靜態資源未放行工作台資源（workbench.js/css）導致前端 404 的問題；conversations 相容非 POSIX 環境並補齊資源回歸測試。
 - 2026-11-04：補齊工作台完成後的主對話收尾回歸，避免將正常完成摘要誤當成停止工作；路徑與職責不變。
 - 2026-11-04：新增 Codex 統籌工作台、Antigravity ACP 原生互動與 tmux 接手；加入桌面模型能力回報、交接／停止防重與隔離實測。
@@ -60,4 +61,3 @@
 - 2026-10-06：完成 OpenClaw main 完整執行權限驗收，補齊 deny 移除、熱載入失敗處理及主機 approvals 還原指引；入口與職責無變動。
 - 2026-10-05：新增 worker-handoff 與 cloudflare-release-planning 管理者技能，官方文件導向提示詞與對話續接；五項精簡技能同步 OpenClaw。
 - 2026-10-05：更新 OpenClaw 計畫確認後自主交付、互動式 tmux 與記憶規則；個人資料只留本機，共用模板與派工指引同步。
-- 2026-10-05：記錄 Codex 0.159.1 隔離安裝與 appServer.command，預設改為 6.1 Sol／6 Sol fallback，補充代理覆蓋及 Gateway 驗收；入口與職責無變動。

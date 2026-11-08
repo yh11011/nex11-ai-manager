@@ -38,6 +38,10 @@ def connect():
 def init():
     with connect() as db:
         db.executescript("""
+        CREATE TABLE IF NOT EXISTS mobile_push_devices (
+          token TEXT PRIMARY KEY, session_hash TEXT NOT NULL, expires_at INTEGER NOT NULL,
+          signatures TEXT NOT NULL DEFAULT '{}'
+        );
         CREATE TABLE IF NOT EXISTS external_work_records (
           id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, metadata TEXT NOT NULL,
           state TEXT NOT NULL DEFAULT 'unknown', observed_at TEXT,
@@ -1861,3 +1865,36 @@ def acp_runtime(task_id, *, pid=None, thread_id=None, output=None, clear_pid=Non
 def resolve_workbench_requests(task_id, connection):
     with connect() as conn:
         conn.execute("UPDATE workbench_requests SET state='resolved' WHERE task_id=? AND connection=? AND state='sent'", (task_id, connection))
+
+
+def register_mobile_push(token, session_hash, expires_at):
+    with connect() as conn:
+        conn.execute("INSERT INTO mobile_push_devices(token,session_hash,expires_at) VALUES(?,?,?) "
+                     "ON CONFLICT(token) DO UPDATE SET session_hash=excluded.session_hash, expires_at=excluded.expires_at",
+                     (token, session_hash, expires_at))
+
+
+def remove_mobile_push(session_hash):
+    with connect() as conn:
+        conn.execute("DELETE FROM mobile_push_devices WHERE session_hash=?", (session_hash,))
+
+
+def mobile_push_devices():
+    with connect() as conn:
+        conn.execute("DELETE FROM mobile_push_devices WHERE expires_at<=?", (now(),))
+        return [dict(row) for row in conn.execute("SELECT * FROM mobile_push_devices")]
+
+
+def save_mobile_push_state(token, signatures):
+    with connect() as conn:
+        conn.execute("UPDATE mobile_push_devices SET signatures=? WHERE token=?", (json.dumps(signatures), token))
+
+
+def delete_mobile_push_token(token):
+    with connect() as conn:
+        conn.execute("DELETE FROM mobile_push_devices WHERE token=?", (token,))
+
+
+def mobile_attention_requests():
+    return many("SELECT id,task_id,state FROM conversation_requests WHERE state IN ('pending','uncertain') "
+                "UNION ALL SELECT id,task_id,state FROM workbench_requests WHERE state IN ('pending','uncertain')")

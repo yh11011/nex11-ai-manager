@@ -47,6 +47,9 @@ class ModelsAndSseTest {
         assertNotNull(reviewSpec)
         assertEquals(NotificationHelper.CHANNEL_REVIEWS, reviewSpec!!.channelId)
 
+        val idle = delivered.copy(status = "waiting_input")
+        assertEquals(NotificationHelper.CHANNEL_REVIEWS, NotificationHelper.classifyTaskNotification(idle)!!.channelId)
+        assertNull(NotificationHelper.classifyTaskNotification(idle.copy(humanApproved = true)))
         val approved = delivered.copy(humanApproved = true)
         assertFalse(approved.needsAttention)
         assertNull(NotificationHelper.classifyTaskNotification(approved))

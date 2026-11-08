@@ -7,3 +7,5 @@ websockets>=15,<16
 mcp==1.30.0
 python-multipart>=0.0.22,<1
 jsonschema>=4,<5
+
+firebase-admin>=6.6,<8

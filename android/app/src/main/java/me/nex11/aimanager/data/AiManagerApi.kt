@@ -81,8 +81,13 @@ class AiManagerApi(val sessionStore: AuthSessionStore) {
         return json.optString("username", username.trim())
     }
 
+    suspend fun registerPush(token: String) {
+        requestJson("POST", "/mobile/push", JSONObject().put("token", token))
+    }
+
     suspend fun logout() {
         try {
+            requestJson("DELETE", "/mobile/push")
             requestJson("POST", "/logout")
         } finally {
             sessionStore.clearSession()

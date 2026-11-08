@@ -25,3 +25,16 @@ Android 原生手機版（`me.nex11.aimanager`）以 Kotlin 與 Jetpack Compose 
 3. **下載入口**：
    - 網頁端：`https://nex11.me/ai/#devices`（「裝置與 CLI → Android 手機版」）點擊「下載 Android 手機版 APK」（`GET /ai/api/mobile/apk`）。
    - 手機 App 內：「管理設定 → 裝置與更新」一鍵檢查並下載最新 APK。
+
+## FCM 背景通知（設定後啟用）
+
+`mobile_push.py` 每五秒掃描實際 pending／uncertain 請求，以請求 ID 與狀態去重，透過 FCM 通知手機；不修改任務狀態。失敗保留重試，失效 token 移除。裝置註冊綁定登入 session 到期時間，登出撤銷；過期後需重新登入。推播只含通用文案與任務 ID，不傳送問題、回答或憑證。通知只是提醒，送達與接續仍以任務詳情為準。
+
+啟用步驟：
+
+1. 在 Firebase Console 建立專案，新增 Android 應用程式 `me.nex11.aimanager`，下載設定至本機 `android/app/google-services.json`（已排除 Git 與工作備份）。
+2. 確認 Firebase Cloud Messaging API 已啟用，建立具發送權限的服務帳戶；私鑰 JSON 保存於 Git 與工作目錄外，權限設為 600。
+3. 安裝 requirements.txt，於 web service 的環境設定 `AI_MANAGER_FIREBASE_CREDENTIALS` 為該私鑰絕對路徑，再依既有流程重啟 web service。
+4. 帶設定檔建置 APK、安裝並登入，允許通知。使用隔離測試任務確認背景收到提醒、點入正確任務、回答後接續，以及新問題再次通知。
+
+沒有設定檔時 APK 仍可建置並沿用輪詢；伺服器未設定憑證時不發送推播。FCM 仍受手機網路、通知權限及系統限制影響，不能保證零延遲；使用者強制停止 App 後需重新開啟。後端發送成功只代表 FCM 接受，並非手機已顯示。正式設定及真機驗收完成前，不視為即時通知已上線。

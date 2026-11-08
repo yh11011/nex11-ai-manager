@@ -44,8 +44,7 @@ data class TaskItem(
 
     val needsAttention: Boolean
         get() = pendingRequestCount > 0 || uncertainRequestCount > 0 ||
-            status == "waiting_input" ||
-            (status in setOf("waiting_review", "delivered") && !humanApproved) ||
+            (status in setOf("waiting_review", "delivered", "waiting_input") && !humanApproved) ||
             status == "failed"
 
     companion object {

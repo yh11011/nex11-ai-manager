@@ -15,3 +15,6 @@ android/local.properties
 *.jks
 build/
 *.spec
+
+android/app/google-services.json
+*firebase*adminsdk*.json

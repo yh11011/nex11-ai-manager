@@ -24,6 +24,7 @@ class TaskNotificationWorker(
         }
         return try {
             val api = AiManagerApi(store)
+            PushRegistrationWorker.schedule(applicationContext)
             val tasks = api.listTasks()
             NotificationHelper.inspectAndNotify(applicationContext, store, tasks, initialSync = false)
             Result.success()
