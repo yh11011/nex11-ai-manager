@@ -35,9 +35,11 @@
 
 ## 部署與交付入口
 
-正式入口 https://nex11.me/ai/；模板在 deploy/，目前服務工作目錄為本專案。程式部署按影響重啟 `ai-manager-web.service` 或 `ai-manager-scheduler.service`，先檢查執行中任務與租約，再驗證服務及頁面。純指引變更不重啟。
+正式入口 https://nex11.me/ai/；模板在 deploy/。網頁服務由 systemd release.conf 指向 `/home/ubuntu/nex11/ai-manager-releases/04ff47e` 已提交版本；資料庫沿用本專案 data/，專案根目錄固定 `/home/ubuntu/nex11`。排程服務仍使用本專案。程式部署按影響重啟 `ai-manager-web.service` 或 `ai-manager-scheduler.service`，先檢查執行中任務與租約，再驗證服務及頁面。純指引變更不重啟。
 
 ## 最近更新
+
+- 2026-11-14：網頁部署至獨立已提交版本 04ff47e，避免載入開發中修改；保留原資料庫與專案根目錄。
 
 - 2026-11-14：工作專案選單新增 VPS 資料夾建立與使用中／封存分區、封存恢復 API；入口仍為 server.py 與 static/index.html。
 
