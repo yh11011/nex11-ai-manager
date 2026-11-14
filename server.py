@@ -334,6 +334,51 @@ def validate_destination(machine, cwd):
         raise HTTPException(400, "Directory does not exist on VPS")
 
 
+class WorkspaceIn(BaseModel):
+    machine: str = "vps"
+    name: str = Field(min_length=1, max_length=100)
+
+
+class WorkspaceArchiveIn(BaseModel):
+    machine: str = "vps"
+    cwd: str
+    archived: bool
+
+
+def workspace_registry():
+    with db.connect() as conn:
+        conn.execute("CREATE TABLE IF NOT EXISTS workspace_registry (machine TEXT, cwd TEXT, archived INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(machine,cwd))")
+
+
+@app.post("/ai/api/workspaces")
+def create_workspace(body: WorkspaceIn, _=Depends(owner)):
+    validate_machine(body.machine)
+    if body.machine != "vps":
+        raise HTTPException(400, "新建資料夾目前支援 VPS；其他機器請先建立資料夾，再手動指定路徑。")
+    name = body.name.strip()
+    if not re.fullmatch(r"[\w-][\w .-]{0,99}", name) or name in (".", ".."):
+        raise HTTPException(400, "專案名稱不可包含路徑分隔符號或特殊符號")
+    root = Path(os.environ.get("AI_MANAGER_PROJECT_ROOT", Path(__file__).parent.parent)).resolve()
+    path = root / name
+    try:
+        path.mkdir(mode=0o755)
+    except FileExistsError:
+        raise HTTPException(409, "同名路徑已存在，請選擇原有專案或更換名稱")
+    except OSError:
+        raise HTTPException(400, "無法建立專案資料夾，請檢查專案根目錄權限")
+    return {"name": name, "cwd": str(path)}
+
+
+@app.put("/ai/api/workspaces/archive")
+def archive_workspace(body: WorkspaceArchiveIn, _=Depends(owner)):
+    validate_machine(body.machine)
+    workspace_registry()
+    with db.connect() as conn:
+        conn.execute("INSERT INTO workspace_registry(machine,cwd,archived) VALUES(?,?,?) ON CONFLICT(machine,cwd) DO UPDATE SET archived=excluded.archived",
+                     (body.machine, body.cwd, int(body.archived)))
+    return {"archived": body.archived}
+
+
 @app.get("/ai/api/workspaces")
 def workspaces(machine: str = "vps", _=Depends(owner)):
     validate_machine(machine)
@@ -352,6 +397,11 @@ def workspaces(machine: str = "vps", _=Depends(owner)):
             paths.add(str(Path(row["cwd"]).resolve()) if machine == "vps" else row["cwd"])
     items = [{"name": path.rstrip("/\\").replace("\\", "/").rsplit("/", 1)[-1] or path,
               "cwd": path} for path in paths]
+    workspace_registry()
+    archived = {row["cwd"] for row in db.many("SELECT cwd FROM workspace_registry WHERE machine=? AND archived=1", (machine,))}
+    for item in items:
+        if item["cwd"] in archived:
+            item["archived"] = True
     return sorted(items, key=lambda item: (item["name"].casefold(), item["cwd"]))
 
 

@@ -383,7 +383,17 @@ async function loadWorkspace(id,machine){
   const current=input.value.trim(),wasCustom=select.value==='custom';
   select.replaceChildren(new Option('請選擇工作專案',''));
   const counts={};for(const item of items)counts[item.name]=(counts[item.name]||0)+1;
-  for(const item of items)select.add(new Option(item.name+(counts[item.name]>1?' · '+item.cwd:''),item.cwd));
+  for(const archived of [false,true]){
+    const group=document.createElement('optgroup');group.label=archived?'已封存（歷史專案）':'使用中';
+    for(const item of items.filter(x=>!!x.archived===archived))group.append(new Option(item.name+(counts[item.name]>1?' · '+item.cwd:''),item.cwd));
+    if(group.children.length)select.append(group);
+  }
+  select.add(new Option('＋ 建立新專案…','new'));
+  if(!$(id+'Archive')){
+    const button=document.createElement('button');button.type='button';button.id=id+'Archive';button.textContent='封存／恢復所選專案';
+    select.parentElement.append(button);
+  }
+  $(id+'Archive').onclick=async()=>{const cwd=input.value.trim();const item=items.find(x=>x.cwd===cwd);if(!item)return;try{await api('/workspaces/archive','PUT',{machine,cwd,archived:!item.archived});await loadWorkspace(id,machine)}catch(error){msg(error)}};
   select.add(new Option('其他專案（手動指定路徑）…','custom'));
   select.value=current&&items.some(item=>item.cwd===current)?current:current||wasCustom?'custom':'';
   input.value=current;input.hidden=select.value!=='custom';input.required=!input.hidden;
@@ -392,7 +402,14 @@ async function loadWorkspace(id,machine){
   if(id==='cwd')updateReview();
 }
 for(const id of ['cwd','projectCwd','scheduleCwd','workbenchCwd']){
-  $(id+'Project').addEventListener('change',()=>{
+  $(id+'Project').addEventListener('change',async()=>{
+    if($(id+'Project').value==='new'){
+      const machine=$(id+'Project').dataset.machine;
+      const name=window.prompt('新專案名稱（將在所選機器的專案根目錄建立資料夾）');
+      if(!name){$(id+'Project').value='';$(id).value='';return}
+      try{const created=await api('/workspaces','POST',{machine,name});$(id).value=created.cwd;await loadWorkspace(id,machine)}catch(error){$(id+'Project').value='';$(id).value='';msg(error)}
+      return;
+    }
     const custom=$(id+'Project').value==='custom';
     $(id).hidden=!custom;$(id).required=custom;
     $(id).value=custom?'':$(id+'Project').value;
