@@ -1105,5 +1105,54 @@
     "central": false,
     "copy_of": "/home/ubuntu/obsidian-vault",
     "routes": []
+  },
+  {
+    "root": "/home/ubuntu/nex11/db-manager",
+    "title": "DB Manager",
+    "central": false,
+    "routes": [
+      {
+        "feature": "後端 API 與資料庫核心",
+        "first": "backend/app.py",
+        "related": [
+          "backend/core.py"
+        ]
+      },
+      {
+        "feature": "前端介面",
+        "first": "frontend/src/main.tsx",
+        "related": [
+          "frontend/src/style.css"
+        ]
+      }
+    ]
+  },
+  {
+    "root": "/home/ubuntu/cyber-rag",
+    "title": "Cyber-RAG",
+    "central": false,
+    "routes": []
+  },
+  {
+    "root": "/home/ubuntu/nex-ime",
+    "title": "NexIME",
+    "central": false,
+    "routes": []
+  },
+  {
+    "root": "/home/ubuntu/ai-workflow",
+    "title": "跨平台 AI 協作工作流",
+    "central": false,
+    "routes": [
+      {
+        "feature": "安裝與自檢器",
+        "first": "install.py",
+        "related": [
+          "guards/pre_tool_guard.py",
+          "guards/git_guard.py",
+          "guards/stop_verify.py"
+        ]
+      }
+    ]
   }
 ]

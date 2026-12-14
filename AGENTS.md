@@ -19,4 +19,4 @@
 
 `.venv/bin/python -m unittest discover -s tests -v`。指引工具改動執行 `python3 docs/agent-guides/validate.py` 與 `python3 docs/agent-guides/sync.py --check`。
 
-正式入口 https://nex11.me/ai/；模板在 deploy/，目前服務工作目錄為本專案。程式部署按影響重啟 `ai-manager-web.service` 或 `ai-manager-scheduler.service`，先檢查執行中任務與租約，再驗證服務及頁面。純指引變更不重啟。
+正式入口 https://nex11.me/ai/；模板在 deploy/，網頁服務由 systemd 指向 `/home/ubuntu/nex11/ai-manager-releases/` 獨立已提交版本，排程服務工作目錄為本專案。程式部署按影響重啟 `ai-manager-web.service` 或 `ai-manager-scheduler.service`，先檢查執行中任務與租約，再驗證服務及頁面。純指引變更不重啟。

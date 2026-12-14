@@ -7,6 +7,11 @@
       "initial_sha256": null
     },
     {
+      "source": "global/AGENTS.md",
+      "target": "/home/ubuntu/.gemini/AGENTS.md",
+      "initial_sha256": null
+    },
+    {
       "source": "local/nex11/cloud/AGENTS.md",
       "target": "/home/ubuntu/nex11/cloud/AGENTS.md",
       "initial_sha256": "173402ecb1a9006149781e908e9cac5b74debb5e501fa7a5db63cd9339bb07d8"
