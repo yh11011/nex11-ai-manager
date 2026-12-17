@@ -10,7 +10,7 @@ import time
 from collections import defaultdict, deque
 from html import escape
 from threading import Lock
-from urllib.parse import quote, urlencode, urlsplit
+from urllib.parse import quote, unquote_plus, urlencode, urlsplit
 
 from fastapi import HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
@@ -87,8 +87,9 @@ def register_oauth_routes(app, authenticate):
     async def oauth_error(request, exc):
         if request.url.path.startswith("/ai/oauth/") and isinstance(exc.detail, str) and (
                 exc.detail.startswith("invalid_") or exc.detail == "unsupported_grant_type"):
-            return JSONResponse({"error": exc.detail}, status_code=exc.status_code,
-                                headers={"Cache-Control": "no-store"})
+            headers = dict(exc.headers or {})
+            headers["Cache-Control"] = "no-store"
+            return JSONResponse({"error": exc.detail}, status_code=exc.status_code, headers=headers)
         return await http_exception_handler(request, exc)
 
     @app.get("/.well-known/oauth-authorization-server/ai")
@@ -101,8 +102,9 @@ def register_oauth_routes(app, authenticate):
                 "response_types_supported": ["code"],
                 "grant_types_supported": ["authorization_code", "refresh_token"],
                 "code_challenge_methods_supported": ["S256"],
-                "token_endpoint_auth_methods_supported": ["none"],
-                "scopes_supported": SCOPES.split()}
+                "token_endpoint_auth_methods_supported": ["none", "client_secret_post", "client_secret_basic"],
+                "scopes_supported": SCOPES.split(),
+                "authorization_response_iss_parameter_supported": True}
 
     @app.get("/.well-known/oauth-protected-resource/ai/mcp")
     @app.get("/ai/.well-known/oauth-protected-resource")
@@ -130,15 +132,24 @@ def register_oauth_routes(app, authenticate):
         if (not isinstance(redirects, list) or not 1 <= len(redirects) <= 10
                 or any(not valid_redirect(uri) for uri in redirects)):
             raise HTTPException(400, "Use HTTPS or loopback redirect_uris")
-        if body.get("token_endpoint_auth_method", "none") != "none":
-            raise HTTPException(400, "Only public PKCE clients are supported")
-        result = {"client_id": "ai_" + secrets.token_urlsafe(24),
+        auth_method = body.get("token_endpoint_auth_method", "none")
+        if auth_method not in {"none", "client_secret_post", "client_secret_basic"}:
+            raise HTTPException(400, "Unsupported token_endpoint_auth_method")
+        now = time.time()
+        stored = {"client_id": "ai_" + secrets.token_urlsafe(24),
+                  "client_id_issued_at": int(now),
                   "client_name": str(body.get("client_name") or "ChatGPT")[:100],
                   "redirect_uris": redirects, "grant_types": ["authorization_code", "refresh_token"],
-                  "response_types": ["code"], "token_endpoint_auth_method": "none"}
+                  "response_types": ["code"], "token_endpoint_auth_method": auth_method}
+        result = dict(stored)
+        if auth_method != "none":
+            raw_secret = "aisec_" + secrets.token_urlsafe(32)
+            stored["client_secret_hash"] = digest(raw_secret)
+            result["client_secret"] = raw_secret
+            result["client_secret_expires_at"] = 0
         with db.connect() as conn:
             conn.execute("INSERT INTO oauth_clients VALUES (?,?,?)",
-                         (result["client_id"], json.dumps(result), time.time()))
+                         (stored["client_id"], json.dumps(stored), now))
         return result
 
     @app.get("/ai/oauth/authorize", response_class=HTMLResponse)
@@ -151,16 +162,17 @@ def register_oauth_routes(app, authenticate):
                 or code_challenge_method != "S256"
                 or not re.fullmatch(r"[A-Za-z0-9_-]{43}", code_challenge)):
             raise HTTPException(400, "Invalid authorization request")
-        if resource != RESOURCE:
+        target_resource = resource or RESOURCE
+        if target_resource != RESOURCE:
             raise HTTPException(400, "invalid_target")
-        effective_scope = valid_scope(scope)
+        effective_scope = valid_scope(scope or SCOPES)
         # Some browsers apply form-action to the POST's redirect destination.
         # Permit only this request's registered callback origin, not all HTTPS.
         callback = urlsplit(redirect_uri)
         callback_origin = callback.scheme + "://" + quote(callback.netloc, safe="[]:.-")
         pending = secrets.token_urlsafe(32)
         payload = dict(client_id=client_id, redirect_uri=redirect_uri, challenge=code_challenge,
-                       scope=effective_scope, resource=resource, state=state)
+                       scope=effective_scope, resource=target_resource, state=state)
         with db.connect() as conn:
             conn.execute("DELETE FROM oauth_requests WHERE expires<?", (time.time(),))
             conn.execute("INSERT INTO oauth_requests VALUES (?,?,?)",
@@ -217,7 +229,7 @@ def register_oauth_routes(app, authenticate):
             if not conn.execute("DELETE FROM oauth_requests WHERE hash=? AND expires>?",
                                 (digest(pending), time.time())).rowcount:
                 raise HTTPException(400, "Expired authorization request")
-            query = {"state": saved["state"]}
+            query = {"state": saved["state"], "iss": ISSUER}
             if decision == "deny":
                 query["error"] = "access_denied"
             else:
@@ -239,16 +251,53 @@ def register_oauth_routes(app, authenticate):
                              "expires_in": 3600, "scope": scope},
                             headers={"Cache-Control": "no-store", "Pragma": "no-cache"})
 
+    def parse_basic_auth(auth_header):
+        if not auth_header:
+            return None, None
+        scheme, _, encoded = auth_header.partition(" ")
+        if scheme.lower() != "basic" or not encoded.strip():
+            raise HTTPException(401, "invalid_client", headers={"WWW-Authenticate": 'Basic realm="ai-manager"'})
+        try:
+            decoded = base64.b64decode(encoded.strip(), validate=True).decode("utf-8")
+        except Exception:
+            raise HTTPException(401, "invalid_client", headers={"WWW-Authenticate": 'Basic realm="ai-manager"'})
+        if ":" not in decoded:
+            raise HTTPException(401, "invalid_client", headers={"WWW-Authenticate": 'Basic realm="ai-manager"'})
+        raw_id, raw_secret = decoded.split(":", 1)
+        return unquote_plus(raw_id), unquote_plus(raw_secret)
+
     @app.post("/ai/oauth/token")
     async def token(request: Request):
         rate("token", 120)
         form = await request.form()
-        return await run_in_threadpool(exchange_token, form)
+        return await run_in_threadpool(exchange_token, form, request.headers.get("authorization", ""))
 
-    def exchange_token(form):
-        client_id = str(form.get("client_id", ""))
-        client(client_id)
-        if form.get("resource", RESOURCE) != RESOURCE:
+    def exchange_token(form, auth_header=""):
+        basic_id, basic_secret = parse_basic_auth(auth_header)
+        form_id = str(form.get("client_id", ""))
+        form_secret = str(form.get("client_secret", ""))
+        if basic_id is not None and form_id and form_id != basic_id:
+            raise HTTPException(400, "invalid_client")
+        if basic_id is not None and form_secret:
+            raise HTTPException(400, "invalid_client")
+        client_id = basic_id if basic_id is not None else form_id
+        try:
+            info = client(client_id)
+        except HTTPException:
+            if basic_id is not None:
+                raise HTTPException(401, "invalid_client", headers={"WWW-Authenticate": 'Basic realm="ai-manager"'})
+            raise
+        auth_method = info.get("token_endpoint_auth_method", "none")
+        expected_hash = info.get("client_secret_hash") or ""
+        if auth_method == "client_secret_basic":
+            if basic_secret is None or not expected_hash or not secrets.compare_digest(expected_hash, digest(basic_secret)):
+                raise HTTPException(401, "invalid_client", headers={"WWW-Authenticate": 'Basic realm="ai-manager"'})
+        elif auth_method == "client_secret_post":
+            if not form_secret or not expected_hash or not secrets.compare_digest(expected_hash, digest(form_secret)):
+                raise HTTPException(400, "invalid_client")
+        elif basic_id is not None:
+            raise HTTPException(401, "invalid_client", headers={"WWW-Authenticate": 'Basic realm="ai-manager"'})
+        if (form.get("resource") or RESOURCE) != RESOURCE:
             raise HTTPException(400, "invalid_target")
         grant = form.get("grant_type")
         with db.connect() as conn:
@@ -270,7 +319,7 @@ def register_oauth_routes(app, authenticate):
                                    (digest(raw), client_id, time.time())).fetchone()
                 if not row:
                     raise HTTPException(400, "invalid_grant")
-                scope = valid_scope(str(form.get("scope", row["scope"])))
+                scope = valid_scope(str(form.get("scope") or row["scope"]))
                 if not set(scope.split()) <= set(row["scope"].split()):
                     raise HTTPException(400, "invalid_scope")
                 conn.execute("DELETE FROM oauth_tokens WHERE hash=?", (digest(raw),))

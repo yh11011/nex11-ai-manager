@@ -1,5 +1,6 @@
 """OAuth and MCP integration tests; no scheduler, real credentials or live AI."""
 import asyncio
+import base64
 import json
 import os
 import re
@@ -466,3 +467,128 @@ class McpTests(unittest.TestCase):
         policy = page.headers["content-security-policy"]
         self.assertEqual(policy.count("form-action"), 2)  # second occurrence is encoded hostname text
         self.assertIn("https://example.com%3Bform-action; frame-ancestors 'none'", policy)
+
+    def test_confidential_dcr_client_secret_post_and_basic_and_iss(self):
+        discovery = self.client.get("/.well-known/oauth-authorization-server/ai").json()
+        self.assertEqual(
+            discovery["token_endpoint_auth_methods_supported"],
+            ["none", "client_secret_post", "client_secret_basic"],
+        )
+        self.assertTrue(discovery["authorization_response_iss_parameter_supported"])
+
+        # Unsupported auth method is rejected.
+        bad = self.client.post("/ai/oauth/register", json={
+            "client_name": "Bad",
+            "redirect_uris": ["https://oauth-redirect.googleusercontent.com/r/test"],
+            "token_endpoint_auth_method": "private_key_jwt",
+        })
+        self.assertEqual(bad.status_code, 400)
+
+        # 1. client_secret_post (Google / Gemini style)
+        callback = "https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-test"
+        reg_post = self.client.post("/ai/oauth/register", json={
+            "client_name": "Google",
+            "redirect_uris": [callback],
+            "token_endpoint_auth_method": "client_secret_post",
+        })
+        self.assertEqual(reg_post.status_code, 201, reg_post.text)
+        post_client = reg_post.json()
+        self.assertEqual(post_client["token_endpoint_auth_method"], "client_secret_post")
+        self.assertTrue(post_client["client_secret"].startswith("aisec_"))
+        self.assertEqual(post_client["client_secret_expires_at"], 0)
+        stored_row = json.loads(db.one("SELECT payload FROM oauth_clients WHERE client_id=?",
+                                       (post_client["client_id"],))["payload"])
+        self.assertNotIn("client_secret", stored_row)
+        self.assertEqual(stored_row["client_secret_hash"], oauth.digest(post_client["client_secret"]))
+
+        verifier = "g" * 64
+        page = self.client.get("/ai/oauth/authorize", params={
+            "client_id": post_client["client_id"],
+            "redirect_uri": callback,
+            "code_challenge": oauth.challenge(verifier),
+            "code_challenge_method": "S256",
+            "state": "g-state",
+            "scope": "",
+            "resource": "",
+        })
+        self.assertEqual(page.status_code, 200, page.text)
+        pending = re.search(r'name="request_id" value="([^"]+)"', page.text)[1]
+        with mock.patch.object(server, "authenticate_owner", new=mock.AsyncMock(return_value="not-stored")):
+            accepted = self.client.post("/ai/oauth/authorize", data={
+                "request_id": pending, "username": "yh", "password": "fake", "decision": "allow",
+            }, follow_redirects=False)
+        self.assertEqual(accepted.status_code, 303)
+        query = parse_qs(urlsplit(accepted.headers["location"]).query)
+        self.assertEqual(query["iss"], [oauth.ISSUER])
+        self.assertEqual(query["state"], ["g-state"])
+
+        base_form = {
+            "grant_type": "authorization_code",
+            "client_id": post_client["client_id"],
+            "code": query["code"][0],
+            "redirect_uri": callback,
+            "code_verifier": verifier,
+        }
+        # Missing or wrong client_secret rejected without consuming code.
+        self.assertEqual(self.client.post("/ai/oauth/token", data=base_form).json()["error"], "invalid_client")
+        self.assertEqual(
+            self.client.post("/ai/oauth/token", data={**base_form, "client_secret": "wrong"}).json()["error"],
+            "invalid_client",
+        )
+        issued = self.client.post("/ai/oauth/token", data={
+            **base_form, "client_secret": post_client["client_secret"],
+        })
+        self.assertEqual(issued.status_code, 200, issued.text)
+        token_data = issued.json()
+        self.assertEqual(self.rpc(token_data["access_token"], "tools/list").status_code, 200)
+
+        # Refresh requires matching secret.
+        refresh_base = {
+            "grant_type": "refresh_token",
+            "client_id": post_client["client_id"],
+            "refresh_token": token_data["refresh_token"],
+        }
+        self.assertEqual(self.client.post("/ai/oauth/token", data=refresh_base).status_code, 400)
+        rotated = self.client.post("/ai/oauth/token", data={
+            **refresh_base, "client_secret": post_client["client_secret"],
+        })
+        self.assertEqual(rotated.status_code, 200, rotated.text)
+
+        # 2. client_secret_basic
+        reg_basic = self.client.post("/ai/oauth/register", json={
+            "client_name": "BasicClient",
+            "redirect_uris": [callback],
+            "token_endpoint_auth_method": "client_secret_basic",
+        })
+        self.assertEqual(reg_basic.status_code, 201, reg_basic.text)
+        basic_client = reg_basic.json()
+        page2 = self.client.get("/ai/oauth/authorize", params={
+            "client_id": basic_client["client_id"],
+            "redirect_uri": callback,
+            "code_challenge": oauth.challenge(verifier),
+            "code_challenge_method": "S256",
+            "state": "b-state",
+        })
+        pending2 = re.search(r'name="request_id" value="([^"]+)"', page2.text)[1]
+        with mock.patch.object(server, "authenticate_owner", new=mock.AsyncMock(return_value="not-stored")):
+            accepted2 = self.client.post("/ai/oauth/authorize", data={
+                "request_id": pending2, "username": "yh", "password": "fake", "decision": "allow",
+            }, follow_redirects=False)
+        code2 = parse_qs(urlsplit(accepted2.headers["location"]).query)["code"][0]
+        basic_form = {
+            "grant_type": "authorization_code",
+            "code": code2,
+            "redirect_uri": callback,
+            "code_verifier": verifier,
+        }
+        no_hdr = self.client.post("/ai/oauth/token", data={**basic_form, "client_id": basic_client["client_id"]})
+        self.assertEqual(no_hdr.status_code, 401)
+        self.assertIn("Basic", no_hdr.headers.get("www-authenticate", ""))
+        creds = base64.b64encode(f"{basic_client['client_id']}:{basic_client['client_secret']}".encode()).decode()
+        ok_basic = self.client.post(
+            "/ai/oauth/token",
+            data=basic_form,
+            headers={"Authorization": f"Basic {creds}"},
+        )
+        self.assertEqual(ok_basic.status_code, 200, ok_basic.text)
+        self.assertEqual(self.rpc(ok_basic.json()["access_token"], "tools/list").status_code, 200)
