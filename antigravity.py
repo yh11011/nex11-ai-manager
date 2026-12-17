@@ -54,6 +54,7 @@ def validate_answer(method, params, result):
 class Client:
     def __init__(self, task_id, cwd, plan_only=False):
         self.task_id = task_id
+        self.is_workbench = bool(db.workbench_for_task(task_id))
         self.connection = secrets.token_hex(16)
         self.session = None
         self.sequence = 0
@@ -77,6 +78,59 @@ class Client:
                 self.events.put(None)
         threading.Thread(target=read, daemon=True).start()
 
+    def _save_request(self, method, body):
+        if self.is_workbench:
+            return db.save_workbench_request(self.task_id, self.connection, method, body)
+        key = db.save_acp_request(self.task_id, self.connection, method, body)
+        try:
+            import web_push
+            step = db.plan_step_for_task(self.task_id)
+            kind = '需要權限確認' if method == 'session/request_permission' else '需要回答問題'
+            if step:
+                plan = db.one('SELECT title FROM plans WHERE id=?', (step['plan_id'],))
+                title_text = plan['title'] if plan else 'AI 計畫'
+                web_push.notify_all(
+                    title=f'AI Manager：{kind}',
+                    body=f"{title_text} — 步驟 {step['seq']}：{step['title']}",
+                    url=f"/ai/?plan={step['plan_id']}&step={step['id']}",
+                    tag=f'acp-{key}',
+                )
+            else:
+                web_push.notify_all(title=f'AI Manager：{kind}', body=f'任務 {self.task_id} 等待你的回應', url='/ai/', tag=f'acp-{key}')
+        except Exception:
+            pass
+        return key
+
+    def _take_answer(self, key):
+        return db.take_workbench_answer(key, self.connection) if self.is_workbench else db.take_acp_answer(key, self.connection)
+
+    def _finish_request(self, key, state):
+        if self.is_workbench:
+            db.finish_workbench_request(key, state)
+        else:
+            db.finish_acp_request(key, state)
+
+    def _resolve_requests(self):
+        if self.is_workbench:
+            db.resolve_workbench_requests(self.task_id, self.connection)
+        else:
+            db.resolve_acp_requests(self.task_id, self.connection)
+
+    def _expire_requests(self):
+        if self.is_workbench:
+            db.expire_workbench_requests(self.task_id, self.connection)
+        else:
+            db.expire_acp_requests(self.task_id, self.connection)
+
+    def _settle_inputs(self, state):
+        if self.is_workbench:
+            db.settle_workbench_inputs(self.task_id, state)
+        else:
+            db.settle_acp_inputs(self.task_id, state)
+
+    def _take_inputs(self):
+        return db.take_workbench_inputs(self.task_id) if self.is_workbench else db.take_acp_inputs(self.task_id)
+
     def send(self, value):
         self.proc.stdin.write(json.dumps({'jsonrpc': '2.0', **value}, ensure_ascii=False) + '\n')
         self.proc.stdin.flush()
@@ -93,10 +147,10 @@ class Client:
                 raise RuntimeError('Antigravity lease lost')
             self.last_heartbeat = time.monotonic()
         for key, rpc_id in list(self.pending.items()):
-            response = db.take_workbench_answer(key, self.connection)
+            response = self._take_answer(key)
             if response is not None:
                 self.send({'id': rpc_id, 'result': response})
-                db.finish_workbench_request(key, 'sent')
+                self._finish_request(key, 'sent')
                 # A pipe write is not a peer acknowledgement. Resolution is recorded at turn end.
                 del self.pending[key]
 
@@ -109,7 +163,7 @@ class Client:
             self.output += update['content'].get('text', '')
             db.acp_runtime(self.task_id, output=self.output)
         elif kind == 'user_message_chunk':
-            db.settle_workbench_inputs(self.task_id, 'submitted')
+            self._settle_inputs('submitted')
         elif kind in ('tool_call', 'tool_call_update', 'plan', 'usage_update'):
             db.event(self.task_id, 'acp_' + kind, json.dumps(update, ensure_ascii=False)[:40000])
         # Raw thought chunks are neither retained nor displayed.
@@ -139,7 +193,7 @@ class Client:
                 if supported and body.get('sessionId') == self.session:
                     if name == 'elicitation/create':
                         validate_form(body)
-                    key = db.save_workbench_request(self.task_id, self.connection, name, body)
+                    key = self._save_request(name, body)
                     self.pending[key] = message['id']
                 else:
                     self.send({'id': message['id'], 'error': {'code': -32601, 'message': 'Unsupported client interaction'}})
@@ -148,8 +202,8 @@ class Client:
 
     def close(self):
         from runner import stop_ai
-        db.expire_workbench_requests(self.task_id, self.connection)
-        db.settle_workbench_inputs(self.task_id, 'uncertain')
+        self._expire_requests()
+        self._settle_inputs('uncertain')
         if self.proc.poll() is None:
             stop_ai(self.proc.pid)
         self.proc.wait(timeout=5)
@@ -182,8 +236,18 @@ def run(task_id, prompt, cwd, thread_id, settings):
             model_option = next((o for o in options if o['id'] == 'model'), {})
             available = {o.get('value') for o in model_option.get('options', [])}
             base, _, suffix = model.rpartition('-')
-            requested['model'] = model if model in available else base if base in available else model
-            requested['thought_level'] = settings.get('agy_effort') or suffix
+            if model in available:
+                requested['model'] = model
+            elif suffix in {'low', 'medium', 'high', 'xhigh'} and base in available:
+                requested['model'] = base
+            else:
+                requested['model'] = model
+            thought_option = next((o for o in options if o['id'] == 'thought_level'), None)
+            desired_effort = settings.get('agy_effort') or (suffix if suffix in {'low', 'medium', 'high', 'xhigh'} else None)
+            if thought_option and desired_effort:
+                allowed_efforts = {v.get('value') for v in thought_option.get('options', [])}
+                if desired_effort in allowed_efforts or client.is_workbench:
+                    requested['thought_level'] = desired_effort
         for key, value in requested.items():
             option = next((o for o in options if o['id'] == key), None)
             if not option or value not in {v.get('value') for v in option.get('options', [])}:
@@ -199,9 +263,9 @@ def run(task_id, prompt, cwd, thread_id, settings):
             result = client.call('session/prompt', {'sessionId': client.session, 'prompt': [{'type': 'text', 'text': text}]}, timeout=None)
             if result.get('stopReason') != 'end_turn':
                 raise RuntimeError('Antigravity turn did not complete: ' + str(result.get('stopReason')))
-            db.settle_workbench_inputs(task_id, 'resolved')
-            db.resolve_workbench_requests(task_id, client.connection)
-            pending = db.take_workbench_inputs(task_id)
+            client._settle_inputs('resolved')
+            client._resolve_requests()
+            pending = client._take_inputs()
             if not pending:
                 return client.output, client.session
             text = '\n\n'.join(row['text'] for row in pending)

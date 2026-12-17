@@ -4,7 +4,10 @@
 
 | 功能 | 第一站 | 需要時再看 | 驗證入口 |
 | --- | --- | --- | --- |
-| 管理畫面、Dashboard 與任務 Timeline | `static/index.html` | `server.py`、`task_titles.py`（既有標題顯示別名）、`docs/UI_CONTROL_CONSOLE.md` | tests/frontend_smoke.cjs、瀏覽器主要流程 |
+| 多步驟計畫引擎、Antigravity ACP 與自動交接 | `plans.py`、`antigravity.py` | `db.py`、`scheduler.py`、`runner.py`、`model_capabilities.py` | tests/test_plans_and_pwa.py |
+| 精簡響應式控制台、PWA 與 VAPID Web Push | `static/index.html`、`static/app.js`、`web_push.py` | `static/app.css`、`static/manifest.webmanifest`、`static/sw.js`、`server.py`、`backup.py` | tests/test_plans_and_pwa.py、瀏覽器桌面／手機實測 |
+| 通用標準 MCP（12 工具）與 OAuth 2.1 | `mcp_app.py`、`mcp_transport.py`、`oauth.py` | `mcp_events.py`、`server.py`、`db.py` | tests/test_mcp.py、tests/test_mcp_events.py、tests/test_plans_and_pwa.py |
+| 管理畫面、Dashboard 與任務 Timeline（舊版相容路由） | `server.py` | `task_titles.py`、`docs/UI_CONTROL_CONSOLE.md` | tests/test_state.py |
 | tmux 外部工作紀錄（只收錄、不派工） | `work_records.py`、`external_records.py` | `db.py`、`server.py`、`static/external-records.js`、`static/external-records.css`、`docs/EXTERNAL_WORK_RECORDS.md` | tests/test_external_records.py、tests/frontend_smoke.cjs |
 | 工作專案選單 | `static/index.html` | `server.py` 的 `/workspaces`、`AI_MANAGER_PROJECT_ROOT` | tests/test_state.py、頁面選單互動 |
 | 設定頁與任務預設 | `static/index.html` | `server.py`、`db.py` | 預設 API 測試與頁面互動 |
@@ -38,6 +41,8 @@
 正式入口 https://nex11.me/ai/；模板在 deploy/。網頁服務由 systemd release.conf 指向 `/home/ubuntu/nex11/ai-manager-releases/04ff47e` 已提交版本；資料庫沿用本專案 data/，專案根目錄固定 `/home/ubuntu/nex11`。排程服務仍使用本專案。程式部署按影響重啟 `ai-manager-web.service` 或 `ai-manager-scheduler.service`，先檢查執行中任務與租約，再驗證服務及頁面。純指引變更不重啟。
 
 ## 最近更新
+
+- 2026-12-16：第一階段回歸初衷重構：新增多步驟計畫自動交接引擎（`plans.py`）、解耦 Antigravity ACP 雙向互動（`antigravity.py`）、收斂通用標準 MCP（12 工具、支援多網頁 AI 來源）、新增 VAPID Web Push（`web_push.py`）與可安裝手機 PWA 控制台（`static/index.html`、`static/app.js`、`static/sw.js`、`static/manifest.webmanifest`），並補齊 `tests/test_plans_and_pwa.py`。
 
 - 2026-11-14：網頁部署至獨立已提交版本 04ff47e，避免載入開發中修改；保留原資料庫與專案根目錄。
 

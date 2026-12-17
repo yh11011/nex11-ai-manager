@@ -7,6 +7,7 @@ import sys
 import time
 
 import db
+import plans
 import quota
 import workflows
 import conversations
@@ -35,6 +36,12 @@ def reconcile():
         if task["machine"] == "vps" and (unit_active(task["id"]) or terminals.running(task["id"])):
             continue
         try:
+            if db.plan_step_for_task(task["id"]):
+                db.update(task["id"], task["version"], status="paused", lease_owner=None,
+                          lease_until=None, error="Antigravity 執行程序中斷；請確認工作區狀態後再重試步驟")
+                db.expire_acp_requests(task["id"])
+                db.event(task["id"], "recovery_required", "已停止自動重跑，等待確認後重試步驟")
+                continue
             if db.workbench_for_task(task['id']):
                 db.update(task['id'], task['version'], status='paused', lease_owner=None,
                           lease_until=None, error='工作程序中斷，結果可能不明；須核對原生對話與檔案後再決定是否重試')
@@ -86,6 +93,7 @@ def tick():
     reconcile()
     terminals.cleanup()
     conversations.sweep()
+    plans.advance_plans()
     workflows.advance_projects()
     import workbench
     workbench.tick()

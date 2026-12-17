@@ -19,17 +19,18 @@ class MobilePushTests(unittest.TestCase):
         db.register_mobile_push('test-token', 'session', db.now()+3600)
 
     def test_dedup_new_question_and_retry(self):
-        requests = [{'id': 'q1', 'task_id': 't1', 'state': 'pending'}]
+        requests = [{'id': 'q1', 'task_id': 't1', 'state': 'pending', 'event_id': 'q1:pending'}]
         sender = Mock()
-        with patch.object(db, 'mobile_attention_requests', return_value=requests):
+        with patch.object(db, 'mobile_attention_items', return_value=requests):
             mobile_push.deliver_once(sender)
             mobile_push.deliver_once(sender)
             self.assertEqual(sender.call_count, 1)
-            requests[0]['id'] = 'q2'
+            requests[0]['event_id'] = 'q2:pending'
             sender.side_effect = RuntimeError('offline')
             mobile_push.deliver_once(sender)
             sender.side_effect = None
-            mobile_push.deliver_once(sender)
+            with patch.object(db, 'now', return_value=db.now()+60):
+                mobile_push.deliver_once(sender)
             self.assertEqual(sender.call_count, 3)
 
     def test_expiry_and_logout(self):
@@ -40,7 +41,7 @@ class MobilePushTests(unittest.TestCase):
 
     def test_invalid_token_removed(self):
         class UnregisteredError(Exception): pass
-        with patch.object(db, 'mobile_attention_requests', return_value=[{'id':'q','task_id':'t','state':'pending'}]):
+        with patch.object(db, 'mobile_attention_items', return_value=[{'id':'q','task_id':'t','state':'pending','event_id':'q:pending'}]):
             mobile_push.deliver_once(Mock(side_effect=UnregisteredError()))
         self.assertEqual(db.mobile_push_devices(), [])
 
@@ -64,3 +65,41 @@ class MobilePushTests(unittest.TestCase):
     def test_firebase_client_config_excluded_from_backup(self):
         import backup
         self.assertIn('google-services.json', backup.SKIP_NAMES)
+
+    def test_attention_api_paginates_and_has_stable_ids(self):
+        task = db.create_task('Test', 'Test', 'vps', 'codex', self.tmp.name, interactive=True, backup=False)
+        db.register_conversation_request(task['id'], 'connection', 'rpc', 'item/tool/requestUserInput',
+                                         {'questions': [{'id': 'a', 'question': 'Choose'}]})
+        first = db.mobile_attention_items()
+        self.assertEqual(first[0]['kind'], 'decision')
+        self.assertEqual(len(first[0]['version']), 64)
+        self.assertEqual(first, db.mobile_attention_items())
+        self.assertNotIn('params', first[0])
+        import server
+        from fastapi.testclient import TestClient
+        with patch.dict(server.app.dependency_overrides, {server.owner: lambda: 'test'}):
+            response = TestClient(server.app).get('/ai/api/mobile/attention?limit=1').json()
+            self.assertEqual(response['total'], 1)
+            self.assertEqual(response['items'], first)
+
+    def test_sent_event_does_not_reappear_after_temporary_absence(self):
+        event = {'event_id': 'q1:pending', 'task_id': 't1'}
+        sender = Mock()
+        for events in ([event], [], [event]):
+            with patch.object(db, 'mobile_attention_items', return_value=events):
+                mobile_push.deliver_once(sender)
+        self.assertEqual(sender.call_count, 1)
+
+    def test_failure_has_backoff(self):
+        with patch.object(db, 'mobile_attention_items', return_value=[{'event_id':'q1','task_id':'t1'}]):
+            sender = Mock(side_effect=RuntimeError())
+            mobile_push.deliver_once(sender)
+            mobile_push.deliver_once(sender)
+            self.assertEqual(sender.call_count, 1)
+
+    def test_rotated_token_replaces_old_installation(self):
+        db.register_mobile_push('old', 's', db.now()+60, 'installation')
+        db.register_mobile_push('new', 's', db.now()+60, 'installation')
+        tokens = {item['token'] for item in db.mobile_push_devices()}
+        self.assertIn('new', tokens)
+        self.assertNotIn('old', tokens)

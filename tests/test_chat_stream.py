@@ -57,6 +57,27 @@ class ChatStreamTests(unittest.TestCase):
         self.assertTrue(self.controller.request(event, 'connection-a'))
         return db.one('SELECT * FROM conversation_requests')['id']
 
+    def test_mobile_answer_version_and_delivery_evidence(self):
+        request_id = self.request()
+        version = db.conversation_snapshot(self.id)['requests'][0]['version']
+        result = {'answers': {'direction': {'answers': ['A']}}}
+        with self.assertRaisesRegex(ValueError, '內容已變更'):
+            db.answer_conversation_request(self.id, request_id, result, expected_version='0' * 64)
+        db.answer_conversation_request(self.id, request_id, result, expected_version=version)
+        receipt = db.mobile_answer_receipt(self.id, request_id)
+        self.assertTrue(receipt['server_received'])
+        self.assertFalse(receipt['agent_received'])
+        self.assertFalse(receipt['resumed'])
+        self.controller.respond_requests()
+        self.assertFalse(db.mobile_answer_receipt(self.id, request_id)['agent_received'])
+        with db.connect() as conn:
+            db.conversation_request_update(conn, request_id, 'resolved')
+        self.assertTrue(db.mobile_answer_receipt(self.id, request_id)['agent_received'])
+        self.notify('item/started', item={'id': 'after-answer', 'type': 'agentMessage', 'text': 'Continuing'})
+        self.assertTrue(db.mobile_answer_receipt(self.id, request_id)['resumed'])
+        # Identical response replay stays idempotent even after processing.
+        db.answer_conversation_request(self.id, request_id, result, expected_version=version)
+
     def test_deltas_snapshot_final_correction_and_deduplication(self):
         self.notify('item/started', item={'id': 'answer-a', 'type': 'agentMessage', 'text': ''})
         self.notify('item/agentMessage/delta', itemId='answer-a', delta='即時')

@@ -46,20 +46,23 @@ class EventTests(unittest.TestCase):
         definitions = self.rpc(token, 'events/list').json()['result']['events']
         self.assertEqual(len(definitions), 3)
         tools = self.rpc(token, 'tools/list').json()['result']['tools']
-        self.assertEqual(len(tools), 40)
-        result = self.rpc(token, 'tools/call', {'name': 'list_projects'}).json()['result']
+        self.assertEqual(len(tools), 12)
+        result = self.rpc(token, 'tools/call', {'name': 'list_plans'}).json()['result']
         self.assertFalse(result['isError'])
         self.assertEqual(result['structuredContent']['items'], [])
-        result = self.rpc(token, 'tools/call', {'name': 'create_coordinated_project', 'arguments': {'body': {'title': '研究', 'idea': '查資料後實作', 'acceptance': 'Tests pass'}}}).json()['result']
+        db.save_model_capabilities('vps', 'agy', [{'id': 'gemini-4-neon-medium', 'name': 'Neon', 'efforts': ['medium'], 'default_effort': 'medium'}])
+        result = self.rpc(token, 'tools/call', {'name': 'create_plan', 'arguments': {'body': {
+            'title': '研究', 'goal': '查資料後實作', 'cwd': self.temp.name,
+            'steps': [{'title': '分析', 'instruction': '查資料', 'model': 'gemini-4-neon-medium', 'mode': 'plan'}],
+        }}}).json()['result']
         self.assertFalse(result['isError'], result)
-        project = result['structuredContent']
-        self.assertEqual(project['workflow_mode'], 'chatgpt')
-        self.assertEqual(project['coordination']['policies']['research']['providers'], ['agy'])
-        self.subscription(token, project['id'])
-        result = self.rpc(token, 'tools/call', {'name': 'coordinate_project', 'arguments': {'project_id': project['id'], 'body': {'action': 'start', 'operation_key': 'start', 'expected_version': 1, 'autonomous_authorized': True, 'machine': 'vps', 'cwd': self.temp.name}}}).json()['result']
-        self.assertFalse(result['isError'], result)
+        plan = result['structuredContent']
+        self.assertEqual(plan['status'], 'running')
         read_tokens, _ = self.tokens('ai.read')
-        denied = self.rpc(read_tokens['access_token'], 'tools/call', {'name': 'create_coordinated_project', 'arguments': {'body': {'title': 'x', 'idea': 'x', 'acceptance': 'x'}}}).json()['result']
+        denied = self.rpc(read_tokens['access_token'], 'tools/call', {'name': 'create_plan', 'arguments': {'body': {
+            'title': 'x', 'goal': 'x', 'cwd': self.temp.name,
+            'steps': [{'title': 's', 'instruction': 'x', 'model': 'gemini-4-neon-medium'}],
+        }}}).json()['result']
         self.assertTrue(denied['isError'])
 
     def test_subscribe_refresh_rotation_unsubscribe_restart_and_revoke(self):

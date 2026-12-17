@@ -1,0 +1,25 @@
+{
+  "name": "NEX11 AI Manager",
+  "short_name": "AI Manager",
+  "description": "多步驟 Antigravity 計畫派工、即時執行監控與雙向互動控制台",
+  "start_url": "/ai/",
+  "scope": "/ai/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#0b0e14",
+  "theme_color": "#0b0e14",
+  "icons": [
+    {
+      "src": "/ai/assets/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/ai/assets/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

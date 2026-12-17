@@ -49,9 +49,10 @@ class EventMcpTransport:
                 return await receive()
             return await self.legacy(scope, replay, send)
         # Same host/origin boundary as the existing SDK transport.
+        from mcp_app import ALLOWED_HOSTS, ALLOWED_ORIGINS
         host = request.headers.get('host', '')
         origin = request.headers.get('origin')
-        if host not in {'nex11.me', 'nex11.me:443', 'localhost', '127.0.0.1'} or origin and origin not in {'https://nex11.me', 'https://chatgpt.com', 'https://chat.openai.com'}:
+        if host not in set(ALLOWED_HOSTS) or origin and origin not in set(ALLOWED_ORIGINS):
             return await Response(status_code=403)(scope, receive, send)
         authorization = request.headers.get('authorization', '')
         token = await self.verifier.verify_token(authorization[7:]) if authorization.lower().startswith('bearer ') else None

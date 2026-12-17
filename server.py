@@ -27,7 +27,9 @@ from pydantic import BaseModel, Field, ConfigDict, model_validator
 
 import db
 import external_records
+import plans
 import quota
+import web_push
 import workflows
 import conversations
 import slash_commands
@@ -888,12 +890,13 @@ async def conversation_events(task_id: str, request: Request, after: int = Query
 
 class ConversationAnswer(BaseModel):
     result: dict
+    expected_version: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
 
 
 @app.post('/ai/api/tasks/{task_id}/conversation/requests/{request_id}/answer')
 def conversation_answer(task_id: str, request_id: str, body: ConversationAnswer, _=Depends(owner)):
     try:
-        return conversations.answer_request(task_id, request_id, body.result)
+        return conversations.answer_request(task_id, request_id, body.result, expected_version=body.expected_version)
     except KeyError:
         raise HTTPException(404, 'Request not found')
     except ValueError as exc:
@@ -1246,9 +1249,258 @@ def index():
 
 @app.get('/ai/assets/{name}')
 def chat_asset(name: str):
-    if name not in {'chat.js', 'chat.css', 'external-records.js', 'external-records.css', 'workbench.js', 'workbench.css'}:
+    allowed = {
+        'app.js', 'app.css', 'icon-192.png', 'icon-512.png',
+        'chat.js', 'chat.css', 'external-records.js', 'external-records.css', 'workbench.js', 'workbench.css',
+    }
+    if name not in allowed:
         raise HTTPException(404)
     return FileResponse(STATIC / name, headers={'Cache-Control': 'no-cache'})
+
+
+@app.get('/ai/manifest.webmanifest')
+def webmanifest():
+    return FileResponse(
+        STATIC / 'manifest.webmanifest',
+        media_type='application/manifest+json',
+        headers={'Cache-Control': 'no-cache'},
+    )
+
+
+@app.get('/ai/sw.js')
+def service_worker():
+    return FileResponse(
+        STATIC / 'sw.js',
+        media_type='application/javascript',
+        headers={'Cache-Control': 'no-cache', 'Service-Worker-Allowed': '/ai/'},
+    )
+
+
+class PlanStepSpec(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    title: str = Field(min_length=1, max_length=160)
+    instruction: str = Field(min_length=1, max_length=40000)
+    model: str = Field(min_length=1, max_length=80)
+    effort: str | None = Field(default=None, max_length=20)
+    mode: Literal["execute", "plan"] = "execute"
+    difficulty: Literal["simple", "moderate", "complex"] = "moderate"
+    reason: str = Field(default="", max_length=500)
+
+
+class PlanCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    title: str = Field(min_length=1, max_length=160)
+    goal: str = Field(min_length=1, max_length=20000)
+    cwd: str = Field(min_length=1, max_length=500)
+    steps: list[PlanStepSpec] = Field(min_length=1, max_length=30)
+
+
+class PlanAppendSteps(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    steps: list[PlanStepSpec] = Field(min_length=1, max_length=30)
+
+
+class PlanRetryStep(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    model: str | None = Field(default=None, max_length=80)
+    effort: str | None = Field(default=None, max_length=20)
+    instruction_patch: str | None = Field(default=None, max_length=10000)
+
+
+class PlanStepMessage(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    text: str = Field(min_length=1, max_length=20000)
+    client_id: str | None = Field(default=None, max_length=80)
+
+
+class AcpAnswerBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    result: dict
+
+
+class WebPushKeys(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    p256dh: str = Field(min_length=10, max_length=500)
+    auth: str = Field(min_length=6, max_length=500)
+
+
+class WebPushSubscribeBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    endpoint: str = Field(min_length=10, max_length=2048)
+    keys: WebPushKeys
+
+
+class WebPushUnsubscribeBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    endpoint: str = Field(min_length=10, max_length=2048)
+
+
+@app.get("/ai/api/models")
+def list_models(refresh: bool = False, _=Depends(owner)):
+    return model_capabilities.agy_catalog(refresh=refresh)
+
+
+@app.get("/ai/api/plans")
+def list_plans(limit: int = Query(default=100, ge=1, le=200), _=Depends(owner)):
+    return plans.list_plans(limit=limit)
+
+
+@app.post("/ai/api/plans")
+def create_plan(body: PlanCreate, _=Depends(owner)):
+    actor = "mcp" if _ == "mcp" else "user"
+    try:
+        return plans.create_plan(
+            title=body.title,
+            goal=body.goal,
+            cwd=body.cwd,
+            steps=[s.model_dump() for s in body.steps],
+            created_by=actor,
+        )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.get("/ai/api/plans/{plan_id}")
+def get_plan(plan_id: str, _=Depends(owner)):
+    row = plans.get_plan(plan_id)
+    if not row:
+        raise HTTPException(404, "Plan not found")
+    return row
+
+
+@app.get("/ai/api/plans/{plan_id}/steps/{step_id}")
+def get_step_output(plan_id: str, step_id: str, event_limit: int = Query(default=200, ge=1, le=500), _=Depends(owner)):
+    row = plans.get_step_output(plan_id, step_id, event_limit=event_limit)
+    if not row:
+        raise HTTPException(404, "Step not found")
+    return row
+
+
+@app.post("/ai/api/plans/{plan_id}/steps")
+def append_steps(plan_id: str, body: PlanAppendSteps, _=Depends(owner)):
+    try:
+        return plans.append_steps(plan_id, [s.model_dump() for s in body.steps])
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.post("/ai/api/plans/{plan_id}/steps/{step_id}/retry")
+def retry_step(plan_id: str, step_id: str, body: PlanRetryStep, _=Depends(owner)):
+    try:
+        return plans.retry_step(
+            plan_id,
+            step_id,
+            model=body.model,
+            effort=body.effort,
+            instruction_patch=body.instruction_patch,
+        )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.post("/ai/api/plans/{plan_id}/steps/{step_id}/message")
+def send_step_message(plan_id: str, step_id: str, body: PlanStepMessage, _=Depends(owner)):
+    try:
+        return plans.send_step_message(plan_id, step_id, body.text, client_id=body.client_id)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.post("/ai/api/plans/{plan_id}/cancel")
+def cancel_plan(plan_id: str, _=Depends(owner)):
+    try:
+        return plans.cancel_plan(plan_id)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.post("/ai/api/acp-requests/{request_id}/answer")
+def answer_acp_request(request_id: str, body: AcpAnswerBody, _=Depends(owner)):
+    try:
+        return db.answer_acp_request(request_id, body.result)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.get("/ai/api/plans/{plan_id}/stream")
+async def plan_stream(plan_id: str, request: Request, _=Depends(owner)):
+    initial = await run_in_threadpool(plans.get_plan, plan_id)
+    if not initial:
+        raise HTTPException(404, "Plan not found")
+
+    async def generate():
+        last_fingerprint = None
+        last_ping = time.monotonic()
+        while True:
+            if await request.is_disconnected():
+                break
+            snapshot = await run_in_threadpool(plans.get_plan, plan_id)
+            if not snapshot:
+                break
+            active = next((s for s in snapshot["steps"] if s["status"] in {"waiting_input", "running"}), None)
+            if not active and snapshot["steps"]:
+                active = snapshot["steps"][-1]
+            events = []
+            if active and active.get("task_id"):
+                events = await run_in_threadpool(
+                    db.many,
+                    "SELECT id,kind,message,created_at FROM events WHERE task_id=? ORDER BY id DESC LIMIT 120",
+                    (active["task_id"],),
+                )
+                events.reverse()
+            payload = {"plan": snapshot, "active_events": events}
+            encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True)
+            fingerprint = hashlib.sha256(encoded.encode()).hexdigest()
+            if fingerprint != last_fingerprint:
+                last_fingerprint = fingerprint
+                last_ping = time.monotonic()
+                yield f"event: snapshot\ndata: {encoded}\n\n"
+            elif time.monotonic() - last_ping >= 15:
+                last_ping = time.monotonic()
+                yield ": keepalive\n\n"
+            await asyncio.sleep(1.0)
+
+    return StreamingResponse(
+        generate(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+@app.get("/ai/api/push/vapid-public-key")
+def push_vapid_public_key(_=Depends(owner)):
+    subs = db.list_web_push_subscriptions()
+    return {"public_key": web_push.public_key(), "subscription_count": len(subs)}
+
+
+@app.post("/ai/api/push/subscribe")
+def push_subscribe(body: WebPushSubscribeBody, request: Request, _=Depends(owner)):
+    if not body.endpoint.startswith("https://"):
+        raise HTTPException(400, "Push endpoint must use HTTPS")
+    saved = db.save_web_push_subscription(
+        body.endpoint,
+        body.keys.p256dh,
+        body.keys.auth,
+        user_agent=request.headers.get("user-agent", ""),
+    )
+    return {"ok": True, "id": saved["id"]}
+
+
+@app.delete("/ai/api/push/subscribe")
+def push_unsubscribe(body: WebPushUnsubscribeBody, _=Depends(owner)):
+    removed = db.delete_web_push_subscription(body.endpoint)
+    return {"ok": True, "removed": removed}
+
+
+@app.post("/ai/api/push/test")
+def push_test(_=Depends(owner)):
+    result = web_push.deliver_all(
+        title="AI Manager 測試通知",
+        body="手機背景推播已就緒，Antigravity 需要確認或計畫完成時會通知你。",
+        url="/ai/",
+        tag="ai-manager-test",
+    )
+    return result
 
 
 async def oauth_authenticate(username: str, password: str):
@@ -1264,6 +1516,7 @@ model_capabilities.register_routes(app, machine_auth)
 
 
 class MobilePushRegistration(BaseModel):
+    installation_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
     token: str = Field(min_length=20, max_length=4096, pattern=r"^[A-Za-z0-9_:\-]+$")
 
 
@@ -1275,14 +1528,50 @@ def register_mobile_push(body: MobilePushRegistration, request: Request, _=Depen
         expires = int(payload["exp"])
     except (JWTError, KeyError, ValueError, TypeError):
         raise HTTPException(401, "Mobile login required")
-    db.register_mobile_push(body.token, digest(cookie), expires)
-    return {"enabled": mobile_push.configured()}
+    db.register_mobile_push(body.token, digest(cookie), expires, body.installation_id)
+    return {"enabled": mobile_push.configured(), "subscription_id": digest(digest(cookie) + body.token)}
 
 
 @app.delete("/ai/api/mobile/push")
 def unregister_mobile_push(request: Request, _=Depends(owner)):
     db.remove_mobile_push(digest(request.cookies.get("ai_session", "")))
     return {"ok": True}
+
+
+@app.get("/ai/api/mobile/attention")
+def mobile_attention(offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=200), _=Depends(owner)):
+    items = db.mobile_attention_items()
+    return {"items": items[offset:offset+limit], "total": len(items)}
+
+
+@app.get("/ai/api/mobile/push/status")
+def mobile_push_status(request: Request, _=Depends(owner)):
+    devices = db.mobile_push_devices()
+    return {"configured": mobile_push.configured(),
+            "registered": any(d['session_hash'] == digest(request.cookies.get('ai_session', '')) for d in devices)}
+
+
+@app.get("/ai/api/mobile/tasks/{task_id}/answers/{request_id}")
+def mobile_answer_receipt(task_id: str, request_id: str, _=Depends(owner)):
+    try:
+        return db.mobile_answer_receipt(task_id, request_id)
+    except KeyError:
+        raise HTTPException(404, "Request not found")
+
+
+@app.post("/ai/api/mobile/push/test")
+def mobile_push_test(request: Request, _=Depends(owner)):
+    if not mobile_push.configured():
+        raise HTTPException(503, "Firebase 尚未設定")
+    devices = [d for d in db.mobile_push_devices() if d['session_hash'] == digest(request.cookies.get('ai_session', ''))]
+    if not devices:
+        raise HTTPException(409, "這次登入尚未註冊推播")
+    try:
+        for device in devices:
+            mobile_push.send(device['token'], '', 'test:' + secrets.token_hex(8), digest(device['session_hash'] + device['token']))
+    except Exception:
+        raise HTTPException(502, "推播提交失敗，請檢查伺服器設定")
+    return {"state": "submitted"}
 
 
 # Explicit parent lifespan runs the mounted MCP session manager.

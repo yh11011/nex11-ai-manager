@@ -39,14 +39,14 @@ class McpTests(unittest.TestCase):
             started = asyncio.Event()
 
             async def blocked_endpoint(function, *args, **kwargs):
-                if function is server.tasks:
+                if function is server.list_plans:
                     started.set()
                     await asyncio.Event().wait()
                 return await original(function, *args, **kwargs)
 
             with mock.patch.object(mcp_app, 'get_access_token', return_value=verified), mock.patch.object(
                     mcp_app, 'run_in_threadpool', side_effect=blocked_endpoint):
-                pending = asyncio.create_task(manager.call_tool('list_tasks', {}))
+                pending = asyncio.create_task(manager.call_tool('list_plans', {}))
                 try:
                     await asyncio.wait_for(started.wait(), 3)
                 finally:
@@ -54,7 +54,7 @@ class McpTests(unittest.TestCase):
                     with self.assertRaises(asyncio.CancelledError):
                         await pending
         asyncio.run(run())
-        self.assertEqual(db.one("SELECT outcome FROM mcp_audit WHERE tool='list_tasks'")['outcome'], 'canceled')
+        self.assertEqual(db.one("SELECT outcome FROM mcp_audit WHERE tool='list_plans'")['outcome'], 'canceled')
 
     def test_slow_mcp_audit_does_not_block_other_requests(self):
         issued, _ = self.tokens()
@@ -77,7 +77,7 @@ class McpTests(unittest.TestCase):
 
             with mock.patch.object(mcp_app, 'get_access_token', return_value=verified), mock.patch.object(
                     db, 'record_mcp_audit', side_effect=waiting_audit):
-                pending = asyncio.create_task(manager.call_tool('list_tasks', {}))
+                pending = asyncio.create_task(manager.call_tool('list_plans', {}))
                 try:
                     self.assertTrue(await asyncio.to_thread(started.wait, 3))
                     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
@@ -90,7 +90,7 @@ class McpTests(unittest.TestCase):
                     release.set()
                     await pending
         asyncio.run(run())
-        self.assertEqual(db.one("SELECT outcome FROM mcp_audit WHERE tool='list_tasks'")['outcome'], 'ok')
+        self.assertEqual(db.one("SELECT outcome FROM mcp_audit WHERE tool='list_plans'")['outcome'], 'ok')
 
     def test_concurrent_token_redemption_is_single_use(self):
         form = self.authorize()
@@ -262,27 +262,36 @@ class McpTests(unittest.TestCase):
         self.assertEqual(initialized.status_code, 200)
         tools = self.rpc(token, "tools/list").json()["result"]["tools"]
         by_name = {tool["name"]: tool for tool in tools}
-        self.assertEqual(len(tools), 40)
-        self.assertTrue(by_name["list_tasks"]["annotations"]["readOnlyHint"])
-        self.assertTrue(by_name["create_task"]["annotations"]["destructiveHint"])
-        self.assertEqual(by_name["create_task"]["_meta"]["securitySchemas"][0]["scopes"], ["ai.read", "ai.write"])
-        self.assertEqual(by_name["get_quota_history"]["inputSchema"]["properties"]["limit"]["maximum"], 200)
-        for name in ('create_task', 'create_task_from_preset'):
-            self.assertIn('codex_mode', json.dumps(by_name[name]['inputSchema']))
-            self.assertIn('goal', json.dumps(by_name[name]['inputSchema']))
+        self.assertEqual(len(tools), 12)
+        self.assertTrue(by_name["list_plans"]["annotations"]["readOnlyHint"])
+        self.assertTrue(by_name["create_plan"]["annotations"]["destructiveHint"])
+        self.assertEqual(by_name["create_plan"]["_meta"]["securitySchemas"][0]["scopes"], ["ai.read", "ai.write"])
+        self.assertIn("steps", json.dumps(by_name["create_plan"]["inputSchema"]))
         self.assertNotIn("add_machine", by_name)
         # OAuth credentials cannot be used as website/agent bearer credentials.
         website = TestClient(server.app)
-        self.assertEqual(website.get("/ai/api/tasks", headers={"Authorization": "Bearer " + token}).status_code, 401)
+        self.assertEqual(website.get("/ai/api/plans", headers={"Authorization": "Bearer " + token}).status_code, 401)
 
-    def test_mcp_creates_each_native_mode(self):
+    def test_mcp_creates_multi_step_plan_and_allocates_models(self):
+        db.save_model_capabilities("vps", "agy", [
+            {"id": "gemini-4-carbon-low", "name": "Carbon Low", "efforts": ["low"], "default_effort": "low"},
+            {"id": "gemini-4-neon-xhigh", "name": "Neon XHigh", "efforts": ["xhigh"], "default_effort": "xhigh"},
+        ])
         issued, _ = self.tokens()
-        token = issued['access_token']
-        for mode in ('direct', 'plan', 'goal'):
-            task = self.value(self.call(token, 'create_task', {'body': {
-                **self.body, 'interactive': True, 'codex_mode': mode}}))
-            self.assertEqual(task['codex_mode'], mode)
-            self.assertIsNotNone(db.one('SELECT task_id FROM conversations WHERE task_id=?', (task['id'],)))
+        token = issued["access_token"]
+        catalog = self.value(self.call(token, "list_models"))
+        self.assertTrue(catalog["available"])
+        plan = self.value(self.call(token, "create_plan", {"body": {
+            "title": "多步驟測試", "goal": "依難度分配模型", "cwd": self.temp.name,
+            "steps": [
+                {"title": "分析", "instruction": "檢查專案", "model": "gemini-4-carbon-low", "mode": "plan", "difficulty": "simple"},
+                {"title": "實作", "instruction": "完成改動", "model": "gemini-4-neon-xhigh", "mode": "execute", "difficulty": "complex"},
+            ],
+        }}))
+        self.assertEqual(plan["status"], "running")
+        self.assertEqual(len(plan["steps"]), 2)
+        self.assertEqual(plan["steps"][0]["model"], "gemini-4-carbon-low")
+        self.assertEqual(plan["steps"][1]["model"], "gemini-4-neon-xhigh")
 
     def test_pkce_resource_code_replay_refresh_and_revocation(self):
         form = self.authorize()
@@ -305,117 +314,74 @@ class McpTests(unittest.TestCase):
         self.assertEqual(self.rpc(rotated["access_token"], "tools/list").status_code, 401)
 
     def test_readonly_token_cannot_mutate_or_escalate(self):
+        db.save_model_capabilities("vps", "agy", [{"id": "gemini-4-neon-medium", "name": "Neon", "efforts": ["medium"], "default_effort": "medium"}])
         tokens, form = self.tokens("ai.read")
         token = tokens["access_token"]
-        self.value(self.call(token, "list_tasks"))
-        denied = self.call(token, "create_task", {"body": self.body})
+        self.value(self.call(token, "list_plans"))
+        denied = self.call(token, "create_plan", {"body": {
+            "title": "Readonly", "goal": "Denied", "cwd": self.temp.name,
+            "steps": [{"title": "S1", "instruction": "Do", "model": "gemini-4-neon-medium"}],
+        }})
         self.assertTrue(denied["isError"])
         self.assertIn("ai.write", denied["content"][0]["text"])
-        self.assertEqual(db.many("SELECT * FROM tasks"), [])
+        self.assertEqual(db.many("SELECT * FROM plans"), [])
         refresh = {"grant_type": "refresh_token", "client_id": form["client_id"],
                    "refresh_token": tokens["refresh_token"], "scope": "ai.read ai.write"}
         self.assertEqual(self.client.post("/ai/oauth/token", data=refresh).status_code, 400)
 
-    def test_main_web_app_lifespan_and_mocked_usage_queries(self):
+    def test_main_web_app_lifespan_and_universal_origins(self):
+        db.save_model_capabilities("vps", "agy", [{"id": "gemini-4-neon-medium", "name": "Neon", "efforts": ["medium"], "default_effort": "medium"}])
         tokens, _ = self.tokens()
         token = tokens["access_token"]
         with TestClient(server.app, base_url="https://nex11.me") as website:
             self.assertEqual(website.get("/ai/api/health").json(), {"status": "ok"})
             self.assertEqual(website.get("/ai/").status_code, 200)
-            result = website.post("/ai/mcp", headers={"Authorization": "Bearer " + token,
-                "Accept": "application/json, text/event-stream"},
-                json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
-            self.assertEqual(result.status_code, 200)
-            self.assertEqual(len(result.json()["result"]["tools"]), 40)
-        with mock.patch.object(server.quota, "read", return_value={"rateLimitsByLimitId": {}}):
-            usage = self.value(self.call(token, "get_current_quota"))
-            self.assertTrue(usage["available"])
-            self.assertEqual(len(self.value(self.call(token, "get_quota_history"))["items"]), 1)
-        cache = dict(server._model_cache)
-        server._model_cache.update(expires_at=0, models=[])
-        try:
-            with mock.patch.object(server.quota, "models", return_value=[{"model": "test-model"}]):
-                self.assertTrue(self.value(self.call(token, "list_codex_models"))["available"])
-        finally:
-            server._model_cache.update(cache)
+            for origin in ("https://claude.ai", "https://gemini.google.com", "https://chatgpt.com", None):
+                hdrs = {"Authorization": "Bearer " + token, "Accept": "application/json, text/event-stream"}
+                if origin:
+                    hdrs["Origin"] = origin
+                result = website.post("/ai/mcp", headers=hdrs,
+                    json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+                self.assertEqual(result.status_code, 200, origin)
+                self.assertEqual(len(result.json()["result"]["tools"]), 12)
 
-    def test_task_queries_validation_and_lifecycle(self):
+    def test_plan_queries_validation_and_lifecycle(self):
+        db.save_model_capabilities("vps", "agy", [
+            {"id": "gemini-4-carbon-low", "name": "Carbon Low", "efforts": ["low"], "default_effort": "low"},
+            {"id": "gemini-4-neon-medium", "name": "Neon Medium", "efforts": ["medium"], "default_effort": "medium"},
+        ])
         tokens, _ = self.tokens()
         token = tokens["access_token"]
-        invalid = self.call(token, "create_task", {"body": {**self.body, "provider": "both"}})
+        invalid = self.call(token, "create_plan", {"body": {
+            "title": "Bad", "goal": "Bad", "cwd": self.temp.name,
+            "steps": [{"title": "S1", "instruction": "Do", "model": "nonexistent-model"}],
+        }})
         self.assertTrue(invalid["isError"])
-        invalid = self.call(token, "create_task", {"body": {**self.body, "provider": "invalid"}})
-        self.assertTrue(invalid["isError"])
-        invalid = self.call(token, "get_quota_history", {"limit": 0})
-        self.assertTrue(invalid["isError"])
-        task = self.value(self.call(token, "create_task", {"body": self.body}))
-        task_id = task["id"]
-        summaries = self.value(self.call(token, "list_tasks"))["items"]
-        self.assertNotIn("output", summaries[0])
-        self.assertEqual(self.value(self.call(token, "get_task", {"task_id": task_id}))["prompt"], self.body["prompt"])
-        self.value(self.call(token, "add_task_comment", {"task_id": task_id, "body": {"text": "Test note"}}))
-        self.assertTrue(self.value(self.call(token, "get_task_events", {"task_id": task_id})))
+        plan = self.value(self.call(token, "create_plan", {"body": {
+            "title": "隔離計畫測試", "goal": "驗證計畫查詢與生命週期", "cwd": self.temp.name,
+            "steps": [{"title": "步驟一", "instruction": "檢查", "model": "gemini-4-carbon-low", "mode": "plan"}],
+        }}))
+        plan_id = plan["id"]
+        step_id = plan["steps"][0]["id"]
+        summaries = self.value(self.call(token, "list_plans"))["items"]
+        self.assertEqual(summaries[0]["id"], plan_id)
+        detail = self.value(self.call(token, "get_plan", {"plan_id": plan_id}))
+        self.assertEqual(detail["goal"], "驗證計畫查詢與生命週期")
+        step_out = self.value(self.call(token, "get_step_output", {"plan_id": plan_id, "step_id": step_id}))
+        self.assertEqual(step_out["step_id"], step_id)
         found = self.value(self.call(token, "search", {"query": "隔離"}))["results"]
-        self.assertEqual(found[0]["id"], "task:" + task_id)
+        self.assertEqual(found[0]["id"], "plan:" + plan_id)
         fetched = self.value(self.call(token, "fetch", {"id": found[0]["id"]}))
-        self.assertEqual(json.loads(fetched["text"])["id"], task_id)
+        self.assertEqual(json.loads(fetched["text"])["id"], plan_id)
         self.assertEqual(self.value(self.call(token, "search", {"query": "%"}))["results"], [])
         self.assertTrue(self.call(token, "search", {"query": ""})["isError"])
-        self.value(self.call(token, "cancel_task", {"task_id": task_id}))
-        self.assertEqual(db.one("SELECT status FROM tasks WHERE id=?", (task_id,))["status"], "canceled")
-        self.assertTrue(self.call(token, "approve_task", {"task_id": task_id})["isError"])
-        with db.connect() as conn:
-            conn.execute("UPDATE tasks SET status='paused' WHERE id=?", (task_id,))
-        self.value(self.call(token, "resume_task", {"task_id": task_id}))
-        self.assertEqual(db.one("SELECT status FROM tasks WHERE id=?", (task_id,))["status"], "queued")
-        self.assertTrue(db.one("SELECT * FROM mcp_audit WHERE tool='cancel_task'"))
-
-    def test_projects_presets_schedules_and_messages(self):
-        tokens, _ = self.tokens()
-        token = tokens["access_token"]
-        preset = self.value(self.call(token, "create_ai_preset", {"body": {
-            "name": "Test", "provider": "codex", "machine": "vps", "backup": False, "is_default": True}}))
-        preset_id = preset["id"]
-        task = self.value(self.call(token, "create_task_from_preset", {"body": {
-            "prompt": "Test", "cwd": self.temp.name, "interactive": True}}))
-        first = self.value(self.call(token, "send_conversation_message", {"task_id": task["id"],
-            "body": {"text": "Message", "client_id": "same-message"}}))
-        second = self.value(self.call(token, "send_conversation_message", {"task_id": task["id"],
-            "body": {"text": "Message", "client_id": "same-message"}}))
-        self.assertEqual(first["id"], second["id"])
-        self.value(self.call(token, "get_conversation", {"task_id": task["id"]}))
-        catalog = self.value(self.call(token, "list_commands", {"context": "conversation", "task_id": task["id"]}))
-        self.assertTrue(next(c for c in catalog['items'] if c['name'] == 'plan')['available'])
-        planned = self.value(self.call(token, "execute_task_command", {"task_id": task["id"],
-            "body": {"text": "/plan Inspect only", "client_id": "mcp-plan"}}))
-        self.assertEqual((planned['command'], planned['plan_only']), ('plan', 1))
-        self.assertEqual(self.value(self.call(token, "execute_task_command", {"task_id": task["id"],
-            "body": {"text": "/status", "client_id": "mcp-status"}}))['status'], 'queued')
-        self.value(self.call(token, "control_conversation", {"task_id": task["id"], "action": "close"}))
-        project = self.value(self.call(token, "create_project", {"body": {"title": "Draft", "idea": "Test"}}))
-        project_id = project["id"]
-        self.value(self.call(token, "update_project", {"project_id": project_id,
-            "body": {"title": "Updated", "idea": "Updated idea"}}))
-        self.value(self.call(token, "publish_project", {"project_id": project_id, "body": {
-            "machine": "vps", "cwd": self.temp.name, "simple_preset_id": preset_id, "difficult_preset_id": preset_id}}))
-        self.assertTrue(self.call(token, "approve_project_direction", {"project_id": project_id})["isError"])
-        self.value(self.call(token, "get_project", {"project_id": project_id}))
-        with db.connect() as conn:
-            conn.execute("UPDATE projects SET status='awaiting_direction',plan='Test plan' WHERE id=?", (project_id,))
-        self.value(self.call(token, "revise_project_direction", {"project_id": project_id,
-            "body": {"note": "Revise"}}))
-        self.assertEqual(db.one("SELECT status FROM projects WHERE id=?", (project_id,))["status"], "planning")
-        with db.connect() as conn:
-            conn.execute("UPDATE projects SET status='awaiting_direction' WHERE id=?", (project_id,))
-        self.value(self.call(token, "approve_project_direction", {"project_id": project_id}))
-        self.assertEqual(db.one("SELECT status FROM projects WHERE id=?", (project_id,))["status"], "breakdown")
-        schedule = self.value(self.call(token, "create_schedule", {"body": {
-            "title": "Daily", "prompt": "Test", "cron": "0 9 * * *", "timezone": "Asia/Taipei",
-            "preset_id": preset_id, "cwd": self.temp.name}}))
-        self.assertTrue(self.call(token, "delete_ai_preset", {"preset_id": preset_id})["isError"])
-        self.value(self.call(token, "get_schedule_runs", {"schedule_id": schedule["id"]}))
-        self.value(self.call(token, "disable_schedule", {"schedule_id": schedule["id"]}))
-        self.assertEqual(db.one("SELECT enabled FROM schedules WHERE id=?", (schedule["id"],))["enabled"], 0)
+        appended = self.value(self.call(token, "append_steps", {"plan_id": plan_id, "body": {
+            "steps": [{"title": "步驟二", "instruction": "追加", "model": "gemini-4-neon-medium"}]
+        }}))
+        self.assertEqual(len(appended["steps"]), 2)
+        self.value(self.call(token, "cancel_plan", {"plan_id": plan_id}))
+        self.assertEqual(db.one("SELECT status FROM plans WHERE id=?", (plan_id,))["status"], "canceled")
+        self.assertTrue(db.one("SELECT * FROM mcp_audit WHERE tool='cancel_plan'"))
 
     def test_redirect_scope_form_tampering_and_owner_validation(self):
         for uri in ("http://evil.example/callback", "https://user:pass@evil.example", "https://chatgpt.com/callback#fragment"):

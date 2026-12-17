@@ -9,3 +9,4 @@ python-multipart>=0.0.22,<1
 jsonschema>=4,<5
 
 firebase-admin>=6.6,<8
+pywebpush>=2.0,<3

@@ -38,6 +38,11 @@ def connect():
 def init():
     with connect() as db:
         db.executescript("""
+        CREATE TABLE IF NOT EXISTS mobile_push_deliveries (
+          token TEXT NOT NULL, event_id TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'pending',
+          attempts INTEGER NOT NULL DEFAULT 0, next_attempt INTEGER NOT NULL DEFAULT 0,
+          PRIMARY KEY(token,event_id)
+        );
         CREATE TABLE IF NOT EXISTS mobile_push_devices (
           token TEXT PRIMARY KEY, session_hash TEXT NOT NULL, expires_at INTEGER NOT NULL,
           signatures TEXT NOT NULL DEFAULT '{}'
@@ -271,6 +276,8 @@ def init():
             id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES tasks(id),
             connection TEXT NOT NULL, method TEXT NOT NULL, params TEXT NOT NULL,
             state TEXT NOT NULL DEFAULT 'pending', response TEXT, created_at INTEGER NOT NULL)""")
+        if 'installation_id' not in {r['name'] for r in db.execute('PRAGMA table_info(mobile_push_devices)')}:
+            db.execute('ALTER TABLE mobile_push_devices ADD COLUMN installation_id TEXT')
         if 'terminal_task_id' not in {r['name'] for r in db.execute('PRAGMA table_info(workbenches)')}:
             db.execute('ALTER TABLE workbenches ADD COLUMN terminal_task_id TEXT')
         for name, definition in (("workflow_mode", "TEXT NOT NULL DEFAULT 'legacy'"),
@@ -317,6 +324,78 @@ def init():
             if name not in chat_columns:
                 db.execute(f"ALTER TABLE conversations ADD COLUMN {name} {definition}")
         db.execute("CREATE TABLE IF NOT EXISTS ui_preferences (key TEXT PRIMARY KEY,value TEXT NOT NULL)")
+        db.executescript("""
+        CREATE TABLE IF NOT EXISTS plans (
+          id TEXT PRIMARY KEY,
+          title TEXT NOT NULL,
+          goal TEXT NOT NULL,
+          cwd TEXT NOT NULL,
+          status TEXT NOT NULL DEFAULT 'queued',
+          created_by TEXT NOT NULL DEFAULT 'mcp',
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL,
+          completed_at INTEGER,
+          error TEXT,
+          version INTEGER NOT NULL DEFAULT 1
+        );
+        CREATE INDEX IF NOT EXISTS plans_updated ON plans(updated_at DESC);
+        CREATE TABLE IF NOT EXISTS plan_steps (
+          id TEXT PRIMARY KEY,
+          plan_id TEXT NOT NULL REFERENCES plans(id) ON DELETE CASCADE,
+          seq INTEGER NOT NULL,
+          title TEXT NOT NULL,
+          instruction TEXT NOT NULL,
+          model TEXT NOT NULL,
+          effort TEXT NOT NULL,
+          mode TEXT NOT NULL DEFAULT 'execute',
+          difficulty TEXT NOT NULL DEFAULT 'moderate',
+          reason TEXT NOT NULL DEFAULT '',
+          status TEXT NOT NULL DEFAULT 'queued',
+          task_id TEXT REFERENCES tasks(id),
+          session_id TEXT,
+          handoff_summary TEXT,
+          output TEXT,
+          error TEXT,
+          created_at INTEGER NOT NULL,
+          started_at INTEGER,
+          finished_at INTEGER,
+          UNIQUE(plan_id, seq)
+        );
+        CREATE INDEX IF NOT EXISTS plan_steps_plan ON plan_steps(plan_id, seq);
+        CREATE INDEX IF NOT EXISTS plan_steps_task ON plan_steps(task_id);
+        CREATE TABLE IF NOT EXISTS acp_requests (
+          id TEXT PRIMARY KEY,
+          task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+          connection TEXT NOT NULL,
+          method TEXT NOT NULL,
+          params TEXT NOT NULL,
+          state TEXT NOT NULL DEFAULT 'pending',
+          response TEXT,
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS acp_requests_task ON acp_requests(task_id, state);
+        CREATE TABLE IF NOT EXISTS acp_inputs (
+          id TEXT PRIMARY KEY,
+          task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+          client_id TEXT NOT NULL,
+          text TEXT NOT NULL,
+          state TEXT NOT NULL DEFAULT 'queued',
+          created_at INTEGER NOT NULL,
+          UNIQUE(task_id, client_id)
+        );
+        CREATE INDEX IF NOT EXISTS acp_inputs_task ON acp_inputs(task_id, state);
+        CREATE TABLE IF NOT EXISTS web_push_subscriptions (
+          id TEXT PRIMARY KEY,
+          endpoint TEXT UNIQUE NOT NULL,
+          p256dh TEXT NOT NULL,
+          auth TEXT NOT NULL,
+          user_agent TEXT NOT NULL DEFAULT '',
+          created_at INTEGER NOT NULL,
+          last_ok_at INTEGER,
+          last_error TEXT
+        );
+        """)
         db.execute("""CREATE TRIGGER IF NOT EXISTS conversation_settings_status_event
             AFTER UPDATE OF settings_status,settings_error ON conversations
             BEGIN INSERT INTO conversation_events(task_id,payload,created_at)
@@ -1091,6 +1170,7 @@ def conversation_snapshot(task_id):
     for item in items:
         item['item'] = json.loads(item.pop('payload'))
     for request in requests:
+        request['version'] = hashlib.sha256(request['params'].encode()).hexdigest()
         request['params'] = json.loads(request['params'])
         # Answers can contain secrets; never return the persisted response to the browser.
         for key in ('response', 'response_hash', 'connection_id', 'rpc_id'):
@@ -1126,6 +1206,7 @@ def conversation_request_update(conn, request_id, state, *, clear_response=False
     conn.execute("UPDATE conversation_requests SET state=?" + (",response=NULL" if clear_response else "") + " WHERE id=?",
                  (state, request_id))
     request = dict(conn.execute('SELECT * FROM conversation_requests WHERE id=?', (request_id,)).fetchone())
+    request['version'] = hashlib.sha256(request['params'].encode()).hexdigest()
     request['params'] = json.loads(request['params'])
     for key in ('response', 'response_hash', 'connection_id', 'rpc_id'):
         request.pop(key, None)
@@ -1147,7 +1228,7 @@ def expire_conversation_requests(task_id, *, connection_id=None, turn_id=None, r
             conversation_request_update(conn, request['id'], state, clear_response=True)
 
 
-def answer_conversation_request(task_id, request_id, result):
+def answer_conversation_request(task_id, request_id, result, expected_version=None):
     import hashlib
     serialized = json.dumps(result, ensure_ascii=False, sort_keys=True)
     if len(serialized) > 60000:
@@ -1158,6 +1239,8 @@ def answer_conversation_request(task_id, request_id, result):
         request = conn.execute('SELECT * FROM conversation_requests WHERE task_id=? AND id=?', (task_id, request_id)).fetchone()
         if not request:
             raise KeyError(request_id)
+        if expected_version and hashlib.sha256(request['params'].encode()).hexdigest() != expected_version:
+            raise ValueError('提問內容已變更，請重新確認')
         if request['state'] != 'pending':
             if request['state'] in {'answered', 'sending', 'sent', 'resolved'} and request['response_hash'] == response_hash:
                 return {'state': request['state'], 'cursor': conn.execute('SELECT COALESCE(MAX(id),0) FROM conversation_events WHERE task_id=?', (task_id,)).fetchone()[0]}
@@ -1867,11 +1950,13 @@ def resolve_workbench_requests(task_id, connection):
         conn.execute("UPDATE workbench_requests SET state='resolved' WHERE task_id=? AND connection=? AND state='sent'", (task_id, connection))
 
 
-def register_mobile_push(token, session_hash, expires_at):
+def register_mobile_push(token, session_hash, expires_at, installation_id=None):
     with connect() as conn:
-        conn.execute("INSERT INTO mobile_push_devices(token,session_hash,expires_at) VALUES(?,?,?) "
-                     "ON CONFLICT(token) DO UPDATE SET session_hash=excluded.session_hash, expires_at=excluded.expires_at",
-                     (token, session_hash, expires_at))
+        if installation_id:
+            conn.execute("DELETE FROM mobile_push_devices WHERE installation_id=? AND token<>?", (installation_id,token))
+        conn.execute("INSERT INTO mobile_push_devices(token,session_hash,expires_at,installation_id) VALUES(?,?,?,?) "
+                     "ON CONFLICT(token) DO UPDATE SET session_hash=excluded.session_hash, expires_at=excluded.expires_at, installation_id=excluded.installation_id",
+                     (token, session_hash, expires_at, installation_id))
 
 
 def remove_mobile_push(session_hash):
@@ -1882,6 +1967,7 @@ def remove_mobile_push(session_hash):
 def mobile_push_devices():
     with connect() as conn:
         conn.execute("DELETE FROM mobile_push_devices WHERE expires_at<=?", (now(),))
+        conn.execute("DELETE FROM mobile_push_deliveries WHERE token NOT IN (SELECT token FROM mobile_push_devices)")
         return [dict(row) for row in conn.execute("SELECT * FROM mobile_push_devices")]
 
 
@@ -1898,3 +1984,277 @@ def delete_mobile_push_token(token):
 def mobile_attention_requests():
     return many("SELECT id,task_id,state FROM conversation_requests WHERE state IN ('pending','uncertain') "
                 "UNION ALL SELECT id,task_id,state FROM workbench_requests WHERE state IN ('pending','uncertain')")
+
+
+def mobile_attention_items():
+    requests = many("SELECT id,task_id,state,method,params,created_at FROM conversation_requests "
+                    "WHERE state IN ('pending','uncertain')")
+    requests += many("SELECT id,task_id,state,method,params,created_at FROM workbench_requests "
+                     "WHERE state IN ('pending','uncertain')")
+    for item in requests:
+        item['version'] = hashlib.sha256(item['params'].encode()).hexdigest()
+        item['event_id'] = 'request:' + item['id'] + ':' + item['state']
+        item['kind'] = 'uncertain' if item['state'] == 'uncertain' else 'decision'
+        item.pop('params')
+    for task in many("SELECT id,error,updated_at FROM tasks WHERE status IN ('failed','paused') AND error IS NOT NULL"):
+        requests.append({'event_id': 'error:' + task['id'] + ':' + str(task['updated_at']),
+                         'task_id': task['id'], 'id': None, 'state': 'blocked', 'kind': 'error',
+                         'created_at': task['updated_at'], 'version': str(task['updated_at'])})
+    return sorted(requests, key=lambda item: (item['created_at'], item['event_id']))
+
+
+def mobile_delivery_due(token, event_id):
+    with connect() as conn:
+        conn.execute("INSERT OR IGNORE INTO mobile_push_deliveries(token,event_id) VALUES(?,?)", (token,event_id))
+        row = conn.execute("SELECT * FROM mobile_push_deliveries WHERE token=? AND event_id=?", (token,event_id)).fetchone()
+        return row['state'] != 'sent' and row['next_attempt'] <= now()
+
+
+def mobile_delivery_result(token, event_id, success):
+    with connect() as conn:
+        conn.execute("UPDATE mobile_push_deliveries SET state=?, attempts=attempts+1, "
+                     "next_attempt=? + MIN(3600, 30 * (1 << MIN(attempts,7))) WHERE token=? AND event_id=?",
+                     ('sent' if success else 'pending', now(), token,event_id))
+
+
+def mobile_answer_receipt(task_id, request_id):
+    with connect() as conn:
+        conn.execute('BEGIN')
+        row = conn.execute('SELECT state,params FROM conversation_requests WHERE task_id=? AND id=?', (task_id,request_id)).fetchone()
+        if not row:
+            workbench = conn.execute('SELECT state FROM workbench_requests WHERE task_id=? AND id=?', (task_id,request_id)).fetchone()
+            if not workbench:
+                raise KeyError(request_id)
+            state = workbench['state']
+            return {'request_id': request_id, 'state': state,
+                    'server_received': state in {'answered','sending','sent','resolved'},
+                    'agent_received': state == 'resolved', 'resumed': False}
+        state = row['state']
+        turn_id = json.loads(row['params']).get('turnId')
+        resolved_cursor = None
+        resumed = False
+        for event in conn.execute('SELECT id,payload FROM conversation_events WHERE task_id=? ORDER BY id', (task_id,)):
+            payload = json.loads(event['payload'])
+            request = payload.get('request', {})
+            if request.get('id') == request_id and request.get('state') == 'resolved':
+                resolved_cursor = event['id']
+            elif resolved_cursor and payload.get('type') in {'item','delta'} and turn_id:
+                item_id = payload.get('item_id') or payload.get('item', {}).get('id')
+                item = conn.execute('SELECT turn_id FROM conversation_items WHERE task_id=? AND item_id=?', (task_id,item_id)).fetchone()
+                if item and item['turn_id'] == turn_id:
+                    resumed = True
+                    break
+        return {'request_id': request_id, 'state': state,
+                'server_received': state in {'answered','sending','sent','resolved'},
+                'agent_received': resolved_cursor is not None, 'resumed': resumed}
+
+
+# ---------------------------------------------------------------------------
+# Generic Antigravity ACP interaction queues (plan steps & standalone tasks)
+# ---------------------------------------------------------------------------
+
+def save_acp_request(task_id, connection, method, params):
+    request_id = secrets.token_hex(16)
+    ts = now()
+    with connect() as conn:
+        conn.execute(
+            "INSERT INTO acp_requests(id,task_id,connection,method,params,state,created_at,updated_at) "
+            "VALUES(?,?,?,?,?,'pending',?,?)",
+            (request_id, task_id, connection, method, json.dumps(params, ensure_ascii=False), ts, ts),
+        )
+    return request_id
+
+
+def acp_requests_for_task(task_id):
+    rows = many(
+        "SELECT id,task_id,method,params,state,created_at,updated_at "
+        "FROM acp_requests WHERE task_id=? ORDER BY created_at,rowid",
+        (task_id,),
+    )
+    for row in rows:
+        row["params"] = json.loads(row["params"])
+    return rows
+
+
+def pending_acp_requests(task_id=None):
+    if task_id:
+        rows = many(
+            "SELECT id,task_id,method,params,state,created_at,updated_at "
+            "FROM acp_requests WHERE task_id=? AND state='pending' ORDER BY created_at,rowid",
+            (task_id,),
+        )
+    else:
+        rows = many(
+            "SELECT id,task_id,method,params,state,created_at,updated_at "
+            "FROM acp_requests WHERE state='pending' ORDER BY created_at,rowid",
+        )
+    for row in rows:
+        row["params"] = json.loads(row["params"])
+    return rows
+
+
+def answer_acp_request(request_id, result, task_id=None):
+    import antigravity
+    with connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        if task_id:
+            row = conn.execute("SELECT * FROM acp_requests WHERE id=? AND task_id=?", (request_id, task_id)).fetchone()
+        else:
+            row = conn.execute("SELECT * FROM acp_requests WHERE id=?", (request_id,)).fetchone()
+        if not row:
+            raise ValueError("ACP request not found")
+        if row["state"] != "pending":
+            raise ValueError("ACP request already answered or expired")
+        antigravity.validate_answer(row["method"], json.loads(row["params"]), result)
+        conn.execute(
+            "UPDATE acp_requests SET response=?,state='answered',updated_at=? WHERE id=?",
+            (json.dumps(result, ensure_ascii=False), now(), request_id),
+        )
+        return {"id": request_id, "task_id": row["task_id"], "state": "answered"}
+
+
+def take_acp_answer(request_id, connection):
+    with connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute(
+            "SELECT * FROM acp_requests WHERE id=? AND connection=? AND state='answered'",
+            (request_id, connection),
+        ).fetchone()
+        if not row:
+            return None
+        conn.execute(
+            "UPDATE acp_requests SET state='sending',response=NULL,updated_at=? WHERE id=?",
+            (now(), request_id),
+        )
+        return json.loads(row["response"])
+
+
+def finish_acp_request(request_id, state):
+    with connect() as conn:
+        conn.execute(
+            "UPDATE acp_requests SET state=?,response=NULL,updated_at=? WHERE id=?",
+            (state, now(), request_id),
+        )
+
+
+def resolve_acp_requests(task_id, connection):
+    with connect() as conn:
+        conn.execute(
+            "UPDATE acp_requests SET state='resolved',updated_at=? "
+            "WHERE task_id=? AND connection=? AND state='sent'",
+            (now(), task_id, connection),
+        )
+
+
+def expire_acp_requests(task_id, connection=None):
+    with connect() as conn:
+        conn.execute(
+            "UPDATE acp_requests SET state=CASE WHEN state IN ('sending','sent') THEN 'uncertain' ELSE 'expired' END,"
+            "response=NULL,updated_at=? "
+            "WHERE task_id=? AND (? IS NULL OR connection=?) AND state IN ('pending','answered','sending','sent')",
+            (now(), task_id, connection, connection),
+        )
+
+
+def queue_acp_input(task_id, text, client_id=None):
+    clean = (text or "").strip()
+    if not clean:
+        raise ValueError("Message text is required")
+    cid = (client_id or "").strip() or secrets.token_hex(12)
+    entry_id = secrets.token_hex(12)
+    with connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        existing = conn.execute(
+            "SELECT id,task_id,client_id,text,state,created_at FROM acp_inputs WHERE task_id=? AND client_id=?",
+            (task_id, cid),
+        ).fetchone()
+        if existing:
+            return dict(existing)
+        ts = now()
+        conn.execute(
+            "INSERT INTO acp_inputs(id,task_id,client_id,text,state,created_at) VALUES(?,?,?,?,'queued',?)",
+            (entry_id, task_id, cid, clean, ts),
+        )
+        return {"id": entry_id, "task_id": task_id, "client_id": cid, "text": clean, "state": "queued", "created_at": ts}
+
+
+def take_acp_inputs(task_id):
+    with connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        rows = [dict(r) for r in conn.execute(
+            "SELECT * FROM acp_inputs WHERE task_id=? AND state='queued' ORDER BY created_at,rowid",
+            (task_id,),
+        )]
+        if rows:
+            conn.execute("UPDATE acp_inputs SET state='submitting' WHERE task_id=? AND state='queued'", (task_id,))
+        return rows
+
+
+def settle_acp_inputs(task_id, state):
+    source = ("queued", "submitting") if state == "submitted" else ("submitting", "submitted")
+    with connect() as conn:
+        conn.execute(
+            f"UPDATE acp_inputs SET state=? WHERE task_id=? AND state IN ({','.join('?' * len(source))})",
+            (state, task_id, *source),
+        )
+
+
+def list_acp_inputs(task_id):
+    return many(
+        "SELECT id,task_id,client_id,text,state,created_at FROM acp_inputs WHERE task_id=? ORDER BY created_at,rowid",
+        (task_id,),
+    )
+
+
+# ---------------------------------------------------------------------------
+# Web Push subscriptions (VAPID)
+# ---------------------------------------------------------------------------
+
+def save_web_push_subscription(endpoint, p256dh, auth, user_agent=""):
+    sub_id = secrets.token_hex(12)
+    ts = now()
+    with connect() as conn:
+        conn.execute(
+            "INSERT INTO web_push_subscriptions(id,endpoint,p256dh,auth,user_agent,created_at) "
+            "VALUES(?,?,?,?,?,?) "
+            "ON CONFLICT(endpoint) DO UPDATE SET p256dh=excluded.p256dh, auth=excluded.auth, "
+            "user_agent=excluded.user_agent, last_error=NULL",
+            (sub_id, endpoint, p256dh, auth, (user_agent or "")[:300], ts),
+        )
+        row = conn.execute(
+            "SELECT id,endpoint,p256dh,auth,user_agent,created_at,last_ok_at,last_error "
+            "FROM web_push_subscriptions WHERE endpoint=?",
+            (endpoint,),
+        ).fetchone()
+        return dict(row)
+
+
+def delete_web_push_subscription(endpoint):
+    with connect() as conn:
+        cur = conn.execute("DELETE FROM web_push_subscriptions WHERE endpoint=?", (endpoint,))
+        return cur.rowcount > 0
+
+
+def list_web_push_subscriptions():
+    return many(
+        "SELECT id,endpoint,p256dh,auth,user_agent,created_at,last_ok_at,last_error "
+        "FROM web_push_subscriptions ORDER BY created_at DESC"
+    )
+
+
+def mark_web_push_result(endpoint, ok, error=None):
+    with connect() as conn:
+        if ok:
+            conn.execute(
+                "UPDATE web_push_subscriptions SET last_ok_at=?, last_error=NULL WHERE endpoint=?",
+                (now(), endpoint),
+            )
+        else:
+            conn.execute(
+                "UPDATE web_push_subscriptions SET last_error=? WHERE endpoint=?",
+                ((error or "push failed")[:500], endpoint),
+            )
+
+
+def plan_step_for_task(task_id):
+    return one("SELECT * FROM plan_steps WHERE task_id=?", (task_id,))

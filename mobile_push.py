@@ -1,6 +1,6 @@
 """FCM delivery, isolated from task execution. Never changes task lifecycle."""
 import asyncio
-import json
+import hashlib
 import logging
 import os
 
@@ -13,14 +13,7 @@ def configured():
     return bool(os.environ.get('AI_MANAGER_FIREBASE_CREDENTIALS'))
 
 
-def attention_events(requests):
-    grouped = {}
-    for request in requests:
-        grouped.setdefault(request['task_id'], []).append((request['id'], request['state']))
-    return {task_id: json.dumps(sorted(items)) for task_id, items in grouped.items()}
-
-
-def send(token, task_id):
+def send(token, task_id, event_id=None, subscription_id=None):
     import firebase_admin
     from firebase_admin import credentials, messaging
     try:
@@ -31,32 +24,31 @@ def send(token, task_id):
     # Generic text keeps task content off lock screens and outside Firebase.
     messaging.send(messaging.Message(
         token=token,
-        notification=messaging.Notification(title='AI 任務需要你處理', body='點擊查看問題或送達狀態，回答後讓任務接續。'),
-        data={'extra_task_id': task_id},
-        android=messaging.AndroidConfig(priority='high', ttl=300,
-            notification=messaging.AndroidNotification(channel_id='ai_questions', tag=task_id)),
+        data={'extra_task_id': task_id, 'event_id': event_id or task_id, 'subscription_id': subscription_id or ''},
+        android=messaging.AndroidConfig(priority='high', ttl=300),
     ), app=app)
 
 
 def deliver_once(sender=send):
-    events = attention_events(db.mobile_attention_requests())
+    events = db.mobile_attention_items()
     for device in db.mobile_push_devices():
-        previous = json.loads(device['signatures'])
-        saved = {key: value for key, value in previous.items() if key in events}
-        for task_id, signature in events.items():
-            if previous.get(task_id) == signature:
+        for event in events:
+            if not db.mobile_delivery_due(device['token'], event['event_id']):
                 continue
+            if not db.one('SELECT token FROM mobile_push_devices WHERE token=? AND session_hash=? AND expires_at>?',
+                          (device['token'], device['session_hash'], db.now())):
+                break
             try:
-                sender(device['token'], task_id)
+                sender(device['token'], event['task_id'], event['event_id'],
+                       hashlib.sha256((device['session_hash'] + device['token']).encode()).hexdigest())
             except Exception as exc:
                 if type(exc).__name__ == 'UnregisteredError':
                     db.delete_mobile_push_token(device['token'])
                     break
-                # Do not log tokens, credentials or task content.
                 logger.warning('Mobile push delivery failed (%s)', type(exc).__name__)
+                db.mobile_delivery_result(device['token'], event['event_id'], False)
             else:
-                saved[task_id] = signature
-        db.save_mobile_push_state(device['token'], saved)
+                db.mobile_delivery_result(device['token'], event['event_id'], True)
 
 
 async def delivery_loop():
