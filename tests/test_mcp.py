@@ -266,14 +266,14 @@ class McpTests(unittest.TestCase):
         self.assertEqual(result.status_code, 401)
         self.assertEqual(
             result.headers["www-authenticate"],
-            'Bearer resource_metadata="https://nex11.me/.well-known/oauth-protected-resource/ai/mcp"',
+            'Bearer resource_metadata="https://nex11.me/.well-known/oauth-protected-resource/ai/mcp", scope="ai.read ai.write"',
         )
         self.assertEqual(result.headers.get("cache-control"), "no-store")
         head_res = self.client.head("/ai/mcp")
         self.assertEqual(head_res.status_code, 401)
         self.assertEqual(
             head_res.headers["www-authenticate"],
-            'Bearer resource_metadata="https://nex11.me/.well-known/oauth-protected-resource/ai/mcp"',
+            'Bearer resource_metadata="https://nex11.me/.well-known/oauth-protected-resource/ai/mcp", scope="ai.read ai.write"',
         )
         tokens, _ = self.tokens()
         token = tokens["access_token"]
@@ -491,7 +491,7 @@ class McpTests(unittest.TestCase):
         discovery = self.client.get("/.well-known/oauth-authorization-server/ai").json()
         self.assertEqual(
             discovery["token_endpoint_auth_methods_supported"],
-            ["none", "client_secret_post", "client_secret_basic"],
+            ["none", "client_secret_post"],
         )
         self.assertTrue(discovery["authorization_response_iss_parameter_supported"])
 

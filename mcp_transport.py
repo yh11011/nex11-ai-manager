@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import logging
 
 from mcp.server.auth.middleware.auth_context import auth_context_var
 from mcp.server.auth.middleware.bearer_auth import AuthenticatedUser
@@ -11,9 +12,11 @@ from starlette.responses import JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 
 import mcp_events
-from oauth import DatabaseTokenVerifier, rate
+from oauth import DatabaseTokenVerifier, SCOPES, rate
 
 VERSION = '2026-07-28'
+WWW_AUTH_CHALLENGE = f'Bearer resource_metadata="https://nex11.me/.well-known/oauth-protected-resource/ai/mcp", scope="{SCOPES}"'
+logger = logging.getLogger("uvicorn.error")
 
 
 class EventMcpTransport:
@@ -29,13 +32,23 @@ class EventMcpTransport:
             raw_headers = dict(scope.get('headers') or ())
             auth_val = raw_headers.get(b'authorization', b'').decode('latin-1').strip()
             if not auth_val.lower().startswith('bearer ') or not auth_val[7:].strip():
+                logger.info(
+                    "mcp_401 method=%s ua=%s accept=%s ct=%s origin=%s proto=%s auth_scheme=%s",
+                    scope.get('method'),
+                    raw_headers.get(b'user-agent', b'').decode('latin-1')[:80],
+                    raw_headers.get(b'accept', b'').decode('latin-1')[:80],
+                    raw_headers.get(b'content-type', b'').decode('latin-1')[:60],
+                    raw_headers.get(b'origin', b'').decode('latin-1')[:80],
+                    raw_headers.get(b'mcp-protocol-version', b'').decode('latin-1')[:32],
+                    auth_val.split(' ', 1)[0] if auth_val else 'none',
+                )
                 # RFC 6750 §3.1: omit error="invalid_token" when client sends no credentials.
                 return await JSONResponse(
                     {'error': 'Authentication required'},
                     status_code=401,
                     headers={
                         'Cache-Control': 'no-store',
-                        'WWW-Authenticate': 'Bearer resource_metadata="https://nex11.me/.well-known/oauth-protected-resource/ai/mcp"',
+                        'WWW-Authenticate': WWW_AUTH_CHALLENGE,
                     },
                 )(scope, receive, send)
         if scope['method'] != 'POST' or scope['path'].rstrip('/') != '/ai/mcp':
@@ -73,7 +86,7 @@ class EventMcpTransport:
         token = await self.verifier.verify_token(authorization[7:]) if authorization.lower().startswith('bearer ') else None
         if not token or 'ai.read' not in token.scopes:
             return await JSONResponse({'error': 'Authentication required'}, status_code=401,
-                headers={'WWW-Authenticate': 'Bearer resource_metadata="https://nex11.me/.well-known/oauth-protected-resource/ai/mcp"'})(scope, receive, send)
+                headers={'Cache-Control': 'no-store', 'WWW-Authenticate': WWW_AUTH_CHALLENGE})(scope, receive, send)
         if not isinstance(rpc, dict) or rpc.get('jsonrpc') != '2.0' or not isinstance(method, str):
             result = {'jsonrpc': '2.0', 'id': None, 'error': {'code': -32600, 'message': 'Invalid request'}}
         else:

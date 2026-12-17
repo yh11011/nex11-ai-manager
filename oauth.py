@@ -104,8 +104,8 @@ def register_oauth_routes(app, authenticate):
              "revocation_endpoint": APP_BASE + "/oauth/revoke",
              "response_types_supported": ["code"],
              "grant_types_supported": ["authorization_code", "refresh_token"],
+             "token_endpoint_auth_methods_supported": ["none", "client_secret_post"],
              "code_challenge_methods_supported": ["S256"],
-             "token_endpoint_auth_methods_supported": ["none", "client_secret_post", "client_secret_basic"],
              "scopes_supported": SCOPES.split(),
              "authorization_response_iss_parameter_supported": True},
             headers={"Cache-Control": "no-store"},
@@ -116,7 +116,7 @@ def register_oauth_routes(app, authenticate):
     def protected_metadata():
         return JSONResponse(
             {"resource": RESOURCE, "authorization_servers": [ISSUER],
-             "scopes_supported": SCOPES.split(), "bearer_methods_supported": ["header"]},
+             "scopes_supported": SCOPES.split()},
             headers={"Cache-Control": "no-store"},
         )
 
