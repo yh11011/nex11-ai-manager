@@ -5,6 +5,7 @@
 | 功能 | 第一站 | 需要時再看 | 驗證入口 |
 | --- | --- | --- | --- |
 | 多步驟計畫引擎、Antigravity ACP 與自動交接 | `plans.py`、`antigravity.py` | `db.py`、`scheduler.py`、`runner.py`、`model_capabilities.py` | tests/test_plans_and_pwa.py |
+| 跨裝置進度同步、專用同步分支與 Windows 輕量代理 | `git_sync.py`、`agent.py` | `plans.py`、`antigravity.py`、`server.py`、`scheduler.py`、`deploy/install-windows.ps1` | tests/test_multi_device_sync.py |
 | 精簡響應式控制台、PWA 與 VAPID Web Push | `static/index.html`、`static/app.js`、`web_push.py` | `static/app.css`、`static/manifest.webmanifest`、`static/sw.js`、`server.py`、`backup.py` | tests/test_plans_and_pwa.py、瀏覽器桌面／手機實測 |
 | 通用標準 MCP（12 工具）與 OAuth 2.1 | `mcp_app.py`、`mcp_transport.py`、`oauth.py` | `mcp_events.py`、`server.py`、`db.py` | tests/test_mcp.py、tests/test_mcp_events.py、tests/test_plans_and_pwa.py |
 | 管理畫面、Dashboard 與任務 Timeline（舊版相容路由） | `server.py` | `task_titles.py`、`docs/UI_CONTROL_CONSOLE.md` | tests/test_state.py |
@@ -38,9 +39,15 @@
 
 ## 部署與交付入口
 
-正式入口 https://nex11.me/ai/；模板在 deploy/。網頁服務由 systemd release.conf 指向 `/home/ubuntu/nex11/ai-manager-releases/04ff47e` 已提交版本；資料庫沿用本專案 data/，專案根目錄固定 `/home/ubuntu/nex11`。排程服務仍使用本專案。程式部署按影響重啟 `ai-manager-web.service` 或 `ai-manager-scheduler.service`，先檢查執行中任務與租約，再驗證服務及頁面。純指引變更不重啟。
+正式入口 https://nex11.me/ai/；模板在 deploy/。網頁服務由 systemd release.conf 指向 `/home/ubuntu/nex11/ai-manager-releases/c904dc4` 已提交版本；資料庫沿用本專案 data/，專案根目錄固定 `/home/ubuntu/nex11`。排程服務仍使用本專案。程式部署按影響重啟 `ai-manager-web.service` 或 `ai-manager-scheduler.service`，先檢查執行中任務與租約，再驗證服務及頁面。純指引變更不重啟。
 
 ## 最近更新
+
+- 2026-12-17：重寫網頁控制台 UI 為 Braun／Teenage Engineering 精密工業儀表板風格（`static/index.html`、`static/app.css`、`static/app.js`、`static/manifest.webmanifest`），並修正 MCP OAuth 連線：將 `oauth.py` 的 `ISSUER` 收斂為根網域 `https://nex11.me`（同時暴露 `/.well-known/oauth-authorization-server` 與 `Cache-Control: no-store`、修正 `mcp_app.py` `securitySchemes`、補上 Nginx 根路徑 discovery 與 `proxy_buffering off`）。
+
+- 2026-12-17：OAuth 2.1 DCR 補齊 `client_secret_post`、`client_secret_basic` 與 RFC 9207 `iss` 回傳（`oauth.py`、`tests/test_mcp.py`），並於 `mcp_transport.py` 修正無憑證請求的 401 `WWW-Authenticate`（移除 `error="invalid_token"`，依 RFC 6750 §3.1 僅回傳 `resource_metadata`），部署網頁服務至 `c904dc4`。
+
+- 2026-12-17：新增 VPS 與 Windows 筆電跨裝置進度同步與自動接力：新增 `git_sync.py`（Git remote 自動配對、`ai-sync/<plan_id>` 專用同步分支、安全備份 ref 與 Antigravity 前置合併）、抽象 `antigravity.py` 支援 `RemoteACPBackend`、升級 `plans.py` 步驟級裝置指定／`auto` 智慧分派／`waiting_device` 等待上線與隨時改派、擴充 `agent.py` 與 `deploy/install-windows.ps1` 定時回報工具與專案狀態、更新 PWA 裝置即時狀態列與同步總覽，補齊 `tests/test_multi_device_sync.py`。
 
 - 2026-12-16：第一階段回歸初衷重構：新增多步驟計畫自動交接引擎（`plans.py`）、解耦 Antigravity ACP 雙向互動（`antigravity.py`）、收斂通用標準 MCP（12 工具、支援多網頁 AI 來源）、新增 VAPID Web Push（`web_push.py`）與可安裝手機 PWA 控制台（`static/index.html`、`static/app.js`、`static/sw.js`、`static/manifest.webmanifest`），並補齊 `tests/test_plans_and_pwa.py`。
 
@@ -64,5 +71,3 @@
 - 2026-11-02：OAuth 註冊、授權、token 交換／驗證／撤銷與外部紀錄認證改由工作執行緒存取資料庫；新增慢查詢與並行 token 單次兌換回歸，路徑與職責不變。
 - 2026-11-02：對話 SSE 的同步資料庫讀取與認證檢查移至工作執行緒；db.py 合併狀態與訊息快照，新增慢查詢不阻塞健康檢查及認證失效回歸，路徑與職責不變。
 - 2026-11-02：任務列表新增時間排序、事件種類及訊息狀態索引；驗證既有資料升級、結果一致及查詢工作量下降，路徑與職責不變。
-- 2026-11-02：離線工作紀錄補傳依 UTF-8 位元組一次組批，避免重複序列化；新增精確大小邊界回歸，既有路徑與職責不變。
-- 2026-10-08：更新集中管理的主機與 NEX11 導航，新增 DB Manager 入口；本專案功能路徑不變。

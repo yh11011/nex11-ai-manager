@@ -17,7 +17,7 @@ from pydantic.fields import FieldInfo
 from starlette.concurrency import run_in_threadpool
 
 import db
-from oauth import DatabaseTokenVerifier, ISSUER, RESOURCE
+from oauth import APP_BASE, DatabaseTokenVerifier, ISSUER, RESOURCE
 
 ALLOWED_HOSTS = ["nex11.me", "nex11.me:443", "localhost", "127.0.0.1"]
 ALLOWED_ORIGINS = [
@@ -31,12 +31,12 @@ ALLOWED_ORIGINS = [
 
 # Streamlined universal MCP toolset (12 tools: 10 below + search + fetch).
 TOOLS = [
-    ("workspaces", "list_workspaces", "列出工作專案",
-     "List available VPS workspace directories and cwd paths before creating a plan; always use an existing path.", False),
+    ("workspaces", "list_workspaces", "列出工作專案與同步狀態",
+     "List available workspace directories, Git sync status, and repo_key for a machine (default 'vps', or e.g. 'windows').", False),
     ("list_models", "list_models", "查詢可用 Antigravity 模型",
      "Query verified Antigravity models, supported reasoning efforts, and difficulty tier guidance before assigning models to plan steps.", False),
     ("create_plan", "create_plan", "建立並啟動多步驟計畫",
-     "Submit a multi-step plan in one call (title, goal, cwd, steps[]). Each step specifies title, instruction, model, optional effort, mode (execute|plan), difficulty (simple|moderate|complex), and reason. AI Manager automatically advances steps and hands off prior step results to the next step. Only call after the user requests execution.", True),
+     "Submit a multi-step plan in one call (title, goal, cwd or repo_key, optional default_machine='auto'|'vps'|'<machine>', steps[]). Each step specifies title, instruction, model, optional effort, mode (execute|plan), difficulty (simple|moderate|complex), optional machine ('auto'|'vps'|'<machine>'), and reason. AI Manager automatically advances steps across devices via ai-sync/<plan_id> branch handoff. Only call after the user requests execution.", True),
     ("list_plans", "list_plans", "列出計畫清單",
      "List recent multi-step plans with summary status, step progress, and pending user interaction counts.", False),
     ("get_plan", "get_plan", "讀取計畫詳情",
@@ -45,8 +45,8 @@ TOOLS = [
      "Read a single step's complete output text, tool call timeline events, and ACP interaction history.", False),
     ("append_steps", "append_steps", "追加計畫步驟",
      "Dynamically append one or more new steps to an existing plan and automatically resume execution.", True),
-    ("retry_step", "retry_step", "重試步驟",
-     "Retry a failed, paused, or completed step; optionally switch to a different Antigravity model/effort or attach an instruction_patch.", True),
+    ("retry_step", "retry_step", "重試或改派步驟",
+     "Retry a failed, paused, waiting_device, or completed step; optionally switch Antigravity model/effort, reassign machine ('auto'|'vps'|'<machine>'), or attach an instruction_patch.", True),
     ("send_step_message", "send_step_message", "對步驟發送追問",
      "Send a follow-up instruction to a running step or resume a completed step's Antigravity session with a new prompt.", True),
     ("cancel_plan", "cancel_plan", "取消計畫",
@@ -57,7 +57,7 @@ TOOLS = [
 def create_mcp(server):
     verifier = DatabaseTokenVerifier()
     mcp = FastMCP(
-        "NEX11 AI Manager", website_url=ISSUER + "/",
+        "NEX11 AI Manager", website_url=APP_BASE + "/",
         instructions=(
             "You are connected to NEX11 AI Manager, a universal Antigravity multi-step execution bridge. "
             "Respond in Traditional Chinese. "
@@ -129,7 +129,7 @@ def create_mcp(server):
         mcp.add_tool(invoke, name=name, title=title, description=description,
                      annotations=ToolAnnotations(readOnlyHint=not write, destructiveHint=write,
                                                  idempotentHint=not write, openWorldHint=write),
-                     meta={"securitySchemas": [{"type": "oauth2", "scopes": scopes}]})
+                     meta={"securitySchemes": [{"type": "oauth2", "scopes": scopes}]})
 
     for endpoint, name, title, description, write in TOOLS:
         register(getattr(server, endpoint), name, title, description, write)
@@ -141,7 +141,7 @@ def create_mcp(server):
             rows = db.many(f"SELECT id,title FROM {table} WHERE title LIKE ? ESCAPE '\\' OR {text} LIKE ? ESCAPE '\\' ORDER BY created_at DESC LIMIT 20",
                            (pattern, pattern))
             results.extend({"id": f"{kind}:{row['id']}", "title": row["title"],
-                            "url": f"{ISSUER}/?plan={row['id']}" if kind == "plan" else ISSUER + "/"} for row in rows)
+                            "url": f"{APP_BASE}/?plan={row['id']}" if kind == "plan" else APP_BASE + "/"} for row in rows)
         return {"results": results}
 
     def fetch(id: str, _=None):
@@ -159,7 +159,7 @@ def create_mcp(server):
             if not row:
                 raise HTTPException(404, "Schedule not found")
         return {"id": id, "title": row["title"], "text": json.dumps(row, ensure_ascii=False),
-                "url": f"{ISSUER}/?plan={record_id}" if kind == "plan" else ISSUER + "/"}
+                "url": f"{APP_BASE}/?plan={record_id}" if kind == "plan" else APP_BASE + "/"}
 
     register(search, "search", "搜尋 AI Manager", "Search saved plans and tasks by title or goal. Returns IDs for fetch.", False)
     register(fetch, "fetch", "取得搜尋項目", "Read one authoritative saved record using a plan: or task: ID from search.", False)

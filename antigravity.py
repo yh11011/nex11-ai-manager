@@ -2,13 +2,161 @@
 from __future__ import annotations
 
 import json
+import os
 import queue
 import secrets
 import subprocess
+import sys
 import threading
 import time
 
 import db
+
+
+class LocalACPBackend:
+    """Default VPS backend talking directly to SQLite."""
+
+    def __init__(self, task_id: str):
+        self.task_id = task_id
+        self.is_workbench = bool(db.workbench_for_task(task_id))
+
+    def runtime(self, **fields):
+        db.acp_runtime(self.task_id, **fields)
+
+    def event(self, kind: str, message: str):
+        db.event(self.task_id, kind, message)
+
+    def is_canceled(self) -> bool:
+        membership = db.workbench_for_task(self.task_id)
+        task = db.one('SELECT status FROM tasks WHERE id=?', (self.task_id,))
+        return (not task) or task['status'] == 'canceled' or bool(membership and membership['state'] != 'active')
+
+    def heartbeat(self) -> bool:
+        return bool(db.heartbeat(self.task_id, 'runner:' + self.task_id))
+
+    def save_request(self, connection: str, method: str, body: dict) -> str:
+        if self.is_workbench:
+            return db.save_workbench_request(self.task_id, connection, method, body)
+        key = db.save_acp_request(self.task_id, connection, method, body)
+        try:
+            import web_push
+            step = db.plan_step_for_task(self.task_id)
+            kind = '需要權限確認' if method == 'session/request_permission' else '需要回答問題'
+            if step:
+                plan = db.one('SELECT title FROM plans WHERE id=?', (step['plan_id'],))
+                title_text = plan['title'] if plan else 'AI 計畫'
+                web_push.notify_all(
+                    title=f'AI Manager：{kind}',
+                    body=f"{title_text} — 步驟 {step['seq']}：{step['title']}",
+                    url=f"/ai/?plan={step['plan_id']}&step={step['id']}",
+                    tag=f'acp-{key}',
+                )
+            else:
+                web_push.notify_all(title=f'AI Manager：{kind}', body=f'任務 {self.task_id} 等待你的回應', url='/ai/', tag=f'acp-{key}')
+        except Exception:
+            pass
+        return key
+
+    def take_answer(self, key: str, connection: str):
+        return db.take_workbench_answer(key, connection) if self.is_workbench else db.take_acp_answer(key, connection)
+
+    def finish_request(self, key: str, state: str):
+        if self.is_workbench:
+            db.finish_workbench_request(key, state)
+        else:
+            db.finish_acp_request(key, state)
+
+    def resolve_requests(self, connection: str):
+        if self.is_workbench:
+            db.resolve_workbench_requests(self.task_id, connection)
+        else:
+            db.resolve_acp_requests(self.task_id, connection)
+
+    def expire_requests(self, connection: str):
+        if self.is_workbench:
+            db.expire_workbench_requests(self.task_id, connection)
+        else:
+            db.expire_acp_requests(self.task_id, connection)
+
+    def settle_inputs(self, state: str):
+        if self.is_workbench:
+            db.settle_workbench_inputs(self.task_id, state)
+        else:
+            db.settle_acp_inputs(self.task_id, state)
+
+    def take_inputs(self) -> list[dict]:
+        return db.take_workbench_inputs(self.task_id) if self.is_workbench else db.take_acp_inputs(self.task_id)
+
+
+class RemoteACPBackend:
+    """HTTP-backed ACP backend used by the lightweight Windows agent."""
+
+    def __init__(self, task_id: str, api_fn):
+        self.task_id = task_id
+        self.api = api_fn
+        self.is_workbench = False
+        self._last_output_push = 0.0
+        self._last_output_len = 0
+
+    def runtime(self, **fields):
+        # Throttle streaming output updates slightly while always sending thread_id / pid changes immediately.
+        if set(fields) == {'output'}:
+            now_mono = time.monotonic()
+            out_len = len(fields.get('output') or '')
+            if (now_mono - self._last_output_push) < 0.8 and abs(out_len - self._last_output_len) < 512:
+                return
+            self._last_output_push = now_mono
+            self._last_output_len = out_len
+        self.api('POST', f'/ai/api/agent/tasks/{self.task_id}/acp/runtime', fields)
+
+    def event(self, kind: str, message: str):
+        self.api('POST', f'/ai/api/agent/tasks/{self.task_id}/events', {'kind': kind, 'message': message[:40000]})
+
+    def is_canceled(self) -> bool:
+        try:
+            row = self.api('GET', f'/ai/api/agent/tasks/{self.task_id}')
+            return (not row) or row.get('status') == 'canceled'
+        except Exception:
+            return False
+
+    def heartbeat(self) -> bool:
+        try:
+            res = self.api('POST', f'/ai/api/agent/tasks/{self.task_id}/acp/heartbeat', {})
+            return bool(res and res.get('ok'))
+        except Exception:
+            return False
+
+    def save_request(self, connection: str, method: str, body: dict) -> str:
+        res = self.api('POST', f'/ai/api/agent/tasks/{self.task_id}/acp/request', {
+            'connection': connection, 'method': method, 'params': body,
+        })
+        return res['key']
+
+    def take_answer(self, key: str, connection: str):
+        res = self.api('GET', f'/ai/api/agent/tasks/{self.task_id}/acp/request/{key}?connection={connection}')
+        return res.get('response') if isinstance(res, dict) else None
+
+    def finish_request(self, key: str, state: str):
+        self.api('POST', f'/ai/api/agent/tasks/{self.task_id}/acp/request/{key}/finish', {'state': state})
+
+    def resolve_requests(self, connection: str):
+        self.api('POST', f'/ai/api/agent/tasks/{self.task_id}/acp/resolve', {'connection': connection})
+
+    def expire_requests(self, connection: str):
+        try:
+            self.api('POST', f'/ai/api/agent/tasks/{self.task_id}/acp/expire', {'connection': connection})
+        except Exception:
+            pass
+
+    def settle_inputs(self, state: str):
+        try:
+            self.api('POST', f'/ai/api/agent/tasks/{self.task_id}/acp/inputs/settle', {'state': state})
+        except Exception:
+            pass
+
+    def take_inputs(self) -> list[dict]:
+        res = self.api('POST', f'/ai/api/agent/tasks/{self.task_id}/acp/inputs/take', {})
+        return res.get('inputs', []) if isinstance(res, dict) else []
 
 
 def validate_form(params):
@@ -52,9 +200,10 @@ def validate_answer(method, params, result):
 
 
 class Client:
-    def __init__(self, task_id, cwd, plan_only=False):
+    def __init__(self, task_id, cwd, plan_only=False, backend=None):
         self.task_id = task_id
-        self.is_workbench = bool(db.workbench_for_task(task_id))
+        self.backend = backend or LocalACPBackend(task_id)
+        self.is_workbench = bool(getattr(self.backend, 'is_workbench', False))
         self.connection = secrets.token_hex(16)
         self.session = None
         self.sequence = 0
@@ -65,9 +214,14 @@ class Client:
         self.events = queue.Queue()
         from cli_paths import resolve
         argv = resolve(['agy', 'acp'] + (['--sandbox'] if plan_only else ['--dangerously-skip-permissions']))
-        self.proc = subprocess.Popen(argv, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                     stderr=subprocess.DEVNULL, text=True, bufsize=1, start_new_session=True)
-        db.acp_runtime(task_id, pid=self.proc.pid)
+        popen_kwargs = dict(cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                            stderr=subprocess.DEVNULL, text=True, encoding='utf-8', errors='replace', bufsize=1)
+        if os.name == 'nt':
+            popen_kwargs['creationflags'] = getattr(subprocess, 'CREATE_NEW_PROCESS_GROUP', 0)
+        else:
+            popen_kwargs['start_new_session'] = True
+        self.proc = subprocess.Popen(argv, **popen_kwargs)
+        self.backend.runtime(pid=self.proc.pid)
         def read():
             try:
                 for line in self.proc.stdout:
@@ -79,71 +233,37 @@ class Client:
         threading.Thread(target=read, daemon=True).start()
 
     def _save_request(self, method, body):
-        if self.is_workbench:
-            return db.save_workbench_request(self.task_id, self.connection, method, body)
-        key = db.save_acp_request(self.task_id, self.connection, method, body)
-        try:
-            import web_push
-            step = db.plan_step_for_task(self.task_id)
-            kind = '需要權限確認' if method == 'session/request_permission' else '需要回答問題'
-            if step:
-                plan = db.one('SELECT title FROM plans WHERE id=?', (step['plan_id'],))
-                title_text = plan['title'] if plan else 'AI 計畫'
-                web_push.notify_all(
-                    title=f'AI Manager：{kind}',
-                    body=f"{title_text} — 步驟 {step['seq']}：{step['title']}",
-                    url=f"/ai/?plan={step['plan_id']}&step={step['id']}",
-                    tag=f'acp-{key}',
-                )
-            else:
-                web_push.notify_all(title=f'AI Manager：{kind}', body=f'任務 {self.task_id} 等待你的回應', url='/ai/', tag=f'acp-{key}')
-        except Exception:
-            pass
-        return key
+        return self.backend.save_request(self.connection, method, body)
 
     def _take_answer(self, key):
-        return db.take_workbench_answer(key, self.connection) if self.is_workbench else db.take_acp_answer(key, self.connection)
+        return self.backend.take_answer(key, self.connection)
 
     def _finish_request(self, key, state):
-        if self.is_workbench:
-            db.finish_workbench_request(key, state)
-        else:
-            db.finish_acp_request(key, state)
+        self.backend.finish_request(key, state)
 
     def _resolve_requests(self):
-        if self.is_workbench:
-            db.resolve_workbench_requests(self.task_id, self.connection)
-        else:
-            db.resolve_acp_requests(self.task_id, self.connection)
+        self.backend.resolve_requests(self.connection)
 
     def _expire_requests(self):
-        if self.is_workbench:
-            db.expire_workbench_requests(self.task_id, self.connection)
-        else:
-            db.expire_acp_requests(self.task_id, self.connection)
+        self.backend.expire_requests(self.connection)
 
     def _settle_inputs(self, state):
-        if self.is_workbench:
-            db.settle_workbench_inputs(self.task_id, state)
-        else:
-            db.settle_acp_inputs(self.task_id, state)
+        self.backend.settle_inputs(state)
 
     def _take_inputs(self):
-        return db.take_workbench_inputs(self.task_id) if self.is_workbench else db.take_acp_inputs(self.task_id)
+        return self.backend.take_inputs()
 
     def send(self, value):
         self.proc.stdin.write(json.dumps({'jsonrpc': '2.0', **value}, ensure_ascii=False) + '\n')
         self.proc.stdin.flush()
 
     def check(self):
-        membership = db.workbench_for_task(self.task_id)
-        task = db.one('SELECT status FROM tasks WHERE id=?', (self.task_id,))
-        if not task or task['status'] == 'canceled' or membership and membership['state'] != 'active':
+        if self.backend.is_canceled():
             if self.session:
                 self.send({'method': 'session/cancel', 'params': {'sessionId': self.session}})
             raise RuntimeError('Antigravity stopped; inspect the session before resuming')
         if time.monotonic() - self.last_heartbeat > 10:
-            if not db.heartbeat(self.task_id, 'runner:' + self.task_id):
+            if not self.backend.heartbeat():
                 raise RuntimeError('Antigravity lease lost')
             self.last_heartbeat = time.monotonic()
         for key, rpc_id in list(self.pending.items()):
@@ -161,11 +281,11 @@ class Client:
         kind = update.get('sessionUpdate')
         if kind == 'agent_message_chunk' and update.get('content', {}).get('type') == 'text':
             self.output += update['content'].get('text', '')
-            db.acp_runtime(self.task_id, output=self.output)
+            self.backend.runtime(output=self.output)
         elif kind == 'user_message_chunk':
             self._settle_inputs('submitted')
         elif kind in ('tool_call', 'tool_call_update', 'plan', 'usage_update'):
-            db.event(self.task_id, 'acp_' + kind, json.dumps(update, ensure_ascii=False)[:40000])
+            self.backend.event('acp_' + kind, json.dumps(update, ensure_ascii=False)[:40000])
         # Raw thought chunks are neither retained nor displayed.
 
     def call(self, method, params, timeout=60):
@@ -201,20 +321,41 @@ class Client:
         raise TimeoutError('Antigravity ACP setup timed out')
 
     def close(self):
-        from runner import stop_ai
         self._expire_requests()
         self._settle_inputs('uncertain')
         if self.proc.poll() is None:
-            stop_ai(self.proc.pid)
-        self.proc.wait(timeout=5)
-        self.proc.stdin.close()
-        self.proc.stdout.close()
-        db.acp_runtime(self.task_id, clear_pid=self.proc.pid)
+            if os.name == 'nt':
+                try:
+                    self.proc.terminate()
+                except OSError:
+                    pass
+            else:
+                from runner import stop_ai
+                stop_ai(self.proc.pid)
+        try:
+            self.proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            try:
+                self.proc.kill()
+            except OSError:
+                pass
+        try:
+            self.proc.stdin.close()
+        except OSError:
+            pass
+        try:
+            self.proc.stdout.close()
+        except OSError:
+            pass
+        try:
+            self.backend.runtime(clear_pid=self.proc.pid)
+        except Exception:
+            pass
 
 
-def run(task_id, prompt, cwd, thread_id, settings):
+def run(task_id, prompt, cwd, thread_id, settings, backend=None):
     from runner import PROGRESS_INSTRUCTION
-    client = Client(task_id, cwd, bool(settings['plan_only']))
+    client = Client(task_id, cwd, bool(settings['plan_only']), backend=backend)
     try:
         capabilities = client.call('initialize', {'protocolVersion': 1,
             'clientCapabilities': {'elicitation': {'form': {}}},
@@ -228,7 +369,7 @@ def run(task_id, prompt, cwd, thread_id, settings):
             args['sessionId'] = thread_id
         session = client.call('session/load' if thread_id else 'session/new', args)
         client.session = thread_id or session['sessionId']
-        db.acp_runtime(task_id, thread_id=client.session)
+        client.backend.runtime(thread_id=client.session)
         options = session.get('configOptions', [])
         requested = {'mode': 'plan' if settings['plan_only'] else 'default'}
         model = settings.get('agy_model')
@@ -256,7 +397,7 @@ def run(task_id, prompt, cwd, thread_id, settings):
             options = result.get('configOptions', [])
             if not any(o['id'] == key and o.get('currentValue') == value for o in options):
                 raise RuntimeError('Antigravity did not confirm setting: ' + key)
-        db.event(task_id, 'acp_settings', json.dumps({'session': client.session, 'verified': requested}, ensure_ascii=False))
+        client.backend.event('acp_settings', json.dumps({'session': client.session, 'verified': requested}, ensure_ascii=False))
         client.record = True
         text = prompt + PROGRESS_INSTRUCTION
         while True:
@@ -267,6 +408,7 @@ def run(task_id, prompt, cwd, thread_id, settings):
             client._resolve_requests()
             pending = client._take_inputs()
             if not pending:
+                client.backend.runtime(output=client.output)
                 return client.output, client.session
             text = '\n\n'.join(row['text'] for row in pending)
             client.output += '\n\n'

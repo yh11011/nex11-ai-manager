@@ -248,10 +248,19 @@ class McpTests(unittest.TestCase):
         return result["structuredContent"]
 
     def test_discovery_authentication_and_tool_schemas(self):
-        discovery = self.client.get("/.well-known/oauth-authorization-server/ai").json()
+        root_disc_res = self.client.get("/.well-known/oauth-authorization-server")
+        self.assertEqual(root_disc_res.status_code, 200)
+        self.assertEqual(root_disc_res.headers.get("cache-control"), "no-store")
+        discovery = root_disc_res.json()
+        self.assertEqual(discovery["issuer"], "https://nex11.me")
         self.assertEqual(discovery["issuer"], oauth.ISSUER)
-        resource = self.client.get("/.well-known/oauth-protected-resource/ai/mcp").json()
+        self.assertEqual(discovery["registration_endpoint"], "https://nex11.me/ai/oauth/register")
+        self.assertEqual(self.client.get("/.well-known/oauth-authorization-server/ai").json(), discovery)
+        res_meta = self.client.get("/.well-known/oauth-protected-resource/ai/mcp")
+        self.assertEqual(res_meta.headers.get("cache-control"), "no-store")
+        resource = res_meta.json()
         self.assertEqual(resource["resource"], oauth.RESOURCE)
+        self.assertEqual(resource["authorization_servers"], ["https://nex11.me"])
         self.assertEqual(resource["scopes_supported"], ["ai.read", "ai.write"])
         result = self.rpc(None, "tools/list")
         self.assertEqual(result.status_code, 401)
@@ -276,7 +285,7 @@ class McpTests(unittest.TestCase):
         self.assertEqual(len(tools), 12)
         self.assertTrue(by_name["list_plans"]["annotations"]["readOnlyHint"])
         self.assertTrue(by_name["create_plan"]["annotations"]["destructiveHint"])
-        self.assertEqual(by_name["create_plan"]["_meta"]["securitySchemas"][0]["scopes"], ["ai.read", "ai.write"])
+        self.assertEqual(by_name["create_plan"]["_meta"]["securitySchemes"][0]["scopes"], ["ai.read", "ai.write"])
         self.assertIn("steps", json.dumps(by_name["create_plan"]["inputSchema"]))
         self.assertNotIn("add_machine", by_name)
         # OAuth credentials cannot be used as website/agent bearer credentials.

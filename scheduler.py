@@ -7,12 +7,28 @@ import sys
 import time
 
 import db
+import git_sync
 import plans
 import quota
 import workflows
 import conversations
 import terminals
 import workspaces
+
+
+def sync_vps_workspaces(roots: list[str] | None = None):
+    scan_roots = roots or [os.environ.get("AI_MANAGER_PROJECT_ROOT", "/home/ubuntu/nex11")]
+    tools = git_sync.check_tools()
+    repos = git_sync.scan_workspaces(scan_roots)
+    running = db.one("SELECT id FROM tasks WHERE machine='vps' AND status='running' ORDER BY updated_at DESC LIMIT 1")
+    db.upsert_machine_sync(
+        "vps",
+        platform_name=tools.get("platform", "linux"),
+        tools=tools,
+        workspace_roots=scan_roots,
+        workspaces=repos,
+        active_task_id=running["id"] if running else None,
+    )
 
 
 def unit_name(task_id, attempts):
@@ -146,6 +162,14 @@ def main():
                 print(f'tool inventory error: {exc}', file=sys.stderr, flush=True)
             time.sleep(900)
     threading.Thread(target=refresh_tools, daemon=True).start()
+    def refresh_vps_sync():
+        while True:
+            try:
+                sync_vps_workspaces()
+            except Exception as exc:
+                print(f"vps workspace sync error: {exc}", file=sys.stderr, flush=True)
+            time.sleep(20)
+    threading.Thread(target=refresh_vps_sync, daemon=True).start()
     while True:
         try:
             tick()

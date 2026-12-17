@@ -13,8 +13,12 @@ from pathlib import Path
 
 from client import CONFIG_DIR, config, request, save
 from runner import cli_command, TaskProgress, PROGRESS_INSTRUCTION, clean_output
+import antigravity
 import backup
 import environment
+import git_sync
+
+_ACTIVE_TASK_ID: str | None = None
 
 
 def api(method, path, body=None):
@@ -107,10 +111,52 @@ def run_one(task, provider, prompt, thread=None):
 
 
 def perform(task):
+    global _ACTIVE_TASK_ID
+    task_id = task["id"]
+    _ACTIVE_TASK_ID = task_id
+    try:
+        _perform_inner(task)
+    finally:
+        _ACTIVE_TASK_ID = None
+
+
+def _perform_inner(task):
     task_id = task["id"]
     cwd = task["cwd"]
     if not Path(cwd).is_dir():
         raise RuntimeError(f"Directory missing: {cwd}")
+    if task.get("provider") == "agy" and task.get("plan_id"):
+        sync_branch = (task.get("sync_branch") or "").strip()
+        effective_prompt = task["prompt"]
+        if sync_branch:
+            pre = git_sync.prepare_sync_state(cwd, sync_branch, task["plan_id"])
+            api("POST", f"/ai/api/agent/tasks/{task_id}/sync", {
+                "sync_head_before": pre.get("head_sha"),
+                "sync_status": pre.get("status"),
+            })
+            event(task_id, "git_sync", f"前置同步：{pre.get('status')}（分支 {sync_branch}）")
+            if pre.get("needs_ai_merge"):
+                effective_prompt = git_sync.build_pre_merge_prompt(pre) + "\n\n" + effective_prompt
+        settings = {
+            "agy_model": task.get("agy_model"),
+            "agy_effort": task.get("agy_effort"),
+            "plan_only": bool(task.get("plan_only")),
+        }
+        backend = antigravity.RemoteACPBackend(task_id, api)
+        output, session_id = antigravity.run(task_id, effective_prompt, cwd, task.get("thread_agy"), settings, backend=backend)
+        if session_id:
+            progress(task_id, thread_agy=session_id)
+        if sync_branch and not settings["plan_only"]:
+            label = f"ai-sync: [{task.get('plan_title') or task['plan_id']}] step {task.get('step_seq') or ''} {task.get('step_title') or ''}".strip()
+            post = git_sync.commit_and_push_sync(cwd, sync_branch, label)
+            api("POST", f"/ai/api/agent/tasks/{task_id}/sync", {
+                "sync_head_after": post.get("head_sha"),
+                "sync_status": post.get("status"),
+            })
+            event(task_id, "git_sync", f"完成同步：{post.get('status')}（HEAD {(post.get('head_sha') or '')[:7]}）")
+        api("POST", f"/ai/api/agent/tasks/{task_id}/finish",
+            {"status": "delivered", "output": output, "phase": "done"})
+        return
     if task["phase"] == "work":
         event(task_id, "environment", json.dumps(environment.manifest(cwd), ensure_ascii=False))
     if task["backup"] and task["phase"] == "work" and not task["github_url"]:
@@ -187,11 +233,35 @@ def perform(task):
         {"status": "waiting_review" if task["review"] else "delivered", "output": output, "phase": "done"})
 
 
+def send_heartbeat(cfg: dict):
+    roots = cfg.get("workspace_roots") or []
+    tools = git_sync.check_tools()
+    workspaces = git_sync.scan_workspaces(roots) if roots else []
+    api("POST", "/ai/api/agent/heartbeat", {
+        "platform": tools.get("platform", ""),
+        "tools": tools,
+        "workspace_roots": roots,
+        "workspaces": workspaces,
+        "active_task_id": _ACTIVE_TASK_ID,
+    })
+
+
+def _heartbeat_loop():
+    while True:
+        try:
+            send_heartbeat(config())
+        except Exception as exc:
+            print(f"Heartbeat error: {exc}", file=sys.stderr)
+        time.sleep(15)
+
+
 def main():
     parser = argparse.ArgumentParser(description="AI Manager machine companion")
     parser.add_argument("--name", help="Machine name, e.g. windows")
     parser.add_argument("--token", help="Pairing token from taskctl add-machine")
     parser.add_argument("--url", help="Server origin")
+    parser.add_argument("--roots", help="Comma-separated workspace root directories to scan for Git repos")
+    parser.add_argument("--check", action="store_true", help="Print local tool health and discovered workspaces, then exit")
     parser.add_argument("--configure-only", action="store_true")
     args = parser.parse_args()
     cfg = config()
@@ -201,12 +271,24 @@ def main():
         cfg["machine_token"] = args.token
     if args.url:
         cfg["url"] = args.url
+    if args.roots is not None:
+        cfg["workspace_roots"] = [item.strip() for item in args.roots.split(",") if item.strip()]
+    if args.check:
+        report = {
+            "machine": cfg.get("machine_name"),
+            "workspace_roots": cfg.get("workspace_roots") or [],
+            "health": git_sync.check_tools(),
+            "workspaces": git_sync.scan_workspaces(cfg.get("workspace_roots") or []),
+        }
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+        return
     if not cfg.get("machine_token") or not cfg.get("machine_name"):
         parser.error("First start requires --name and --token")
     save(cfg)
     if args.configure_only:
         return
     sys.stderr = open(CONFIG_DIR / "agent.log", "a", encoding="utf-8", buffering=1)
+    threading.Thread(target=_heartbeat_loop, daemon=True).start()
     while True:
         try:
             task = api("POST", "/ai/api/agent/claim", {})

@@ -5,6 +5,7 @@ import secrets
 from pathlib import Path
 
 import db
+import git_sync
 import model_capabilities
 
 MAX_STEPS_PER_PLAN = 30
@@ -33,17 +34,52 @@ def summarize_handoff(output: str | None) -> str:
     return f"{head}\n\n...（中間略去 {len(text) - len(head) - len(tail)} 字元）...\n\n{tail}"
 
 
-def _validate_cwd(cwd: str) -> str:
-    raw = (cwd or "").strip()
-    if not raw:
-        raise ValueError("cwd is required")
-    path = Path(raw).resolve()
-    if not path.is_dir():
-        raise ValueError(f"Workspace directory does not exist: {raw}")
-    return str(path)
+def _normalize_machine(raw: str | None, *, default: str = "auto") -> str:
+    value = (raw or default or "auto").strip()
+    if not value or value.lower() == "auto":
+        return "auto"
+    if value == "vps":
+        return "vps"
+    row = db.one("SELECT name FROM machines WHERE name=? AND disabled=0", (value,))
+    if not row:
+        raise ValueError(f'Unknown or disabled machine: "{value}"')
+    return row["name"]
 
 
-def _normalize_step(step: dict) -> dict:
+def _resolve_plan_workspace(cwd: str | None, repo_key: str | None, default_machine: str) -> tuple[str, str | None, bool]:
+    raw_cwd = (cwd or "").strip()
+    clean_rk = (repo_key or "").strip().lower() or None
+    is_git = False
+
+    if raw_cwd:
+        local_path = Path(raw_cwd)
+        if local_path.is_dir():
+            resolved = str(local_path.resolve())
+            info = git_sync.inspect_repo(resolved)
+            if info:
+                is_git = True
+                clean_rk = clean_rk or info.get("repo_key")
+            return resolved, clean_rk, is_git
+        # Allow a non-VPS path if it was reported in machine_workspaces
+        known = db.one("SELECT * FROM machine_workspaces WHERE cwd=? ORDER BY updated_at DESC LIMIT 1", (raw_cwd,))
+        if known:
+            return raw_cwd, clean_rk or known.get("repo_key"), True
+        raise ValueError(f"Workspace directory does not exist: {raw_cwd}")
+
+    if clean_rk:
+        preferred = default_machine if default_machine != "auto" else "vps"
+        ws = db.find_workspace_for_repo(preferred, clean_rk) or db.one(
+            "SELECT * FROM machine_workspaces WHERE repo_key=? ORDER BY CASE machine WHEN 'vps' THEN 0 ELSE 1 END, updated_at DESC LIMIT 1",
+            (clean_rk,),
+        )
+        if ws:
+            return ws["cwd"], clean_rk, True
+        raise ValueError(f"No synced workspace found for repo_key: {clean_rk}")
+
+    raise ValueError("cwd or repo_key is required")
+
+
+def _normalize_step(step: dict, *, default_machine: str = "auto") -> dict:
     title = (step.get("title") or "").strip()
     instruction = (step.get("instruction") or "").strip()
     if not title:
@@ -62,6 +98,7 @@ def _normalize_step(step: dict) -> dict:
     if difficulty not in VALID_DIFFICULTIES:
         raise ValueError(f'Invalid difficulty "{difficulty}"; expected simple, moderate, or complex')
     reason = (step.get("reason") or "").strip()[:500]
+    target_machine = _normalize_machine(step.get("machine") or step.get("target_machine"), default=default_machine)
     return {
         "title": title[:160],
         "instruction": instruction,
@@ -70,10 +107,12 @@ def _normalize_step(step: dict) -> dict:
         "mode": mode,
         "difficulty": difficulty,
         "reason": reason,
+        "target_machine": target_machine,
     }
 
 
-def create_plan(title: str, goal: str, cwd: str, steps: list[dict], created_by: str = "mcp") -> dict:
+def create_plan(title: str, goal: str, cwd: str, steps: list[dict], created_by: str = "mcp",
+                default_machine: str = "auto", repo_key: str | None = None) -> dict:
     clean_title = (title or "").strip()[:160]
     clean_goal = (goal or "").strip()
     if not clean_title:
@@ -84,24 +123,26 @@ def create_plan(title: str, goal: str, cwd: str, steps: list[dict], created_by: 
         raise ValueError("At least one step is required")
     if len(steps) > MAX_STEPS_PER_PLAN:
         raise ValueError(f"At most {MAX_STEPS_PER_PLAN} steps are allowed per plan")
-    resolved_cwd = _validate_cwd(cwd)
-    normalized = [_normalize_step(item) for item in steps]
+    resolved_default = _normalize_machine(default_machine, default="auto")
+    resolved_cwd, resolved_rk, is_git = _resolve_plan_workspace(cwd, repo_key, resolved_default)
+    normalized = [_normalize_step(item, default_machine=resolved_default) for item in steps]
 
     plan_id = secrets.token_hex(8)
+    sync_branch = f"ai-sync/{plan_id}" if (is_git or resolved_rk) else None
     ts = db.now()
     with db.connect() as conn:
         conn.execute(
-            "INSERT INTO plans(id,title,goal,cwd,status,created_by,created_at,updated_at,version) "
-            "VALUES(?,?,?,?,'queued',?,?,?,1)",
-            (plan_id, clean_title, clean_goal, resolved_cwd, created_by, ts, ts),
+            "INSERT INTO plans(id,title,goal,cwd,repo_key,sync_branch,default_machine,status,created_by,created_at,updated_at,version) "
+            "VALUES(?,?,?,?,?,?,?,'queued',?,?,?,1)",
+            (plan_id, clean_title, clean_goal, resolved_cwd, resolved_rk, sync_branch, resolved_default, created_by, ts, ts),
         )
         for idx, item in enumerate(normalized, start=1):
             step_id = secrets.token_hex(8)
             conn.execute(
-                "INSERT INTO plan_steps(id,plan_id,seq,title,instruction,model,effort,mode,difficulty,reason,status,created_at) "
-                "VALUES(?,?,?,?,?,?,?,?,?,?,'queued',?)",
+                "INSERT INTO plan_steps(id,plan_id,seq,title,instruction,model,effort,mode,difficulty,reason,target_machine,status,created_at) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?,'queued',?)",
                 (step_id, plan_id, idx, item["title"], item["instruction"], item["model"],
-                 item["effort"], item["mode"], item["difficulty"], item["reason"], ts),
+                 item["effort"], item["mode"], item["difficulty"], item["reason"], item["target_machine"], ts),
             )
     advance_plan(plan_id)
     return get_plan(plan_id)
@@ -110,7 +151,7 @@ def create_plan(title: str, goal: str, cwd: str, steps: list[dict], created_by: 
 def list_plans(limit: int = 100) -> list[dict]:
     plans = db.many(
         "SELECT * FROM plans ORDER BY CASE status WHEN 'waiting_input' THEN 0 WHEN 'running' THEN 1 "
-        "WHEN 'queued' THEN 2 WHEN 'failed' THEN 3 ELSE 4 END, updated_at DESC LIMIT ?",
+        "WHEN 'waiting_device' THEN 2 WHEN 'queued' THEN 3 WHEN 'failed' THEN 4 ELSE 5 END, updated_at DESC LIMIT ?",
         (min(max(limit, 1), 200),),
     )
     if not plans:
@@ -118,7 +159,7 @@ def list_plans(limit: int = 100) -> list[dict]:
     plan_ids = [p["id"] for p in plans]
     placeholders = ",".join("?" * len(plan_ids))
     steps = db.many(
-        f"SELECT id,plan_id,seq,title,model,effort,mode,difficulty,status,task_id,started_at,finished_at "
+        f"SELECT id,plan_id,seq,title,model,effort,mode,difficulty,target_machine,assigned_machine,status,task_id,started_at,finished_at "
         f"FROM plan_steps WHERE plan_id IN ({placeholders}) ORDER BY seq",
         tuple(plan_ids),
     )
@@ -134,7 +175,7 @@ def list_plans(limit: int = 100) -> list[dict]:
     for plan in plans:
         p_steps = by_plan.get(plan["id"], [])
         done_count = sum(1 for s in p_steps if s["status"] == "completed")
-        active_step = next((s for s in p_steps if s["status"] in {"waiting_input", "running", "queued"}), None)
+        active_step = next((s for s in p_steps if s["status"] in {"waiting_input", "running", "waiting_device", "queued"}), None)
         pending_count = sum(pending_by_task.get(s["task_id"], 0) for s in p_steps if s["task_id"])
         result.append({
             **plan,
@@ -146,6 +187,8 @@ def list_plans(limit: int = 100) -> list[dict]:
                 "seq": active_step["seq"],
                 "title": active_step["title"],
                 "model": active_step["model"],
+                "target_machine": active_step.get("target_machine") or "auto",
+                "assigned_machine": active_step.get("assigned_machine"),
                 "status": active_step["status"],
             } if active_step else None,
         })
@@ -229,13 +272,20 @@ def build_step_prompt(plan: dict, step: dict, prior_steps: list[dict], total_ste
         f"# 計畫：{plan['title']}",
         f"## 總目標\n{plan['goal']}",
     ]
+    if plan.get("sync_branch"):
+        sections.append(
+            f"## 跨裝置同步資訊\n- 同步分支：`{plan['sync_branch']}`\n"
+            f"- 專案識別：`{plan.get('repo_key') or '(本機 Git 專案)'}`"
+        )
     completed = [s for s in prior_steps if s["seq"] < step["seq"] and s["status"] == "completed"]
     if completed:
         handoff_parts = []
         budget = MAX_HANDOFF_TOTAL_CHARS
         for prev in completed:
             summary = (prev.get("handoff_summary") or summarize_handoff(prev.get("output"))).strip()
-            block = f"### 步驟 {prev['seq']}：{prev['title']}（模型：{prev['model']}）\n{summary}"
+            machine_tag = f"，裝置：{prev.get('assigned_machine') or 'vps'}"
+            sha_tag = f"，HEAD：{(prev.get('sync_head_after') or '')[:7]}" if prev.get("sync_head_after") else ""
+            block = f"### 步驟 {prev['seq']}：{prev['title']}（模型：{prev['model']}{machine_tag}{sha_tag}）\n{summary}"
             if len(block) > budget:
                 block = block[:max(budget - 40, 200)] + "\n...(已截斷)"
             handoff_parts.append(block)
@@ -254,18 +304,60 @@ def build_step_prompt(plan: dict, step: dict, prior_steps: list[dict], total_ste
     return "\n\n".join(sections)
 
 
+def _cwd_for_machine(plan: dict, machine: str) -> str | None:
+    repo_key = plan.get("repo_key")
+    if repo_key:
+        ws = db.find_workspace_for_repo(machine, repo_key)
+        if ws and ws.get("cwd"):
+            return ws["cwd"]
+    if machine == "vps" and plan.get("cwd") and Path(plan["cwd"]).is_dir():
+        return plan["cwd"]
+    ws_direct = db.one("SELECT cwd FROM machine_workspaces WHERE machine=? AND cwd=?", (machine, plan.get("cwd") or ""))
+    if ws_direct:
+        return ws_direct["cwd"]
+    return None
+
+
+def resolve_step_target(plan: dict, step: dict) -> tuple[str | None, str | None, str]:
+    target = (step.get("target_machine") or plan.get("default_machine") or "auto").strip()
+    if target != "auto":
+        if not db.is_machine_online(target):
+            return None, None, f"等待裝置 {target} 上線"
+        cwd = _cwd_for_machine(plan, target)
+        if not cwd:
+            return None, None, f"等待裝置 {target} 同步對應專案目錄"
+        return target, cwd, "ok"
+
+    # Auto mode: prefer VPS when available with workspace, otherwise fall back to other online machines with agy.
+    candidates = ["vps"] + [
+        r["name"] for r in db.many("SELECT name FROM machines WHERE disabled=0 AND name!='vps' ORDER BY name")
+    ]
+    for m in candidates:
+        if not db.is_machine_online(m):
+            continue
+        if not db.machine_has_tool(m, "agy"):
+            continue
+        cwd = _cwd_for_machine(plan, m)
+        if cwd:
+            return m, cwd, "ok"
+    return None, None, "等待可用裝置上線並同步專案"
+
+
 def _launch_step_task(plan: dict, step: dict, all_steps: list[dict], *, prompt_override: str | None = None,
-                      resume_session: str | None = None) -> str:
+                      resume_session: str | None = None, target_machine: str | None = None,
+                      target_cwd: str | None = None) -> str:
+    machine = target_machine or step.get("assigned_machine") or "vps"
+    cwd = target_cwd or step.get("assigned_cwd") or plan["cwd"]
     prompt = prompt_override or build_step_prompt(plan, step, all_steps, len(all_steps))
     task = db.create_task(
         title=f"[{plan['title']}] {step['seq']}. {step['title']}",
         prompt=prompt,
-        machine="vps",
+        machine=machine,
         provider="agy",
-        cwd=plan["cwd"],
+        cwd=cwd,
         discussion=False,
         review=False,
-        backup=(step["mode"] != "plan"),
+        backup=(step["mode"] != "plan" and not plan.get("sync_branch")),
         agy_model=step["model"],
         agy_effort=step["effort"],
         plan_only=(step["mode"] == "plan"),
@@ -277,9 +369,9 @@ def _launch_step_task(plan: dict, step: dict, all_steps: list[dict], *, prompt_o
     ts = db.now()
     with db.connect() as conn:
         conn.execute(
-            "UPDATE plan_steps SET task_id=?,status='running',error=NULL,started_at=COALESCE(started_at,?),finished_at=NULL "
-            "WHERE id=?",
-            (task["id"], ts, step["id"]),
+            "UPDATE plan_steps SET task_id=?,assigned_machine=?,assigned_cwd=?,status='running',error=NULL,"
+            "started_at=COALESCE(started_at,?),finished_at=NULL WHERE id=?",
+            (task["id"], machine, cwd, ts, step["id"]),
         )
         conn.execute(
             "UPDATE plans SET status='running',error=NULL,updated_at=?,version=version+1 WHERE id=?",
@@ -381,12 +473,33 @@ def advance_plan(plan_id: str) -> dict | None:
                 )
                 return db.one("SELECT * FROM plans WHERE id=?", (plan_id,))
 
-    if active or plan["status"] not in {"queued", "running"}:
+    if active or plan["status"] not in {"queued", "running", "waiting_device"}:
         return plan
 
-    next_step = next((s for s in steps if s["status"] == "queued"), None)
+    next_step = next((s for s in steps if s["status"] in {"queued", "waiting_device"}), None)
     if next_step:
-        _launch_step_task(plan, next_step, steps)
+        machine, cwd, reason = resolve_step_target(plan, next_step)
+        if not machine or not cwd:
+            changed_to_waiting = next_step["status"] != "waiting_device"
+            with db.connect() as conn:
+                conn.execute(
+                    "UPDATE plan_steps SET status='waiting_device',sync_status=? WHERE id=?",
+                    (reason, next_step["id"]),
+                )
+                if plan["status"] != "waiting_device":
+                    conn.execute(
+                        "UPDATE plans SET status='waiting_device',updated_at=?,version=version+1 WHERE id=?",
+                        (ts, plan_id),
+                    )
+            if changed_to_waiting:
+                _notify(
+                    title="AI Manager：等待裝置上線",
+                    body=f"{plan['title']} — 步驟 {next_step['seq']}：{reason}",
+                    url=f"/ai/?plan={plan_id}&step={next_step['id']}",
+                    tag=f"wait-device-{plan_id}-{next_step['id']}",
+                )
+            return db.one("SELECT * FROM plans WHERE id=?", (plan_id,))
+        _launch_step_task(plan, next_step, steps, target_machine=machine, target_cwd=cwd)
         return db.one("SELECT * FROM plans WHERE id=?", (plan_id,))
 
     if all(s["status"] == "completed" for s in steps):
@@ -405,7 +518,7 @@ def advance_plan(plan_id: str) -> dict | None:
 
 
 def advance_plans():
-    rows = db.many("SELECT id FROM plans WHERE status IN ('queued','running','waiting_input')")
+    rows = db.many("SELECT id FROM plans WHERE status IN ('queued','running','waiting_input','waiting_device')")
     for row in rows:
         try:
             advance_plan(row["id"])
@@ -424,16 +537,17 @@ def append_steps(plan_id: str, steps: list[dict]) -> dict:
     existing = db.many("SELECT seq FROM plan_steps WHERE plan_id=? ORDER BY seq", (plan_id,))
     if len(existing) + len(steps) > MAX_STEPS_PER_PLAN:
         raise ValueError(f"Total steps cannot exceed {MAX_STEPS_PER_PLAN}")
-    normalized = [_normalize_step(item) for item in steps]
+    default_m = plan.get("default_machine") or "auto"
+    normalized = [_normalize_step(item, default_machine=default_m) for item in steps]
     next_seq = (existing[-1]["seq"] if existing else 0) + 1
     ts = db.now()
     with db.connect() as conn:
         for offset, item in enumerate(normalized):
             conn.execute(
-                "INSERT INTO plan_steps(id,plan_id,seq,title,instruction,model,effort,mode,difficulty,reason,status,created_at) "
-                "VALUES(?,?,?,?,?,?,?,?,?,?,'queued',?)",
+                "INSERT INTO plan_steps(id,plan_id,seq,title,instruction,model,effort,mode,difficulty,reason,target_machine,status,created_at) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?,'queued',?)",
                 (secrets.token_hex(8), plan_id, next_seq + offset, item["title"], item["instruction"],
-                 item["model"], item["effort"], item["mode"], item["difficulty"], item["reason"], ts),
+                 item["model"], item["effort"], item["mode"], item["difficulty"], item["reason"], item["target_machine"], ts),
             )
         if plan["status"] in {"completed", "failed", "paused"}:
             conn.execute(
@@ -446,8 +560,36 @@ def append_steps(plan_id: str, steps: list[dict]) -> dict:
     return get_plan(plan_id)
 
 
+def reassign_step_machine(plan_id: str, step_id: str, target_machine: str) -> dict:
+    plan = db.one("SELECT * FROM plans WHERE id=?", (plan_id,))
+    if not plan:
+        raise ValueError("Plan not found")
+    step = db.one("SELECT * FROM plan_steps WHERE plan_id=? AND id=?", (plan_id, step_id))
+    if not step:
+        raise ValueError("Step not found")
+    if step["status"] in {"running", "waiting_input"}:
+        raise ValueError("Cannot reassign a currently running step")
+    resolved = _normalize_machine(target_machine, default="auto")
+    ts = db.now()
+    with db.connect() as conn:
+        new_status = "queued" if step["status"] in {"waiting_device", "failed"} else step["status"]
+        conn.execute(
+            "UPDATE plan_steps SET target_machine=?,status=?,sync_status=NULL,error=NULL WHERE id=?",
+            (resolved, new_status, step_id),
+        )
+        if plan["status"] in {"waiting_device", "failed"}:
+            conn.execute(
+                "UPDATE plans SET status='queued',error=NULL,updated_at=?,version=version+1 WHERE id=?",
+                (ts, plan_id),
+            )
+        else:
+            conn.execute("UPDATE plans SET updated_at=?,version=version+1 WHERE id=?", (ts, plan_id))
+    advance_plan(plan_id)
+    return get_plan(plan_id)
+
+
 def retry_step(plan_id: str, step_id: str, *, model: str | None = None, effort: str | None = None,
-               instruction_patch: str | None = None) -> dict:
+               instruction_patch: str | None = None, machine: str | None = None) -> dict:
     plan = db.one("SELECT * FROM plans WHERE id=?", (plan_id,))
     if not plan:
         raise ValueError("Plan not found")
@@ -468,13 +610,14 @@ def retry_step(plan_id: str, step_id: str, *, model: str | None = None, effort: 
     new_instruction = step["instruction"]
     if instruction_patch and instruction_patch.strip():
         new_instruction = f"{new_instruction}\n\n[補充指示]\n{instruction_patch.strip()}"
+    new_machine = _normalize_machine(machine, default=step.get("target_machine") or "auto") if machine else (step.get("target_machine") or "auto")
 
     ts = db.now()
     with db.connect() as conn:
         conn.execute(
-            "UPDATE plan_steps SET model=?,effort=?,instruction=?,status='queued',task_id=NULL,"
-            "error=NULL,finished_at=NULL WHERE id=?",
-            (new_model, new_effort, new_instruction, step_id),
+            "UPDATE plan_steps SET model=?,effort=?,instruction=?,target_machine=?,status='queued',task_id=NULL,"
+            "error=NULL,sync_status=NULL,finished_at=NULL WHERE id=?",
+            (new_model, new_effort, new_instruction, new_machine, step_id),
         )
         conn.execute(
             "UPDATE plans SET status='queued',completed_at=NULL,error=NULL,updated_at=?,version=version+1 WHERE id=?",
@@ -535,7 +678,7 @@ def cancel_plan(plan_id: str) -> dict:
     with db.connect() as conn:
         conn.execute(
             "UPDATE plan_steps SET status='canceled',finished_at=COALESCE(finished_at,?) "
-            "WHERE plan_id=? AND status IN ('queued','running','waiting_input')",
+            "WHERE plan_id=? AND status IN ('queued','running','waiting_input','waiting_device')",
             (ts, plan_id),
         )
         conn.execute(

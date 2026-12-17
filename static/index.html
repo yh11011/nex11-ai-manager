@@ -1,28 +1,50 @@
 <!doctype html>
-<html lang="zh-Hant">
+<html lang="zh-Hant" data-theme="light">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-  <meta name="theme-color" content="#0b0e14" />
+  <meta name="theme-color" content="#e1e0da" id="metaThemeColor" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
-  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
   <title>NEX11 AI Manager</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600;700&family=Noto+Sans+TC:wght@400;500;600;700&display=swap" rel="stylesheet" />
   <link rel="manifest" href="/ai/manifest.webmanifest" />
   <link rel="icon" type="image/png" href="/ai/assets/icon-192.png" />
   <link rel="apple-touch-icon" href="/ai/assets/icon-192.png" />
+  <script>
+    (() => {
+      try {
+        const saved = localStorage.getItem("nex11_ai_theme");
+        const theme = saved === "dark" || saved === "light" ? saved : "light";
+        document.documentElement.dataset.theme = theme;
+        const meta = document.getElementById("metaThemeColor");
+        if (meta) meta.content = theme === "dark" ? "#191a1d" : "#e1e0da";
+      } catch {}
+    })();
+  </script>
   <link rel="stylesheet" href="/ai/assets/app.css" />
 </head>
 <body>
-  <section id="loginView" class="login-shell hidden">
-    <div class="login-card">
-      <div class="login-brand">
-        <img src="/ai/assets/icon-192.png" alt="AI Manager" />
-        <div>
+  <section id="loginView" class="login-shell hidden" aria-label="控制台登入">
+    <div class="login-frame">
+      <div class="login-header">
+        <div class="brand-mark" aria-hidden="true">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square" stroke-linejoin="miter">
+            <rect x="3" y="3" width="18" height="18" rx="2" />
+            <circle cx="9" cy="9" r="1.5" fill="currentColor" stroke="none" />
+            <line x1="13" y1="9" x2="17" y2="9" />
+            <line x1="7" y1="15" x2="17" y2="15" />
+          </svg>
+        </div>
+        <div class="login-title-group">
           <h1>NEX11 AI Manager</h1>
-          <p>通用 MCP 多步驟派工與 Antigravity 控制台</p>
+          <p>多步驟計畫調度、Antigravity ACP 互動與跨裝置同步控制台</p>
         </div>
       </div>
-      <form id="loginForm">
+
+      <form id="loginForm" class="login-form">
         <div class="field">
           <label for="loginUser">帳號</label>
           <input class="input" id="loginUser" name="username" autocomplete="username" value="yh" required />
@@ -31,40 +53,76 @@
           <label for="loginPass">密碼</label>
           <input class="input" id="loginPass" name="password" type="password" autocomplete="current-password" required />
         </div>
-        <div id="loginError" class="hidden" style="color:var(--rose);font-size:13px;margin-bottom:12px;"></div>
-        <button type="submit" class="btn btn-primary" style="width:100%;min-height:42px;">登入控制台</button>
+        <div id="loginError" class="form-error hidden" role="alert"></div>
+        <button type="submit" class="btn btn-primary btn-block">登入控制台</button>
       </form>
+
+      <div class="login-footer">
+        <span class="mono">SYS // NEX11-DISPATCH</span>
+        <button type="button" class="theme-switch" data-theme-toggle aria-label="切換淺色或深色機身面板">
+          <span class="theme-switch-label">面板</span>
+          <span class="theme-switch-val mono">LIGHT</span>
+        </button>
+      </div>
     </div>
   </section>
 
   <div id="appView" class="app-shell hidden">
     <header class="topbar">
       <div class="topbar-left">
-        <div class="brand-chip">
-          <img src="/ai/assets/icon-192.png" alt="" />
-          <span>AI Manager</span>
-        </div>
+        <button type="button" class="brand-chip" id="brandHomeBtn" title="回到總覽">
+          <span class="brand-mark brand-mark-sm" aria-hidden="true">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="square" stroke-linejoin="miter">
+              <rect x="3" y="3" width="18" height="18" rx="2" />
+              <circle cx="9" cy="9" r="1.6" fill="currentColor" stroke="none" />
+              <line x1="13" y1="9" x2="17" y2="9" />
+              <line x1="7" y1="15" x2="17" y2="15" />
+            </svg>
+          </span>
+          <span class="brand-name">AI Manager</span>
+        </button>
+        <div class="topbar-divider" aria-hidden="true"></div>
+        <div class="device-strip" id="deviceStrip" role="button" tabindex="0" title="點擊檢視裝置與專案同步狀態"></div>
       </div>
+
       <div class="topbar-actions">
-        <button class="btn btn-primary btn-sm" id="newPlanBtn">+ 新計畫</button>
-        <button class="btn btn-sm" id="settingsBtn">設定 / PWA</button>
+        <button type="button" class="btn btn-sm" id="devicesBtn">
+          <svg class="ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="4" width="20" height="12" rx="2"/><line x1="6" y1="20" x2="18" y2="20"/><line x1="12" y1="16" x2="12" y2="20"/></svg>
+          <span class="btn-label">裝置同步</span>
+        </button>
+        <button type="button" class="btn btn-sm" id="settingsBtn">
+          <svg class="ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>
+          <span class="btn-label">設定</span>
+        </button>
+        <button type="button" class="btn btn-sm btn-icon-toggle" data-theme-toggle title="切換淺色／深色面板" aria-label="切換淺色或深色機身面板">
+          <span class="theme-dot" aria-hidden="true"></span>
+          <span class="theme-switch-val mono">LIGHT</span>
+        </button>
+        <button type="button" class="btn btn-primary btn-sm" id="newPlanBtn">
+          <svg class="ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+          <span>新計畫</span>
+        </button>
       </div>
     </header>
 
     <main class="workspace" id="workspace">
-      <aside class="sidebar">
+      <aside class="sidebar" aria-label="計畫佇列">
         <div class="sidebar-head">
-          <div class="filter-row">
-            <button class="filter-pill active" data-filter="all">全部</button>
-            <button class="filter-pill" data-filter="attention">待回應</button>
-            <button class="filter-pill" data-filter="active">進行中</button>
-            <button class="filter-pill" data-filter="done">已結束</button>
+          <div class="search-box">
+            <svg class="ico search-ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+            <input type="search" id="planSearch" class="search-input" placeholder="篩選計畫、目錄或模型..." aria-label="篩選計畫" />
+          </div>
+          <div class="filter-row" role="tablist" aria-label="計畫狀態篩選">
+            <button type="button" class="filter-pill active" data-filter="all" role="tab" aria-selected="true">全部</button>
+            <button type="button" class="filter-pill" data-filter="attention" role="tab" aria-selected="false">待回應</button>
+            <button type="button" class="filter-pill" data-filter="active" role="tab" aria-selected="false">進行中</button>
+            <button type="button" class="filter-pill" data-filter="done" role="tab" aria-selected="false">已結束</button>
           </div>
         </div>
         <div class="plan-list" id="planList"></div>
       </aside>
 
-      <section class="detail-pane" id="detailPane"></section>
+      <section class="detail-pane" id="detailPane" aria-label="計畫檢視區"></section>
     </main>
   </div>
 

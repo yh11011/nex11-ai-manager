@@ -395,7 +395,50 @@ def init():
           last_ok_at INTEGER,
           last_error TEXT
         );
+        CREATE TABLE IF NOT EXISTS machine_workspaces (
+          machine TEXT NOT NULL,
+          cwd TEXT NOT NULL,
+          repo_key TEXT,
+          name TEXT NOT NULL DEFAULT '',
+          remote_url TEXT NOT NULL DEFAULT '',
+          branch TEXT NOT NULL DEFAULT '',
+          head_sha TEXT NOT NULL DEFAULT '',
+          dirty_count INTEGER NOT NULL DEFAULT 0,
+          ahead INTEGER NOT NULL DEFAULT 0,
+          behind INTEGER NOT NULL DEFAULT 0,
+          has_unpushed INTEGER NOT NULL DEFAULT 0,
+          updated_at INTEGER NOT NULL,
+          PRIMARY KEY(machine, cwd)
+        );
+        CREATE INDEX IF NOT EXISTS machine_workspaces_repo ON machine_workspaces(repo_key, machine);
+        CREATE TABLE IF NOT EXISTS machine_health (
+          machine TEXT PRIMARY KEY,
+          platform TEXT NOT NULL DEFAULT '',
+          tools_json TEXT NOT NULL DEFAULT '{}',
+          workspace_roots_json TEXT NOT NULL DEFAULT '[]',
+          active_task_id TEXT,
+          updated_at INTEGER NOT NULL
+        );
         """)
+        plan_cols = {row["name"] for row in db.execute("PRAGMA table_info(plans)")}
+        for col, definition in (
+            ("repo_key", "TEXT"),
+            ("sync_branch", "TEXT"),
+            ("default_machine", "TEXT NOT NULL DEFAULT 'auto'"),
+        ):
+            if col not in plan_cols:
+                db.execute(f"ALTER TABLE plans ADD COLUMN {col} {definition}")
+        step_cols = {row["name"] for row in db.execute("PRAGMA table_info(plan_steps)")}
+        for col, definition in (
+            ("target_machine", "TEXT NOT NULL DEFAULT 'auto'"),
+            ("assigned_machine", "TEXT"),
+            ("assigned_cwd", "TEXT"),
+            ("sync_head_before", "TEXT"),
+            ("sync_head_after", "TEXT"),
+            ("sync_status", "TEXT"),
+        ):
+            if col not in step_cols:
+                db.execute(f"ALTER TABLE plan_steps ADD COLUMN {col} {definition}")
         db.execute("""CREATE TRIGGER IF NOT EXISTS conversation_settings_status_event
             AFTER UPDATE OF settings_status,settings_error ON conversations
             BEGIN INSERT INTO conversation_events(task_id,payload,created_at)
@@ -2258,3 +2301,201 @@ def mark_web_push_result(endpoint, ok, error=None):
 
 def plan_step_for_task(task_id):
     return one("SELECT * FROM plan_steps WHERE task_id=?", (task_id,))
+
+
+# ---------------------------------------------------------------------------
+# Cross-device sync: machine health & workspace pairing
+# ---------------------------------------------------------------------------
+
+MACHINE_ONLINE_WINDOW = 45
+
+
+def upsert_machine_sync(machine, *, platform_name="", tools=None, workspace_roots=None,
+                        workspaces=None, active_task_id=None):
+    ts = now()
+    tools_payload = json.dumps(tools or {}, ensure_ascii=False)
+    roots_payload = json.dumps(list(workspace_roots or []), ensure_ascii=False)
+    with connect() as conn:
+        conn.execute("UPDATE machines SET last_seen=? WHERE name=?", (ts, machine))
+        conn.execute(
+            "INSERT INTO machine_health(machine,platform,tools_json,workspace_roots_json,active_task_id,updated_at) "
+            "VALUES(?,?,?,?,?,?) "
+            "ON CONFLICT(machine) DO UPDATE SET platform=excluded.platform, tools_json=excluded.tools_json, "
+            "workspace_roots_json=excluded.workspace_roots_json, active_task_id=excluded.active_task_id, "
+            "updated_at=excluded.updated_at",
+            (machine, platform_name or "", tools_payload, roots_payload, active_task_id, ts),
+        )
+        if workspaces is not None:
+            seen_cwds = set()
+            for item in workspaces:
+                cwd = (item.get("cwd") or "").strip()
+                if not cwd:
+                    continue
+                seen_cwds.add(cwd)
+                conn.execute(
+                    "INSERT INTO machine_workspaces("
+                    "machine,cwd,repo_key,name,remote_url,branch,head_sha,dirty_count,ahead,behind,has_unpushed,updated_at"
+                    ") VALUES(?,?,?,?,?,?,?,?,?,?,?,?) "
+                    "ON CONFLICT(machine,cwd) DO UPDATE SET "
+                    "repo_key=excluded.repo_key, name=excluded.name, remote_url=excluded.remote_url, "
+                    "branch=excluded.branch, head_sha=excluded.head_sha, dirty_count=excluded.dirty_count, "
+                    "ahead=excluded.ahead, behind=excluded.behind, has_unpushed=excluded.has_unpushed, "
+                    "updated_at=excluded.updated_at",
+                    (
+                        machine,
+                        cwd,
+                        item.get("repo_key"),
+                        (item.get("name") or Path(cwd).name)[:160],
+                        (item.get("remote_url") or "")[:500],
+                        (item.get("branch") or "")[:160],
+                        (item.get("head_sha") or "")[:64],
+                        int(item.get("dirty_count") or 0),
+                        int(item.get("ahead") or 0),
+                        int(item.get("behind") or 0),
+                        1 if item.get("has_unpushed") else 0,
+                        ts,
+                    ),
+                )
+            existing = [
+                r["cwd"] for r in conn.execute("SELECT cwd FROM machine_workspaces WHERE machine=?", (machine,))
+            ]
+            stale = [c for c in existing if c not in seen_cwds]
+            for c in stale:
+                conn.execute("DELETE FROM machine_workspaces WHERE machine=? AND cwd=?", (machine, c))
+
+
+def is_machine_online(machine, threshold_sec=MACHINE_ONLINE_WINDOW):
+    if machine == "vps":
+        return True
+    row = one("SELECT disabled,last_seen FROM machines WHERE name=?", (machine,))
+    if not row or row["disabled"]:
+        return False
+    last_seen = row.get("last_seen") or 0
+    return (now() - int(last_seen)) <= threshold_sec
+
+
+def machine_has_tool(machine, tool_name):
+    row = one("SELECT tools_json FROM machine_health WHERE machine=?", (machine,))
+    if not row:
+        return machine == "vps"
+    try:
+        data = json.loads(row["tools_json"] or "{}")
+    except ValueError:
+        return machine == "vps"
+    tools = data.get("tools") if isinstance(data.get("tools"), dict) else data
+    info = tools.get(tool_name) if isinstance(tools, dict) else None
+    if isinstance(info, dict):
+        return bool(info.get("available"))
+    return machine == "vps"
+
+
+def find_workspace_for_repo(machine, repo_key):
+    if not repo_key:
+        return None
+    return one(
+        "SELECT * FROM machine_workspaces WHERE machine=? AND repo_key=? ORDER BY updated_at DESC LIMIT 1",
+        (machine, repo_key),
+    )
+
+
+def update_plan_step_sync(task_id, *, sync_head_before=None, sync_head_after=None, sync_status=None):
+    updates = {}
+    if sync_head_before is not None:
+        updates["sync_head_before"] = sync_head_before
+    if sync_head_after is not None:
+        updates["sync_head_after"] = sync_head_after
+    if sync_status is not None:
+        updates["sync_status"] = sync_status
+    if not updates:
+        return
+    cols = ", ".join(f"{k}=?" for k in updates)
+    with connect() as conn:
+        conn.execute(f"UPDATE plan_steps SET {cols} WHERE task_id=?", (*updates.values(), task_id))
+
+
+def list_machine_overview(threshold_sec=MACHINE_ONLINE_WINDOW):
+    ts = now()
+    machines_rows = many("SELECT name,last_seen,disabled FROM machines WHERE disabled=0 ORDER BY name")
+    health_map = {r["machine"]: r for r in many("SELECT * FROM machine_health")}
+    running_tasks = many("SELECT id,machine,title,status,updated_at FROM tasks WHERE status='running'")
+    running_by_machine = {}
+    for t in running_tasks:
+        running_by_machine.setdefault(t["machine"], []).append(t)
+
+    ordered_machines = [{"name": "vps", "last_seen": ts, "disabled": 0}] + [
+        m for m in machines_rows if m["name"] != "vps"
+    ]
+    devices = []
+    for m in ordered_machines:
+        name = m["name"]
+        h = health_map.get(name) or {}
+        try:
+            tools_blob = json.loads(h.get("tools_json") or "{}")
+        except ValueError:
+            tools_blob = {}
+        try:
+            roots = json.loads(h.get("workspace_roots_json") or "[]")
+        except ValueError:
+            roots = []
+        last_seen = m.get("last_seen") or h.get("updated_at") or 0
+        online = True if name == "vps" else bool(last_seen and (ts - int(last_seen)) <= threshold_sec)
+        devices.append({
+            "name": name,
+            "kind": "vps" if name == "vps" else "desktop",
+            "online": online,
+            "last_seen": last_seen or None,
+            "platform": h.get("platform") or ("linux" if name == "vps" else "windows"),
+            "tools": tools_blob.get("tools") if isinstance(tools_blob.get("tools"), dict) else tools_blob,
+            "workspace_roots": roots,
+            "active_tasks": running_by_machine.get(name, []),
+            "active_task_id": h.get("active_task_id") or (running_by_machine[name][0]["id"] if running_by_machine.get(name) else None),
+        })
+
+    ws_rows = many("SELECT * FROM machine_workspaces ORDER BY name, machine, cwd")
+    paired_map = {}
+    unpaired = []
+    for w in ws_rows:
+        rk = w.get("repo_key")
+        entry = {
+            "machine": w["machine"],
+            "cwd": w["cwd"],
+            "name": w["name"],
+            "remote_url": w["remote_url"],
+            "branch": w["branch"],
+            "head_sha": w["head_sha"],
+            "short_sha": (w["head_sha"] or "")[:7],
+            "dirty_count": w["dirty_count"],
+            "ahead": w["ahead"],
+            "behind": w["behind"],
+            "has_unpushed": bool(w["has_unpushed"]),
+            "updated_at": w["updated_at"],
+        }
+        if rk:
+            bucket = paired_map.setdefault(rk, {"repo_key": rk, "name": w["name"], "remote_url": w["remote_url"], "machines": {}})
+            bucket["machines"][w["machine"]] = entry
+        else:
+            unpaired.append(entry)
+
+    projects = []
+    for rk, info in sorted(paired_map.items(), key=lambda kv: kv[1]["name"].lower()):
+        m_entries = info["machines"]
+        shas = {e["head_sha"] for e in m_entries.values() if e["head_sha"]}
+        branches = {e["branch"] for e in m_entries.values() if e["branch"]}
+        any_dirty = any(e["dirty_count"] > 0 or e["has_unpushed"] for e in m_entries.values())
+        if len(m_entries) < 2:
+            sync_state = "single_device"
+        elif any_dirty:
+            sync_state = "dirty"
+        elif len(shas) == 1 and len(branches) == 1:
+            sync_state = "synced"
+        else:
+            sync_state = "diverged"
+        projects.append({
+            "repo_key": rk,
+            "name": info["name"],
+            "remote_url": info["remote_url"],
+            "sync_state": sync_state,
+            "machines": m_entries,
+        })
+
+    return {"devices": devices, "projects": projects, "unpaired": unpaired, "checked_at": ts}

@@ -397,8 +397,30 @@ def workspaces(machine: str = "vps", _=Depends(owner)):
                        (machine, machine, machine)):
         if row["cwd"] and (machine != "vps" or Path(row["cwd"]).is_dir()):
             paths.add(str(Path(row["cwd"]).resolve()) if machine == "vps" else row["cwd"])
-    items = [{"name": path.rstrip("/\\").replace("\\", "/").rsplit("/", 1)[-1] or path,
-              "cwd": path} for path in paths]
+    for row in db.many("SELECT cwd FROM machine_workspaces WHERE machine=?", (machine,)):
+        if row["cwd"]:
+            paths.add(str(Path(row["cwd"]).resolve()) if machine == "vps" and Path(row["cwd"]).is_dir() else row["cwd"])
+    sync_map = {
+        row["cwd"]: row
+        for row in db.many("SELECT * FROM machine_workspaces WHERE machine=?", (machine,))
+    }
+    items = []
+    for path in paths:
+        entry = {
+            "name": path.rstrip("/\\").replace("\\", "/").rsplit("/", 1)[-1] or path,
+            "cwd": path,
+        }
+        s = sync_map.get(path)
+        if s:
+            entry.update({
+                "machine": machine,
+                "repo_key": s.get("repo_key"),
+                "branch": s.get("branch"),
+                "head_sha": s.get("head_sha"),
+                "dirty_count": s.get("dirty_count", 0),
+                "has_unpushed": bool(s.get("has_unpushed")),
+            })
+        items.append(entry)
     workspace_registry()
     archived = {row["cwd"] for row in db.many("SELECT cwd FROM workspace_registry WHERE machine=? AND archived=1", (machine,))}
     for item in items:
@@ -1152,7 +1174,176 @@ def device_status(code: str, body: DeviceProof):
 def agent_claim(name=Depends(machine_auth)):
     with db.connect() as conn:
         conn.execute("UPDATE machines SET last_seen=? WHERE name=?", (db.now(), name))
-    return db.claim(name, f"agent:{name}")
+    task = db.claim(name, f"agent:{name}")
+    if task:
+        step = db.plan_step_for_task(task["id"])
+        if step:
+            plan = db.one("SELECT id,title,sync_branch,repo_key FROM plans WHERE id=?", (step["plan_id"],))
+            task["plan_id"] = step["plan_id"]
+            task["step_id"] = step["id"]
+            task["step_seq"] = step["seq"]
+            task["step_title"] = step["title"]
+            task["sync_branch"] = plan["sync_branch"] if plan else None
+            task["plan_title"] = plan["title"] if plan else None
+    return task
+
+
+class AgentHeartbeat(BaseModel):
+    platform: str = Field(default="", max_length=60)
+    tools: dict = Field(default_factory=dict)
+    workspace_roots: list[str] = Field(default_factory=list)
+    workspaces: list[dict] | None = None
+    active_task_id: str | None = Field(default=None, max_length=64)
+
+
+@app.post("/ai/api/agent/heartbeat")
+def agent_heartbeat(body: AgentHeartbeat, name=Depends(machine_auth)):
+    db.upsert_machine_sync(
+        name,
+        platform_name=body.platform,
+        tools=body.tools,
+        workspace_roots=body.workspace_roots,
+        workspaces=body.workspaces,
+        active_task_id=body.active_task_id,
+    )
+    plans.advance_plans()
+    return {"ok": True, "machine": name, "ts": db.now()}
+
+
+class AgentSyncUpdate(BaseModel):
+    sync_head_before: str | None = Field(default=None, max_length=64)
+    sync_head_after: str | None = Field(default=None, max_length=64)
+    sync_status: str | None = Field(default=None, max_length=200)
+
+
+@app.post("/ai/api/agent/tasks/{task_id}/sync")
+def agent_task_sync(task_id: str, body: AgentSyncUpdate, name=Depends(machine_auth)):
+    row = db.one("SELECT machine FROM tasks WHERE id=?", (task_id,))
+    if not row or row["machine"] != name:
+        raise HTTPException(404, "Task not found")
+    db.update_plan_step_sync(
+        task_id,
+        sync_head_before=body.sync_head_before,
+        sync_head_after=body.sync_head_after,
+        sync_status=body.sync_status,
+    )
+    return {"ok": True}
+
+
+class AgentAcpRuntime(BaseModel):
+    pid: int | None = None
+    clear_pid: int | None = None
+    thread_id: str | None = None
+    output: str | None = None
+
+
+@app.post("/ai/api/agent/tasks/{task_id}/acp/runtime")
+def agent_acp_runtime(task_id: str, body: AgentAcpRuntime, name=Depends(machine_auth)):
+    row = db.one("SELECT machine FROM tasks WHERE id=?", (task_id,))
+    if not row or row["machine"] != name:
+        raise HTTPException(404, "Task not found")
+    db.acp_runtime(task_id, pid=body.pid, clear_pid=body.clear_pid, thread_id=body.thread_id, output=body.output)
+    db.heartbeat(task_id, f"agent:{name}")
+    return {"ok": True}
+
+
+@app.post("/ai/api/agent/tasks/{task_id}/acp/heartbeat")
+def agent_acp_heartbeat(task_id: str, name=Depends(machine_auth)):
+    row = db.one("SELECT machine FROM tasks WHERE id=?", (task_id,))
+    if not row or row["machine"] != name:
+        raise HTTPException(404, "Task not found")
+    ok = bool(db.heartbeat(task_id, f"agent:{name}"))
+    return {"ok": ok}
+
+
+class AgentAcpRequestCreate(BaseModel):
+    connection: str = Field(min_length=1, max_length=120)
+    method: str = Field(min_length=1, max_length=120)
+    params: dict = Field(default_factory=dict)
+
+
+@app.post("/ai/api/agent/tasks/{task_id}/acp/request")
+def agent_acp_request_create(task_id: str, body: AgentAcpRequestCreate, name=Depends(machine_auth)):
+    row = db.one("SELECT machine FROM tasks WHERE id=?", (task_id,))
+    if not row or row["machine"] != name:
+        raise HTTPException(404, "Task not found")
+    key = db.save_acp_request(task_id, body.connection, body.method, body.params)
+    try:
+        step = db.plan_step_for_task(task_id)
+        kind = "需要權限確認" if body.method == "session/request_permission" else "需要回答問題"
+        if step:
+            plan = db.one("SELECT title FROM plans WHERE id=?", (step["plan_id"],))
+            title_text = plan["title"] if plan else "AI 計畫"
+            web_push.notify_all(
+                title=f"AI Manager：{kind}（{name}）",
+                body=f"{title_text} — 步驟 {step['seq']}：{step['title']}",
+                url=f"/ai/?plan={step['plan_id']}&step={step['id']}",
+                tag=f"acp-{key}",
+            )
+    except Exception:
+        pass
+    plans.advance_plans()
+    return {"key": key}
+
+
+@app.get("/ai/api/agent/tasks/{task_id}/acp/request/{key}")
+def agent_acp_request_take(task_id: str, key: str, connection: str = Query(...), name=Depends(machine_auth)):
+    row = db.one("SELECT machine FROM tasks WHERE id=?", (task_id,))
+    if not row or row["machine"] != name:
+        raise HTTPException(404, "Task not found")
+    return {"response": db.take_acp_answer(key, connection)}
+
+
+class AgentAcpStateBody(BaseModel):
+    state: str = Field(min_length=1, max_length=40)
+
+
+@app.post("/ai/api/agent/tasks/{task_id}/acp/request/{key}/finish")
+def agent_acp_request_finish(task_id: str, key: str, body: AgentAcpStateBody, name=Depends(machine_auth)):
+    row = db.one("SELECT machine FROM tasks WHERE id=?", (task_id,))
+    if not row or row["machine"] != name:
+        raise HTTPException(404, "Task not found")
+    db.finish_acp_request(key, body.state)
+    return {"ok": True}
+
+
+class AgentAcpConnBody(BaseModel):
+    connection: str = Field(min_length=1, max_length=120)
+
+
+@app.post("/ai/api/agent/tasks/{task_id}/acp/resolve")
+def agent_acp_resolve(task_id: str, body: AgentAcpConnBody, name=Depends(machine_auth)):
+    row = db.one("SELECT machine FROM tasks WHERE id=?", (task_id,))
+    if not row or row["machine"] != name:
+        raise HTTPException(404, "Task not found")
+    db.resolve_acp_requests(task_id, body.connection)
+    return {"ok": True}
+
+
+@app.post("/ai/api/agent/tasks/{task_id}/acp/expire")
+def agent_acp_expire(task_id: str, body: AgentAcpConnBody, name=Depends(machine_auth)):
+    row = db.one("SELECT machine FROM tasks WHERE id=?", (task_id,))
+    if not row or row["machine"] != name:
+        raise HTTPException(404, "Task not found")
+    db.expire_acp_requests(task_id, body.connection)
+    return {"ok": True}
+
+
+@app.post("/ai/api/agent/tasks/{task_id}/acp/inputs/take")
+def agent_acp_inputs_take(task_id: str, name=Depends(machine_auth)):
+    row = db.one("SELECT machine FROM tasks WHERE id=?", (task_id,))
+    if not row or row["machine"] != name:
+        raise HTTPException(404, "Task not found")
+    return {"inputs": db.take_acp_inputs(task_id)}
+
+
+@app.post("/ai/api/agent/tasks/{task_id}/acp/inputs/settle")
+def agent_acp_inputs_settle(task_id: str, body: AgentAcpStateBody, name=Depends(machine_auth)):
+    row = db.one("SELECT machine FROM tasks WHERE id=?", (task_id,))
+    if not row or row["machine"] != name:
+        raise HTTPException(404, "Task not found")
+    db.settle_acp_inputs(task_id, body.state)
+    return {"ok": True}
 
 
 @app.get("/ai/api/agent/tasks/{task_id}")
@@ -1229,6 +1420,7 @@ def agent_finish(task_id: str, body: AgentFinish, name=Depends(machine_auth)):
                   body.resume_at, body.phase)
     except ValueError as exc:
         raise HTTPException(409, str(exc))
+    plans.advance_plans()
     return {"ok": True}
 
 
@@ -1285,13 +1477,16 @@ class PlanStepSpec(BaseModel):
     mode: Literal["execute", "plan"] = "execute"
     difficulty: Literal["simple", "moderate", "complex"] = "moderate"
     reason: str = Field(default="", max_length=500)
+    machine: str | None = Field(default=None, max_length=60)
 
 
 class PlanCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
     title: str = Field(min_length=1, max_length=160)
     goal: str = Field(min_length=1, max_length=20000)
-    cwd: str = Field(min_length=1, max_length=500)
+    cwd: str = Field(default="", max_length=500)
+    repo_key: str | None = Field(default=None, max_length=240)
+    default_machine: str = Field(default="auto", max_length=60)
     steps: list[PlanStepSpec] = Field(min_length=1, max_length=30)
 
 
@@ -1305,6 +1500,12 @@ class PlanRetryStep(BaseModel):
     model: str | None = Field(default=None, max_length=80)
     effort: str | None = Field(default=None, max_length=20)
     instruction_patch: str | None = Field(default=None, max_length=10000)
+    machine: str | None = Field(default=None, max_length=60)
+
+
+class PlanStepMachineBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    machine: str = Field(min_length=1, max_length=60)
 
 
 class PlanStepMessage(BaseModel):
@@ -1340,6 +1541,17 @@ def list_models(refresh: bool = False, _=Depends(owner)):
     return model_capabilities.agy_catalog(refresh=refresh)
 
 
+@app.get("/ai/api/devices/overview")
+def devices_overview(refresh_vps: bool = False, _=Depends(owner)):
+    if refresh_vps or not db.one("SELECT machine FROM machine_health WHERE machine='vps'"):
+        try:
+            import scheduler
+            scheduler.sync_vps_workspaces([str(PROJECT_ROOT)])
+        except Exception:
+            pass
+    return db.list_machine_overview()
+
+
 @app.get("/ai/api/plans")
 def list_plans(limit: int = Query(default=100, ge=1, le=200), _=Depends(owner)):
     return plans.list_plans(limit=limit)
@@ -1355,6 +1567,8 @@ def create_plan(body: PlanCreate, _=Depends(owner)):
             cwd=body.cwd,
             steps=[s.model_dump() for s in body.steps],
             created_by=actor,
+            default_machine=body.default_machine,
+            repo_key=body.repo_key,
         )
     except ValueError as exc:
         raise HTTPException(400, str(exc))
@@ -1393,7 +1607,16 @@ def retry_step(plan_id: str, step_id: str, body: PlanRetryStep, _=Depends(owner)
             model=body.model,
             effort=body.effort,
             instruction_patch=body.instruction_patch,
+            machine=body.machine,
         )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.post("/ai/api/plans/{plan_id}/steps/{step_id}/machine")
+def reassign_step_machine(plan_id: str, step_id: str, body: PlanStepMachineBody, _=Depends(owner)):
+    try:
+        return plans.reassign_step_machine(plan_id, step_id, body.machine)
     except ValueError as exc:
         raise HTTPException(400, str(exc))
 

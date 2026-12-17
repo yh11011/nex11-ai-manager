@@ -19,8 +19,9 @@ from mcp.server.auth.provider import AccessToken, TokenVerifier
 
 import db
 
-ISSUER = "https://nex11.me/ai"
-RESOURCE = ISSUER + "/mcp"
+ISSUER = "https://nex11.me"
+APP_BASE = "https://nex11.me/ai"
+RESOURCE = APP_BASE + "/mcp"
 SCOPES = "ai.read ai.write"
 _rates = defaultdict(deque)
 _rate_lock = Lock()
@@ -92,25 +93,32 @@ def register_oauth_routes(app, authenticate):
             return JSONResponse({"error": exc.detail}, status_code=exc.status_code, headers=headers)
         return await http_exception_handler(request, exc)
 
+    @app.get("/.well-known/oauth-authorization-server")
     @app.get("/.well-known/oauth-authorization-server/ai")
     @app.get("/ai/.well-known/oauth-authorization-server")
     def metadata():
-        return {"issuer": ISSUER, "authorization_endpoint": ISSUER + "/oauth/authorize",
-                "token_endpoint": ISSUER + "/oauth/token",
-                "registration_endpoint": ISSUER + "/oauth/register",
-                "revocation_endpoint": ISSUER + "/oauth/revoke",
-                "response_types_supported": ["code"],
-                "grant_types_supported": ["authorization_code", "refresh_token"],
-                "code_challenge_methods_supported": ["S256"],
-                "token_endpoint_auth_methods_supported": ["none", "client_secret_post", "client_secret_basic"],
-                "scopes_supported": SCOPES.split(),
-                "authorization_response_iss_parameter_supported": True}
+        return JSONResponse(
+            {"issuer": ISSUER, "authorization_endpoint": APP_BASE + "/oauth/authorize",
+             "token_endpoint": APP_BASE + "/oauth/token",
+             "registration_endpoint": APP_BASE + "/oauth/register",
+             "revocation_endpoint": APP_BASE + "/oauth/revoke",
+             "response_types_supported": ["code"],
+             "grant_types_supported": ["authorization_code", "refresh_token"],
+             "code_challenge_methods_supported": ["S256"],
+             "token_endpoint_auth_methods_supported": ["none", "client_secret_post", "client_secret_basic"],
+             "scopes_supported": SCOPES.split(),
+             "authorization_response_iss_parameter_supported": True},
+            headers={"Cache-Control": "no-store"},
+        )
 
     @app.get("/.well-known/oauth-protected-resource/ai/mcp")
     @app.get("/ai/.well-known/oauth-protected-resource")
     def protected_metadata():
-        return {"resource": RESOURCE, "authorization_servers": [ISSUER],
-                "scopes_supported": SCOPES.split(), "bearer_methods_supported": ["header"]}
+        return JSONResponse(
+            {"resource": RESOURCE, "authorization_servers": [ISSUER],
+             "scopes_supported": SCOPES.split(), "bearer_methods_supported": ["header"]},
+            headers={"Cache-Control": "no-store"},
+        )
 
     def client(client_id):
         row = db.one("SELECT payload FROM oauth_clients WHERE client_id=?", (client_id,))
