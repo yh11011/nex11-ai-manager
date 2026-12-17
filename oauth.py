@@ -4,6 +4,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import os
 import re
 import secrets
 import time
@@ -12,14 +13,17 @@ from html import escape
 from threading import Lock
 from urllib.parse import quote, unquote_plus, urlencode, urlsplit
 
+import httpx
 from fastapi import HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from jose import jwt
 from mcp.server.auth.provider import AccessToken, TokenVerifier
 
 import db
 
 ISSUER = "https://nex11.me"
+AUTH_ISSUER = "https://login.nex11.me"
 APP_BASE = "https://nex11.me/ai"
 RESOURCE = APP_BASE + "/mcp"
 SCOPES = "ai.read ai.write"
@@ -69,16 +73,57 @@ def valid_scope(scope):
     return " ".join(s for s in SCOPES.split() if s in scopes)
 
 
+async def _introspect_nex11_auth(token: str):
+    if not token or len(token) > 4096:
+        return None
+    secret = os.environ.get("JWT_SECRET_KEY", "")
+    auth_url = os.environ.get("AI_MANAGER_AUTH_URL", "http://127.0.0.1:615").rstrip("/")
+    if not secret or not auth_url.startswith(("http://127.0.0.1:", "http://localhost:", "http://[::1]:")):
+        return None
+    owner_id = int(os.environ.get("AI_MANAGER_OWNER_SUB", "1"))
+    now = int(time.time())
+    proof = jwt.encode(
+        {"aud": "ai-introspection", "iat": now, "exp": now + 30, "token_hash": digest(token)},
+        secret,
+        algorithm="HS256",
+    )
+    try:
+        async with httpx.AsyncClient(timeout=5.0) as client:
+            resp = await client.post(
+                auth_url + "/oauth/introspect-ai",
+                json={"token": token},
+                headers={"Authorization": "Bearer " + proof},
+            )
+        if resp.status_code != 200:
+            return None
+        data = resp.json()
+        if not data.get("active") or data.get("resource") != RESOURCE:
+            return None
+        if int(data.get("sub", -1)) != owner_id:
+            return None
+        scopes = str(data.get("scope") or "").split()
+        return AccessToken(
+            token=token,
+            client_id=str(data.get("client_id") or "nex11-auth"),
+            subject=str(data["sub"]),
+            scopes=scopes,
+            expires_at=int(data.get("exp") or (now + 300)),
+            resource=RESOURCE,
+        )
+    except (httpx.HTTPError, ValueError, TypeError, KeyError):
+        return None
+
+
 class DatabaseTokenVerifier(TokenVerifier):
     async def verify_token(self, token):
         row = await run_in_threadpool(db.one,
             "SELECT * FROM oauth_tokens WHERE hash=? AND kind='access' AND expires>?",
             (digest(token), time.time()))
-        if not row or row["resource"] != RESOURCE:
-            return None
-        return AccessToken(token=token, client_id=row["client_id"], subject=row["user_id"],
-                           scopes=row["scope"].split(), expires_at=int(row["expires"]),
-                           resource=row["resource"])
+        if row and row["resource"] == RESOURCE:
+            return AccessToken(token=token, client_id=row["client_id"], subject=row["user_id"],
+                               scopes=row["scope"].split(), expires_at=int(row["expires"]),
+                               resource=row["resource"])
+        return await _introspect_nex11_auth(token)
 
 
 def register_oauth_routes(app, authenticate):
@@ -115,7 +160,7 @@ def register_oauth_routes(app, authenticate):
     @app.get("/ai/.well-known/oauth-protected-resource")
     def protected_metadata():
         return JSONResponse(
-            {"resource": RESOURCE, "authorization_servers": [ISSUER],
+            {"resource": RESOURCE, "authorization_servers": [AUTH_ISSUER],
              "scopes_supported": SCOPES.split()},
             headers={"Cache-Control": "no-store"},
         )

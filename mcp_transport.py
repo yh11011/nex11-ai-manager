@@ -12,10 +12,10 @@ from starlette.responses import JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 
 import mcp_events
-from oauth import DatabaseTokenVerifier, SCOPES, rate
+from oauth import DatabaseTokenVerifier, rate
 
 VERSION = '2026-07-28'
-WWW_AUTH_CHALLENGE = f'Bearer resource_metadata="https://nex11.me/.well-known/oauth-protected-resource/ai/mcp", scope="{SCOPES}"'
+WWW_AUTH_CHALLENGE = 'Bearer resource_metadata="https://nex11.me/.well-known/oauth-protected-resource/ai/mcp"'
 logger = logging.getLogger("uvicorn.error")
 
 
@@ -44,7 +44,7 @@ class EventMcpTransport:
                 )
                 # RFC 6750 §3.1: omit error="invalid_token" when client sends no credentials.
                 return await JSONResponse(
-                    {'error': 'Authentication required'},
+                    {'detail': '需要 AI Manager 授權'},
                     status_code=401,
                     headers={
                         'Cache-Control': 'no-store',
@@ -85,7 +85,7 @@ class EventMcpTransport:
         authorization = request.headers.get('authorization', '')
         token = await self.verifier.verify_token(authorization[7:]) if authorization.lower().startswith('bearer ') else None
         if not token or 'ai.read' not in token.scopes:
-            return await JSONResponse({'error': 'Authentication required'}, status_code=401,
+            return await JSONResponse({'detail': '需要 AI Manager 授權'}, status_code=401,
                 headers={'Cache-Control': 'no-store', 'WWW-Authenticate': WWW_AUTH_CHALLENGE})(scope, receive, send)
         if not isinstance(rpc, dict) or rpc.get('jsonrpc') != '2.0' or not isinstance(method, str):
             result = {'jsonrpc': '2.0', 'id': None, 'error': {'code': -32600, 'message': 'Invalid request'}}

@@ -39,9 +39,11 @@
 
 ## 部署與交付入口
 
-正式入口 https://nex11.me/ai/；模板在 deploy/。網頁服務由 systemd release.conf 指向 `/home/ubuntu/nex11/ai-manager-releases/c904dc4` 已提交版本；資料庫沿用本專案 data/，專案根目錄固定 `/home/ubuntu/nex11`。排程服務仍使用本專案。程式部署按影響重啟 `ai-manager-web.service` 或 `ai-manager-scheduler.service`，先檢查執行中任務與租約，再驗證服務及頁面。純指引變更不重啟。
+正式入口 https://nex11.me/ai/；模板在 deploy/。網頁服務由 systemd release.conf 指向 `/home/ubuntu/nex11/ai-manager-releases/e41db87` 已提交版本；資料庫沿用本專案 data/，專案根目錄固定 `/home/ubuntu/nex11`。排程服務仍使用本專案。程式部署按影響重啟 `ai-manager-web.service` 或 `ai-manager-scheduler.service`，先檢查執行中任務與租約，再驗證服務及頁面。純指引變更不重啟。
 
 ## 最近更新
+
+- 2026-12-17：比照 `study/mcp` 將 `https://nex11.me/ai/mcp` 的 OAuth 2.1 委派給 `https://login.nex11.me`（`oauth.py`、`mcp_app.py`、`mcp_transport.py`、`tests/test_mcp.py`），透過 loopback `/oauth/introspect-ai` 僅放行擁有者帳號，同時保留既有本地 OAuth token 雙軌相容。
 
 - 2026-12-17：重寫網頁控制台 UI 為 Braun／Teenage Engineering 精密工業儀表板風格（`static/index.html`、`static/app.css`、`static/app.js`、`static/manifest.webmanifest`），並修正 MCP OAuth 連線：將 `oauth.py` 的 `ISSUER` 收斂為根網域 `https://nex11.me`（同時暴露 `/.well-known/oauth-authorization-server` 與 `Cache-Control: no-store`、修正 `mcp_app.py` `securitySchemes`、補上 Nginx 根路徑 discovery 與 `proxy_buffering off`）。
 

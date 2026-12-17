@@ -17,7 +17,7 @@ from pydantic.fields import FieldInfo
 from starlette.concurrency import run_in_threadpool
 
 import db
-from oauth import APP_BASE, DatabaseTokenVerifier, ISSUER, RESOURCE
+from oauth import APP_BASE, AUTH_ISSUER, DatabaseTokenVerifier, ISSUER, RESOURCE
 
 ALLOWED_HOSTS = ["nex11.me", "nex11.me:443", "localhost", "127.0.0.1"]
 ALLOWED_ORIGINS = [
@@ -73,7 +73,7 @@ def create_mcp(server):
             "Never blindly retry create_plan after a timeout; check list_plans first."
         ),
         token_verifier=verifier,
-        auth=AuthSettings(issuer_url=AnyHttpUrl(ISSUER), resource_server_url=AnyHttpUrl(RESOURCE),
+        auth=AuthSettings(issuer_url=AnyHttpUrl(AUTH_ISSUER), resource_server_url=AnyHttpUrl(RESOURCE),
                           required_scopes=["ai.read"], validate_token_resource=True),
         streamable_http_path="/mcp", stateless_http=True, json_response=True,
         transport_security=TransportSecuritySettings(

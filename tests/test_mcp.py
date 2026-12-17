@@ -260,20 +260,20 @@ class McpTests(unittest.TestCase):
         self.assertEqual(res_meta.headers.get("cache-control"), "no-store")
         resource = res_meta.json()
         self.assertEqual(resource["resource"], oauth.RESOURCE)
-        self.assertEqual(resource["authorization_servers"], ["https://nex11.me"])
+        self.assertEqual(resource["authorization_servers"], ["https://login.nex11.me"])
         self.assertEqual(resource["scopes_supported"], ["ai.read", "ai.write"])
         result = self.rpc(None, "tools/list")
         self.assertEqual(result.status_code, 401)
         self.assertEqual(
             result.headers["www-authenticate"],
-            'Bearer resource_metadata="https://nex11.me/.well-known/oauth-protected-resource/ai/mcp", scope="ai.read ai.write"',
+            'Bearer resource_metadata="https://nex11.me/.well-known/oauth-protected-resource/ai/mcp"',
         )
         self.assertEqual(result.headers.get("cache-control"), "no-store")
         head_res = self.client.head("/ai/mcp")
         self.assertEqual(head_res.status_code, 401)
         self.assertEqual(
             head_res.headers["www-authenticate"],
-            'Bearer resource_metadata="https://nex11.me/.well-known/oauth-protected-resource/ai/mcp", scope="ai.read ai.write"',
+            'Bearer resource_metadata="https://nex11.me/.well-known/oauth-protected-resource/ai/mcp"',
         )
         tokens, _ = self.tokens()
         token = tokens["access_token"]
@@ -611,3 +611,52 @@ class McpTests(unittest.TestCase):
         )
         self.assertEqual(ok_basic.status_code, 200, ok_basic.text)
         self.assertEqual(self.rpc(ok_basic.json()["access_token"], "tools/list").status_code, 200)
+
+    def test_delegated_login_nex11_me_introspection_and_owner_gate(self):
+        class FakeResp:
+            def __init__(self, status_code, payload):
+                self.status_code = status_code
+                self._payload = payload
+            def json(self):
+                return self._payload
+
+        seen = {}
+        class FakeClient:
+            def __init__(self, payload):
+                self.payload = payload
+            async def __aenter__(self):
+                return self
+            async def __aexit__(self, *args):
+                return False
+            async def post(self, url, json=None, headers=None):
+                seen["url"] = url
+                seen["json"] = json
+                seen["headers"] = headers
+                return FakeResp(200, self.payload)
+
+        owner_payload = {
+            "active": True,
+            "sub": "1",
+            "client_id": "nxai_client_google",
+            "scope": "ai.read ai.write",
+            "resource": oauth.RESOURCE,
+            "exp": int(time.time()) + 300,
+        }
+        with mock.patch.dict(os.environ, {"JWT_SECRET_KEY": "test-jwt-secret", "AI_MANAGER_OWNER_SUB": "1", "AI_MANAGER_AUTH_URL": "http://127.0.0.1:615"}):
+            with mock.patch.object(oauth.httpx, "AsyncClient", side_effect=lambda **kw: FakeClient(owner_payload)):
+                res = self.rpc("nxai_delegated_token_ok", "tools/list")
+            self.assertEqual(res.status_code, 200, res.text)
+            self.assertEqual(seen["url"], "http://127.0.0.1:615/oauth/introspect-ai")
+            self.assertEqual(seen["json"], {"token": "nxai_delegated_token_ok"})
+
+            # Non-owner sub is rejected even if auth server claims active.
+            non_owner = {**owner_payload, "sub": "3"}
+            with mock.patch.object(oauth.httpx, "AsyncClient", side_effect=lambda **kw: FakeClient(non_owner)):
+                denied = self.rpc("nxai_non_owner_token", "tools/list")
+            self.assertEqual(denied.status_code, 401)
+
+            # Wrong resource is rejected.
+            wrong_res = {**owner_payload, "resource": "https://nex11.me/study/mcp"}
+            with mock.patch.object(oauth.httpx, "AsyncClient", side_effect=lambda **kw: FakeClient(wrong_res)):
+                denied2 = self.rpc("nxai_wrong_resource_token", "tools/list")
+            self.assertEqual(denied2.status_code, 401)
