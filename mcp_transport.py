@@ -23,7 +23,22 @@ class EventMcpTransport:
         self.verifier = DatabaseTokenVerifier()
 
     async def __call__(self, scope, receive, send):
-        if scope['type'] != 'http' or scope['method'] != 'POST' or scope['path'].rstrip('/') != '/ai/mcp':
+        if scope['type'] != 'http':
+            return await self.legacy(scope, receive, send)
+        if scope['path'].rstrip('/') == '/ai/mcp':
+            raw_headers = dict(scope.get('headers') or ())
+            auth_val = raw_headers.get(b'authorization', b'').decode('latin-1').strip()
+            if not auth_val.lower().startswith('bearer ') or not auth_val[7:].strip():
+                # RFC 6750 §3.1: omit error="invalid_token" when client sends no credentials.
+                return await JSONResponse(
+                    {'error': 'Authentication required'},
+                    status_code=401,
+                    headers={
+                        'Cache-Control': 'no-store',
+                        'WWW-Authenticate': 'Bearer resource_metadata="https://nex11.me/.well-known/oauth-protected-resource/ai/mcp"',
+                    },
+                )(scope, receive, send)
+        if scope['method'] != 'POST' or scope['path'].rstrip('/') != '/ai/mcp':
             return await self.legacy(scope, receive, send)
         request = Request(scope, receive)
         chunks, size = [], 0

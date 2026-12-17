@@ -255,7 +255,17 @@ class McpTests(unittest.TestCase):
         self.assertEqual(resource["scopes_supported"], ["ai.read", "ai.write"])
         result = self.rpc(None, "tools/list")
         self.assertEqual(result.status_code, 401)
-        self.assertIn("/.well-known/oauth-protected-resource/ai/mcp", result.headers["www-authenticate"])
+        self.assertEqual(
+            result.headers["www-authenticate"],
+            'Bearer resource_metadata="https://nex11.me/.well-known/oauth-protected-resource/ai/mcp"',
+        )
+        self.assertEqual(result.headers.get("cache-control"), "no-store")
+        head_res = self.client.head("/ai/mcp")
+        self.assertEqual(head_res.status_code, 401)
+        self.assertEqual(
+            head_res.headers["www-authenticate"],
+            'Bearer resource_metadata="https://nex11.me/.well-known/oauth-protected-resource/ai/mcp"',
+        )
         tokens, _ = self.tokens()
         token = tokens["access_token"]
         initialized = self.rpc(token, "initialize", {"protocolVersion": "2025-06-18",
