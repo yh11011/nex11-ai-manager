@@ -36,7 +36,7 @@ TOOLS = [
     ("list_models", "list_models", "查詢可用 Antigravity 模型",
      "Query verified Antigravity models, supported reasoning efforts, and difficulty tier guidance before assigning models to plan steps.", False),
     ("create_plan", "create_plan", "建立並啟動多步驟計畫",
-     "Submit a multi-step plan in one call (title, goal, cwd or repo_key, optional default_machine='auto'|'vps'|'<machine>', steps[]). Each step specifies title, instruction, model, optional effort, mode (execute|plan), difficulty (simple|moderate|complex), optional machine ('auto'|'vps'|'<machine>'), and reason. AI Manager automatically advances steps across devices via ai-sync/<plan_id> branch handoff. Only call after the user requests execution.", True),
+     "Submit a multi-step plan in one call (title, goal, optional cwd or repo_key [omit both to get an auto-created empty Git workspace on the VPS], optional default_machine='auto'|'vps'|'<machine>', steps[]). Each step specifies title, instruction, model, optional effort, mode (execute|plan), difficulty (simple|moderate|complex), optional machine ('auto'|'vps'|'<machine>'), and reason. AI Manager automatically advances steps across devices via ai-sync/<plan_id> branch handoff. Only call after the user requests execution.", True),
     ("list_plans", "list_plans", "列出計畫清單",
      "List recent multi-step plans with summary status, step progress, and pending user interaction counts.", False),
     ("get_plan", "get_plan", "讀取計畫詳情",

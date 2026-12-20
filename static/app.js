@@ -1160,8 +1160,8 @@
         </div>
         <div class="form-grid-2">
           <div class="field">
-            <label>工作專案目錄 (VPS cwd)</label>
-            ${wsOptions ? `<select class="select" name="cwd">${wsOptions}</select>` : `<input class="input mono" name="cwd" required placeholder="/home/ubuntu/nex11/..." />`}
+            <label>工作專案目錄 (VPS cwd，可不選)</label>
+            ${wsOptions ? `<select class="select" name="cwd"><option value="">（不指定，自動建立空白工作區）</option>${wsOptions}</select>` : `<input class="input mono" name="cwd" placeholder="留空＝自動建立空白工作區" />`}
           </div>
           <div class="field">
             <label>預設執行裝置</label>

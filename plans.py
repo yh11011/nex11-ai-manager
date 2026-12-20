@@ -79,6 +79,21 @@ def _resolve_plan_workspace(cwd: str | None, repo_key: str | None, default_machi
     raise ValueError("cwd or repo_key is required")
 
 
+def _create_scratch_workspace(plan_id: str) -> str:
+    """Isolated empty Git workspace for plans created without cwd/repo_key."""
+    import subprocess
+    path = db.DATA_DIR.resolve() / "plan-workspaces" / plan_id
+    path.mkdir(parents=True, exist_ok=True, mode=0o700)
+    base = ["git", "-C", str(path)]
+    for cmd in (["init", "-q", "-b", "main"],
+                ["-c", "user.name=AI Manager", "-c", "user.email=ai-manager@localhost",
+                 "commit", "-q", "--allow-empty", "-m", "init plan workspace"]):
+        result = subprocess.run(base + cmd, capture_output=True, text=True, timeout=30)
+        if result.returncode != 0:
+            raise ValueError(f"Cannot create plan workspace: {result.stderr.strip()[-300:]}")
+    return str(path)
+
+
 def _normalize_step(step: dict, *, default_machine: str = "auto") -> dict:
     title = (step.get("title") or "").strip()
     instruction = (step.get("instruction") or "").strip()
@@ -124,10 +139,14 @@ def create_plan(title: str, goal: str, cwd: str, steps: list[dict], created_by: 
     if len(steps) > MAX_STEPS_PER_PLAN:
         raise ValueError(f"At most {MAX_STEPS_PER_PLAN} steps are allowed per plan")
     resolved_default = _normalize_machine(default_machine, default="auto")
-    resolved_cwd, resolved_rk, is_git = _resolve_plan_workspace(cwd, repo_key, resolved_default)
     normalized = [_normalize_step(item, default_machine=resolved_default) for item in steps]
 
     plan_id = secrets.token_hex(8)
+    if not (cwd or "").strip() and not (repo_key or "").strip():
+        if resolved_default not in {"auto", "vps"}:
+            raise ValueError("cwd or repo_key is required when the plan targets a non-VPS machine")
+        cwd = _create_scratch_workspace(plan_id)
+    resolved_cwd, resolved_rk, is_git = _resolve_plan_workspace(cwd, repo_key, resolved_default)
     sync_branch = f"ai-sync/{plan_id}" if (is_git or resolved_rk) else None
     ts = db.now()
     with db.connect() as conn:

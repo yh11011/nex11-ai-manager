@@ -39,9 +39,11 @@
 
 ## 部署與交付入口
 
-正式入口 https://nex11.me/ai/；模板在 deploy/。網頁服務由 systemd release.conf 指向 `/home/ubuntu/nex11/ai-manager-releases/e41db87` 已提交版本；資料庫沿用本專案 data/，專案根目錄固定 `/home/ubuntu/nex11`。排程服務仍使用本專案。程式部署按影響重啟 `ai-manager-web.service` 或 `ai-manager-scheduler.service`，先檢查執行中任務與租約，再驗證服務及頁面。純指引變更不重啟。
+正式入口 https://nex11.me/ai/；模板在 deploy/。網頁服務由 systemd release.conf 指向 `/home/ubuntu/nex11/ai-manager-releases/4303d94` 已提交版本；資料庫沿用本專案 data/，專案根目錄固定 `/home/ubuntu/nex11`。排程服務仍使用本專案。程式部署按影響重啟 `ai-manager-web.service` 或 `ai-manager-scheduler.service`，先檢查執行中任務與租約，再驗證服務及頁面。純指引變更不重啟。
 
 ## 最近更新
+
+- 2026-12-20：計畫的工作目錄改為可選（`plans.py`、`static/app.js`、`mcp_app.py`、`tests/test_plans_and_pwa.py`）；未指定 cwd／repo_key 時，在 `data/plan-workspaces/<plan_id>` 自動建立獨立空白 Git 工作區，避免誤抓父層 repo 而被目錄鎖卡住。
 
 - 2026-12-17：比照 `study/mcp` 將 `https://nex11.me/ai/mcp` 的 OAuth 2.1 委派給 `https://login.nex11.me`（`oauth.py`、`mcp_app.py`、`mcp_transport.py`、`tests/test_mcp.py`），透過 loopback `/oauth/introspect-ai` 僅放行擁有者帳號，同時保留既有本地 OAuth token 雙軌相容。
 

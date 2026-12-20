@@ -171,6 +171,19 @@ class PlansAcpMcpPwaTest(unittest.TestCase):
         self.assertEqual(by_id["claude-sonnet-5-5-medium"]["efforts"], ["medium"])
         self.assertIn("xhigh", by_id["gemini-pro-orchestrator-neon"]["efforts"])
 
+    def test_plan_without_cwd_gets_isolated_scratch_workspace(self):
+        plan = self.plans.create_plan(
+            title="無目錄計畫", goal="不指定工作目錄",
+            cwd="",
+            steps=[{"title": "步驟", "instruction": "做事", "model": "gemini-4-neon-medium"}],
+        )
+        self.assertTrue(plan["cwd"].startswith(str(self.db.DATA_DIR.resolve() / "plan-workspaces")))
+        self.assertEqual(self.db.workspace_path(plan["cwd"]), plan["cwd"])
+        self.assertEqual(plan["steps"][0]["status"], "running")
+        with self.assertRaises(ValueError):
+            self.plans.create_plan(title="x", goal="y", cwd="", default_machine="win",
+                                   steps=[{"title": "s", "instruction": "i", "model": "gemini-4-neon-medium"}])
+
     def test_multi_step_plan_auto_handoff_append_retry_and_cancel(self):
         with mock.patch.object(self.web_push, "notify_all") as mock_push:
             plan = self.plans.create_plan(
