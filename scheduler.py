@@ -94,8 +94,11 @@ def launch(task):
                f"--setenv=AI_MANAGER_DATA={db.DATA_DIR}",
                "--setenv=PATH=" + os.environ.get("PATH", ""),
                "--property=Restart=no", sys.executable, os.path.join(here, "runner.py"), task["id"]]
-    command[3:3] = ["--property=KillMode=process", "--property=UMask=0077",
-                     f"--setenv=AI_MANAGER_MAX_CONCURRENCY={db.max_concurrency()}"]
+    extra_env = [f"--setenv=AI_MANAGER_MAX_CONCURRENCY={db.max_concurrency()}"]
+    for env_key in ("AI_MANAGER_HUB_BRIDGE", "AI_MANAGER_HUB_BRIDGE_SOCK", "AI_MANAGER_HUB_STRICT_SANDBOX"):
+        if os.environ.get(env_key):
+            extra_env.append(f"--setenv={env_key}={os.environ[env_key]}")
+    command[3:3] = ["--property=KillMode=process", "--property=UMask=0077", *extra_env]
     result = subprocess.run(command, capture_output=True, text=True, timeout=15)
     if result.returncode != 0:
         db.event(task["id"], "launch_error", result.stderr[-3000:])

@@ -149,7 +149,7 @@ def run_ai(task_id: str, provider: str, prompt: str, cwd: str, thread_id: str | 
     step = db.plan_step_for_task(task_id)
     if provider == 'agy' and (step or db.workbench_for_task(task_id)):
         import antigravity
-        plan = db.one("SELECT id,title,sync_branch FROM plans WHERE id=?", (step["plan_id"],)) if step else None
+        plan = db.one("SELECT id,title,cwd,sync_branch,hub_project_mode FROM plans WHERE id=?", (step["plan_id"],)) if step else None
         sync_branch = (plan.get("sync_branch") or "").strip() if plan else ""
         effective_prompt = prompt
         if sync_branch:
@@ -159,7 +159,41 @@ def run_ai(task_id: str, provider: str, prompt: str, cwd: str, thread_id: str | 
             append(task_id, "git_sync", f"前置同步：{pre.get('status')}（分支 {sync_branch}）")
             if pre.get("needs_ai_merge"):
                 effective_prompt = git_sync.build_pre_merge_prompt(pre) + "\n\n" + prompt
-        output, session_id = antigravity.run(task_id, effective_prompt, cwd, thread_id, settings)
+        use_hub = False
+        if step and not db.workbench_for_task(task_id):
+            import antigravity_hub
+            mode = antigravity_hub.hub_mode()
+            if mode != "off":
+                if settings["plan_only"] and antigravity_hub.strict_plan_sandbox():
+                    if mode == "only":
+                        raise RuntimeError("唯讀規劃步驟已啟用嚴格沙盒（AI_MANAGER_HUB_STRICT_SANDBOX=1），無法走 Hub 模式")
+                    append(task_id, "hub_fallback", "唯讀規劃步驟啟用嚴格沙盒，改以 agy acp --sandbox 執行")
+                elif antigravity_hub.is_available():
+                    if thread_id:
+                        try:
+                            exists_in_hub = antigravity_hub.has_conversation(thread_id)
+                        except Exception as exc:
+                            if mode == "only":
+                                raise
+                            append(task_id, "hub_fallback", f"檢查 Antigravity Hub 對話狀態失敗（{exc}），改以 agy acp 續接")
+                            exists_in_hub = False
+                        if not exists_in_hub:
+                            if mode == "only":
+                                raise RuntimeError(f"既有對話 {thread_id} 不存在於 Antigravity Hub（AI_MANAGER_HUB_BRIDGE=only）")
+                            append(task_id, "hub_fallback", f"既有對話 {thread_id} 不在 Antigravity Hub 中，改以 agy acp 續接")
+                        else:
+                            use_hub = True
+                    else:
+                        use_hub = True
+                elif mode == "only":
+                    raise RuntimeError("Antigravity Hub Bridge 未連線（AI_MANAGER_HUB_BRIDGE=only）")
+                else:
+                    append(task_id, "hub_fallback", "Antigravity Hub Bridge 未連線，自動回退至 agy acp 執行")
+        if use_hub:
+            import antigravity_hub
+            output, session_id = antigravity_hub.run(task_id, effective_prompt, cwd, thread_id, settings, plan=plan, step=step)
+        else:
+            output, session_id = antigravity.run(task_id, effective_prompt, cwd, thread_id, settings)
         if sync_branch and not settings["plan_only"]:
             import git_sync
             msg = f"ai-sync: [{plan['title']}] step {step['seq']} {step['title']}"

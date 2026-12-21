@@ -4,7 +4,7 @@
 
 | 功能 | 第一站 | 需要時再看 | 驗證入口 |
 | --- | --- | --- | --- |
-| 多步驟計畫引擎、Antigravity ACP 與自動交接 | `plans.py`、`antigravity.py` | `db.py`、`scheduler.py`、`runner.py`、`model_capabilities.py` | tests/test_plans_and_pwa.py |
+| 多步驟計畫引擎、Antigravity Hub 原生對話橋接、ACP 與自動交接 | `plans.py`、`antigravity_hub.py`、`hub_bridge.py`、`antigravity.py` | `db.py`、`scheduler.py`、`runner.py`、`model_capabilities.py`、`deploy/install-hub-bridge.py` | tests/test_hub_bridge.py、tests/test_plans_and_pwa.py |
 | 跨裝置進度同步、專用同步分支與 Windows 輕量代理 | `git_sync.py`、`agent.py` | `plans.py`、`antigravity.py`、`server.py`、`scheduler.py`、`deploy/install-windows.ps1` | tests/test_multi_device_sync.py |
 | 精簡響應式控制台、PWA 與 VAPID Web Push | `static/index.html`、`static/app.js`、`web_push.py` | `static/app.css`、`static/manifest.webmanifest`、`static/sw.js`、`server.py`、`backup.py` | tests/test_plans_and_pwa.py、瀏覽器桌面／手機實測 |
 | 通用標準 MCP（12 工具）與 OAuth 2.1 | `mcp_app.py`、`mcp_transport.py`、`oauth.py` | `mcp_events.py`、`server.py`、`db.py` | tests/test_mcp.py、tests/test_mcp_events.py、tests/test_plans_and_pwa.py |
@@ -42,6 +42,8 @@
 正式入口 https://nex11.me/ai/；模板在 deploy/。網頁服務由 systemd release.conf 指向 `/home/ubuntu/nex11/ai-manager-releases/4303d94` 已提交版本；資料庫沿用本專案 data/，專案根目錄固定 `/home/ubuntu/nex11`。排程服務仍使用本專案。程式部署按影響重啟 `ai-manager-web.service` 或 `ai-manager-scheduler.service`，先檢查執行中任務與租約，再驗證服務及頁面。純指引變更不重啟。
 
 ## 最近更新
+
+- 2026-12-21：新增 Antigravity Hub Sidecar 原生對話橋接（`hub_bridge.py`、`antigravity_hub.py`、`deploy/install-hub-bridge.py`、`tests/test_hub_bridge.py`），讓 VPS 計畫步驟優先直接建立為 Antigravity App 原生專案對話（Hub 離線或續接舊 CLI 對話時自動回退 `agy acp`）；於 `db.py`、`plans.py`、`server.py`、`mcp_app.py`、`static/app.js` 開放 `hub_project_mode` 選擇（未註冊目錄可選 `outside_of_project` 未歸類對話或 `create_project` 獨立建專案）。
 
 - 2026-12-20：計畫的工作目錄改為可選（`plans.py`、`static/app.js`、`mcp_app.py`、`tests/test_plans_and_pwa.py`）；未指定 cwd／repo_key 時，在 `data/plan-workspaces/<plan_id>` 自動建立獨立空白 Git 工作區，避免誤抓父層 repo 而被目錄鎖卡住。
 

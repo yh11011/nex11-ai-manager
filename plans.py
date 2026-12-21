@@ -13,6 +13,7 @@ MAX_HANDOFF_TOTAL_CHARS = 24000
 MAX_STEP_SUMMARY_CHARS = 4000
 VALID_MODES = {"execute", "plan"}
 VALID_DIFFICULTIES = {"simple", "moderate", "complex"}
+VALID_HUB_PROJECT_MODES = {"outside_of_project", "create_project"}
 
 
 def _notify(title: str, body: str, url: str, tag: str):
@@ -126,8 +127,16 @@ def _normalize_step(step: dict, *, default_machine: str = "auto") -> dict:
     }
 
 
+def _normalize_hub_project_mode(raw: str | None) -> str:
+    value = (raw or "outside_of_project").strip().lower()
+    if value not in VALID_HUB_PROJECT_MODES:
+        raise ValueError(f'Invalid hub_project_mode "{value}"; expected outside_of_project or create_project')
+    return value
+
+
 def create_plan(title: str, goal: str, cwd: str, steps: list[dict], created_by: str = "mcp",
-                default_machine: str = "auto", repo_key: str | None = None) -> dict:
+                default_machine: str = "auto", repo_key: str | None = None,
+                hub_project_mode: str = "outside_of_project") -> dict:
     clean_title = (title or "").strip()[:160]
     clean_goal = (goal or "").strip()
     if not clean_title:
@@ -139,6 +148,7 @@ def create_plan(title: str, goal: str, cwd: str, steps: list[dict], created_by: 
     if len(steps) > MAX_STEPS_PER_PLAN:
         raise ValueError(f"At most {MAX_STEPS_PER_PLAN} steps are allowed per plan")
     resolved_default = _normalize_machine(default_machine, default="auto")
+    resolved_hub_mode = _normalize_hub_project_mode(hub_project_mode)
     normalized = [_normalize_step(item, default_machine=resolved_default) for item in steps]
 
     plan_id = secrets.token_hex(8)
@@ -151,9 +161,9 @@ def create_plan(title: str, goal: str, cwd: str, steps: list[dict], created_by: 
     ts = db.now()
     with db.connect() as conn:
         conn.execute(
-            "INSERT INTO plans(id,title,goal,cwd,repo_key,sync_branch,default_machine,status,created_by,created_at,updated_at,version) "
-            "VALUES(?,?,?,?,?,?,?,'queued',?,?,?,1)",
-            (plan_id, clean_title, clean_goal, resolved_cwd, resolved_rk, sync_branch, resolved_default, created_by, ts, ts),
+            "INSERT INTO plans(id,title,goal,cwd,repo_key,sync_branch,default_machine,hub_project_mode,status,created_by,created_at,updated_at,version) "
+            "VALUES(?,?,?,?,?,?,?,?,'queued',?,?,?,1)",
+            (plan_id, clean_title, clean_goal, resolved_cwd, resolved_rk, sync_branch, resolved_default, resolved_hub_mode, created_by, ts, ts),
         )
         for idx, item in enumerate(normalized, start=1):
             step_id = secrets.token_hex(8)

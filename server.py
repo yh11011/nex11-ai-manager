@@ -1487,6 +1487,7 @@ class PlanCreate(BaseModel):
     cwd: str = Field(default="", max_length=500)
     repo_key: str | None = Field(default=None, max_length=240)
     default_machine: str = Field(default="auto", max_length=60)
+    hub_project_mode: str = Field(default="outside_of_project", max_length=40)
     steps: list[PlanStepSpec] = Field(min_length=1, max_length=30)
 
 
@@ -1569,6 +1570,7 @@ def create_plan(body: PlanCreate, _=Depends(owner)):
             created_by=actor,
             default_machine=body.default_machine,
             repo_key=body.repo_key,
+            hub_project_mode=body.hub_project_mode,
         )
     except ValueError as exc:
         raise HTTPException(400, str(exc))

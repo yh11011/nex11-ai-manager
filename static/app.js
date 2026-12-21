@@ -1169,6 +1169,13 @@
           </div>
         </div>
         <div class="field">
+          <label>無對應 Antigravity 專案時</label>
+          <select class="select" name="hub_project_mode">
+            <option value="outside_of_project" selected>成為未歸類對話（預設）</option>
+            <option value="create_project">獨立建立新的 Antigravity 專案</option>
+          </select>
+        </div>
+        <div class="field">
           <label>總目標與驗收條件</label>
           <textarea class="textarea" name="goal" required placeholder="描述這個計畫要達成的目標..."></textarea>
         </div>
@@ -1221,6 +1228,7 @@
                 cwd: form.cwd.value.trim(),
                 goal: form.goal.value.trim(),
                 default_machine: form.default_machine?.value || "auto",
+                hub_project_mode: form.hub_project_mode?.value || "outside_of_project",
                 steps,
               }),
             });

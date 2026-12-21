@@ -425,6 +425,7 @@ def init():
             ("repo_key", "TEXT"),
             ("sync_branch", "TEXT"),
             ("default_machine", "TEXT NOT NULL DEFAULT 'auto'"),
+            ("hub_project_mode", "TEXT NOT NULL DEFAULT 'outside_of_project'"),
         ):
             if col not in plan_cols:
                 db.execute(f"ALTER TABLE plans ADD COLUMN {col} {definition}")
@@ -2234,7 +2235,7 @@ def take_acp_inputs(task_id):
 
 
 def settle_acp_inputs(task_id, state):
-    source = ("queued", "submitting") if state == "submitted" else ("submitting", "submitted")
+    source = ("submitting",) if state == "submitted" else ("submitting", "submitted")
     with connect() as conn:
         conn.execute(
             f"UPDATE acp_inputs SET state=? WHERE task_id=? AND state IN ({','.join('?' * len(source))})",
