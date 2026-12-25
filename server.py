@@ -32,6 +32,7 @@ import quota
 import web_push
 import workflows
 import conversations
+import command_exec
 import slash_commands
 import oauth
 from mcp_app import create_mcp
@@ -108,6 +109,8 @@ async def browser_origin(request: Request, call_next):
         # request ID and secure cookie; other cookie-authenticated writes do not.
         oauth_form = request.url.path == "/ai/oauth/authorize" and origin == "null"
         if origin and origin not in {f"https://{host}", f"http://{host}"} and not oauth_form:
+            return Response("Invalid origin", status_code=403)
+        if request.url.path == "/ai/api/terminal/exec" and request.headers.get("sec-fetch-site") == "cross-site":
             return Response("Invalid origin", status_code=403)
     return await call_next(request)
 
@@ -1443,6 +1446,8 @@ def index():
 def chat_asset(name: str):
     allowed = {
         'app.js', 'app.css', 'icon-192.png', 'icon-512.png',
+        'nex11-mark-light.png', 'nex11-mark-dark.png',
+        'nex11-wordmark-dark.png', 'nex11-wordmark-light.png',
         'chat.js', 'chat.css', 'external-records.js', 'external-records.css', 'workbench.js', 'workbench.css',
     }
     if name not in allowed:
@@ -1535,6 +1540,41 @@ class WebPushSubscribeBody(BaseModel):
 class WebPushUnsubscribeBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     endpoint: str = Field(min_length=10, max_length=2048)
+
+
+class TerminalExecIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    command: str = Field(min_length=1, max_length=command_exec.MAX_COMMAND_LENGTH)
+    cwd: str | None = Field(default=None, max_length=1000)
+    timeout: int = Field(default=command_exec.DEFAULT_TIMEOUT, ge=1, le=command_exec.MAX_TIMEOUT)
+
+
+@app.post("/ai/api/terminal/exec")
+def terminal_exec(body: TerminalExecIn, _=Depends(owner)):
+    oauth.rate("terminal_exec", 30)
+    actor = "mcp" if _ == "mcp" else str(_)
+    result = command_exec.execute_command(
+        command=body.command,
+        cwd=body.cwd,
+        timeout=body.timeout,
+        actor=actor,
+    )
+    if result["blocked"]:
+        if _ == "mcp":
+            raise HTTPException(403, result["blocked_reason"])
+        status = 400 if result["blocked_rule"] == "cwd_missing" else 403
+        return JSONResponse(status_code=status, content=result)
+    return result
+
+
+@app.get("/ai/api/terminal/audit")
+def terminal_audit(
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0, le=1000000),
+    blocked_only: bool = False,
+    _=Depends(owner),
+):
+    return db.list_terminal_audit(limit=limit, offset=offset, blocked_only=blocked_only)
 
 
 @app.get("/ai/api/models")

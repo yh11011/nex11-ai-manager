@@ -66,14 +66,18 @@ def _format_step_title(plan: dict[str, Any] | None, step: dict[str, Any] | None,
 
 
 def _build_hub_prompt(prompt: str, cwd: str, progress_instruction: str, *, plan_only: bool = False) -> str:
-    parts: list[str] = []
+    parsed_slash = antigravity.split_leading_slash_command(prompt)
+    if parsed_slash and parsed_slash[0] in antigravity.CONTROL_ONLY_SLASH_COMMANDS:
+        return prompt.strip()
+    prefix_parts: list[str] = []
     if plan_only:
-        parts.append("【嚴格唯讀規劃模式】本步驟為唯讀分析與規劃，禁止修改檔案、提交程式碼或執行具寫入副作用的指令。")
+        prefix_parts.append("【嚴格唯讀規劃模式】本步驟為唯讀分析與規劃，禁止修改檔案、提交程式碼或執行具寫入副作用的指令。")
     if cwd and cwd not in prompt:
-        parts.append(f"執行工作目錄：`{cwd}`（請在此目錄下進行檢查、修改與驗證）。")
-    parts.append(prompt)
-    parts.append(progress_instruction.strip())
-    return "\n\n".join(p for p in parts if p)
+        prefix_parts.append(f"執行工作目錄：`{cwd}`（請在此目錄下進行檢查、修改與驗證）。")
+    body = antigravity.prepend_context_preserving_slash(prompt, prefix_parts)
+    if progress_instruction and progress_instruction.strip():
+        return f"{body}\n\n{progress_instruction.strip()}"
+    return body
 
 
 def _resolve_model(settings: dict[str, Any]) -> str | None:

@@ -110,14 +110,27 @@ def load_hub_projects(projects_dir: Path) -> list[dict[str, Any]]:
 
 def _is_git_repo(cwd: Path) -> tuple[bool, str]:
     try:
+        resolved = cwd.resolve()
         inside = subprocess.run(
-            ["git", "-C", str(cwd), "rev-parse", "--is-inside-work-tree"],
+            ["git", "-C", str(resolved), "rev-parse", "--is-inside-work-tree"],
             capture_output=True, text=True, timeout=5,
         )
         if inside.returncode != 0 or inside.stdout.strip().lower() != "true":
             return False, ""
+        top_proc = subprocess.run(
+            ["git", "-C", str(resolved), "rev-parse", "--show-toplevel"],
+            capture_output=True, text=True, timeout=5,
+        )
+        root = Path(top_proc.stdout.strip()).resolve() if top_proc.returncode == 0 and top_proc.stdout.strip() else resolved
+        if root != resolved:
+            head_proc = subprocess.run(
+                ["git", "-C", str(root), "rev-parse", "--verify", "HEAD"],
+                capture_output=True, text=True, timeout=5,
+            )
+            if root in (Path.home().resolve(), Path("/").resolve()) or head_proc.returncode != 0:
+                return False, ""
         branch = subprocess.run(
-            ["git", "-C", str(cwd), "branch", "--show-current"],
+            ["git", "-C", str(root), "branch", "--show-current"],
             capture_output=True, text=True, timeout=5,
         )
         name = branch.stdout.strip() if branch.returncode == 0 else ""

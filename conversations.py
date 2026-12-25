@@ -214,7 +214,7 @@ def sweep():
                         task = db.one("SELECT * FROM tasks WHERE id=?", (task_id,))
                         with db.connect() as conn:
                             conn.execute("BEGIN IMMEDIATE")
-                            if not db.acquire_workspace(conn, task_id, task["execution_cwd"] or task["cwd"]):
+                            if not db.acquire_workspace(conn, task_id, task["execution_cwd"] or task["cwd"], preserve_queue_reason=True):
                                 continue
                 launch(task_id)
             elif current["state"] == "open" and not active(task_id, "controller"):

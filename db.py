@@ -101,6 +101,23 @@ def init():
           id INTEGER PRIMARY KEY AUTOINCREMENT, created_at INTEGER NOT NULL,
           client_id TEXT NOT NULL, tool TEXT NOT NULL, outcome TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS terminal_audit (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          created_at INTEGER NOT NULL,
+          actor TEXT NOT NULL,
+          command TEXT NOT NULL,
+          cwd TEXT NOT NULL,
+          allowed INTEGER NOT NULL,
+          blocked_reason TEXT,
+          blocked_rule TEXT,
+          exit_code INTEGER,
+          timed_out INTEGER NOT NULL DEFAULT 0,
+          truncated INTEGER NOT NULL DEFAULT 0,
+          duration_ms INTEGER NOT NULL DEFAULT 0,
+          stdout_bytes INTEGER NOT NULL DEFAULT 0,
+          stderr_bytes INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE INDEX IF NOT EXISTS terminal_audit_created_at ON terminal_audit(created_at DESC);
         CREATE TABLE IF NOT EXISTS conversations (
           task_id TEXT PRIMARY KEY, state TEXT NOT NULL DEFAULT 'opening',
           turn_id TEXT, runtime_state TEXT NOT NULL DEFAULT 'starting',
@@ -134,7 +151,8 @@ def init():
         );
         CREATE TABLE IF NOT EXISTS workspace_locks (
           task_id TEXT PRIMARY KEY, cwd TEXT NOT NULL, turn_id TEXT,
-          acquired_at INTEGER NOT NULL
+          acquired_at INTEGER NOT NULL,
+          lock_mode TEXT NOT NULL DEFAULT 'write'
         );
         CREATE TABLE IF NOT EXISTS quota_history (
           id INTEGER PRIMARY KEY AUTOINCREMENT, checked_at INTEGER NOT NULL,
@@ -278,6 +296,8 @@ def init():
             state TEXT NOT NULL DEFAULT 'pending', response TEXT, created_at INTEGER NOT NULL)""")
         if 'installation_id' not in {r['name'] for r in db.execute('PRAGMA table_info(mobile_push_devices)')}:
             db.execute('ALTER TABLE mobile_push_devices ADD COLUMN installation_id TEXT')
+        if 'lock_mode' not in {r['name'] for r in db.execute('PRAGMA table_info(workspace_locks)')}:
+            db.execute("ALTER TABLE workspace_locks ADD COLUMN lock_mode TEXT NOT NULL DEFAULT 'write'")
         if 'terminal_task_id' not in {r['name'] for r in db.execute('PRAGMA table_info(workbenches)')}:
             db.execute('ALTER TABLE workbenches ADD COLUMN terminal_task_id TEXT')
         for name, definition in (("workflow_mode", "TEXT NOT NULL DEFAULT 'legacy'"),
@@ -488,6 +508,67 @@ def record_mcp_audit(client_id, tool, outcome):
                      (now(), client_id, tool, outcome))
 
 
+def record_terminal_audit(
+    actor,
+    command,
+    cwd,
+    allowed,
+    blocked_reason=None,
+    blocked_rule=None,
+    exit_code=None,
+    timed_out=False,
+    truncated=False,
+    duration_ms=0,
+    stdout_bytes=0,
+    stderr_bytes=0,
+):
+    with connect() as conn:
+        cur = conn.execute(
+            """INSERT INTO terminal_audit(
+                created_at, actor, command, cwd, allowed, blocked_reason, blocked_rule,
+                exit_code, timed_out, truncated, duration_ms, stdout_bytes, stderr_bytes
+            ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (
+                now(),
+                str(actor)[:80],
+                str(command)[:4000],
+                str(cwd)[:1000],
+                1 if allowed else 0,
+                blocked_reason,
+                blocked_rule,
+                exit_code,
+                1 if timed_out else 0,
+                1 if truncated else 0,
+                int(duration_ms),
+                int(stdout_bytes),
+                int(stderr_bytes),
+            ),
+        )
+        return int(cur.lastrowid)
+
+
+def list_terminal_audit(limit=50, offset=0, blocked_only=False):
+    where = "WHERE allowed=0" if blocked_only else ""
+    with connect() as conn:
+        total = conn.execute(f"SELECT COUNT(*) AS c FROM terminal_audit {where}").fetchone()["c"]
+        rows = conn.execute(
+            f"SELECT * FROM terminal_audit {where} ORDER BY id DESC LIMIT ? OFFSET ?",
+            (int(limit), int(offset)),
+        ).fetchall()
+    return {
+        "entries": [
+            {
+                **dict(row),
+                "allowed": bool(row["allowed"]),
+                "timed_out": bool(row["timed_out"]),
+                "truncated": bool(row["truncated"]),
+            }
+            for row in rows
+        ],
+        "total": int(total),
+    }
+
+
 def event(task_id, kind, message):
     with connect() as db:
         db.execute("INSERT INTO events(task_id,kind,message,created_at) VALUES(?,?,?,?)",
@@ -536,10 +617,11 @@ def approve_task(task_id):
 def create_task(title, prompt, machine, provider, cwd, discussion=False, review=False, backup=True,
                 codex_model=None, codex_effort=None, agy_model=None, agy_effort=None,
                 plan_only=False, interactive=False, codex_mode='direct', connection=None):
-    from slash_commands import creation_settings
-    settings = creation_settings(prompt, provider, plan_only)
-    prompt, plan_only = settings['prompt'], settings['plan_only']
-    codex_mode = settings.get('codex_mode', codex_mode)
+    if provider == 'codex':
+        from slash_commands import creation_settings
+        settings = creation_settings(prompt, provider, plan_only)
+        prompt, plan_only = settings['prompt'], settings['plan_only']
+        codex_mode = settings.get('codex_mode', codex_mode)
     if plan_only and codex_mode == 'goal':
         from fastapi import HTTPException
         raise HTTPException(400, 'plan_only 與 codex_mode=goal 不能同時使用')
@@ -651,19 +733,28 @@ def update(task_id, expected_version, **fields):
     return one("SELECT * FROM tasks WHERE id=?", (task_id,))
 
 
-def claim(machine, owner, lease_seconds=90):
+def claim(machine, owner, lease_seconds=90, task_id=None, preserve_queue_reason=False):
     ts = now()
     with connect() as db:
         db.execute("BEGIN IMMEDIATE")
         if machine != 'vps' and db.execute("SELECT id FROM desktop_jobs WHERE machine=? AND status IN ('running','needs_recovery')", (machine,)).fetchone():
             return None
-        candidates = db.execute("""SELECT * FROM tasks WHERE machine=? AND NOT EXISTS (SELECT 1 FROM conversations c WHERE c.task_id=tasks.id) AND
-            ((status='queued') OR (status='upload_pending' AND resume_at<=?)
-              OR (status='waiting_quota' AND resume_at<=?))
-            ORDER BY created_at""", (machine, ts, ts)).fetchall()
+        if task_id is not None:
+            candidates = db.execute("""SELECT * FROM tasks WHERE id=? AND machine=? AND NOT EXISTS (SELECT 1 FROM conversations c WHERE c.task_id=tasks.id) AND
+                ((status='queued') OR (status='upload_pending' AND resume_at<=?)
+                  OR (status='waiting_quota' AND resume_at<=?))""", (task_id, machine, ts, ts)).fetchall()
+        else:
+            candidates = db.execute("""SELECT * FROM tasks WHERE machine=? AND NOT EXISTS (SELECT 1 FROM conversations c WHERE c.task_id=tasks.id) AND
+                ((status='queued') OR (status='upload_pending' AND resume_at<=?)
+                  OR (status='waiting_quota' AND resume_at<=?))
+                ORDER BY created_at,rowid""", (machine, ts, ts)).fetchall()
         row = None
         for candidate in candidates:
-            if machine != "vps" or acquire_workspace(db, candidate["id"], candidate["execution_cwd"] or candidate["cwd"]):
+            lock_mode = "read" if candidate["plan_only"] else "write"
+            if machine != "vps" or acquire_workspace(
+                db, candidate["id"], candidate["execution_cwd"] or candidate["cwd"],
+                lock_mode=lock_mode, preserve_queue_reason=preserve_queue_reason,
+            ):
                 row = candidate
                 break
         if not row:
@@ -736,16 +827,79 @@ def overlap(left, right):
     return a == b or a in b.parents or b in a.parents
 
 
-@lru_cache(maxsize=512)
-def workspace_path(cwd):
-    """Sibling subdirectories share one checkout's index and HEAD too."""
+def _managed_isolated_root(path: Path) -> Path | None:
+    """Return the per-task isolated workspace root if path lies inside one."""
+    resolved = path.resolve()
+    plan_ws = (DATA_DIR.resolve() / "plan-workspaces")
+    if plan_ws in resolved.parents:
+        try:
+            rel = resolved.relative_to(plan_ws)
+            return plan_ws / rel.parts[0]
+        except (ValueError, IndexError):
+            pass
+    env_wt = os.environ.get("AI_MANAGER_WORKTREE_ROOT")
+    if env_wt:
+        wt_root = Path(env_wt).resolve()
+        if wt_root in resolved.parents:
+            try:
+                rel = resolved.relative_to(wt_root)
+                return wt_root / rel.parts[0]
+            except (ValueError, IndexError):
+                pass
+    for candidate in (resolved, *resolved.parents):
+        if candidate.parent.name.startswith(".ai-worktrees-"):
+            return candidate
+    return None
+
+
+def workspace_conflicts(left, right):
+    """Like overlap(), except a parent project does not collide with a nested managed workspace."""
+    a, b = Path(left).resolve(), Path(right).resolve()
+    if a == b:
+        return True
+    if not (a in b.parents or b in a.parents):
+        return False
+    outer, inner = (a, b) if a in b.parents else (b, a)
+    iso = _managed_isolated_root(inner)
+    if iso is not None and outer != iso and outer in iso.parents:
+        return False
+    return True
+
+
+def workspace_root_and_state(cwd):
+    """Return (lock_root, repo_state) where repo_state is 'git', 'unborn', or 'none'.
+
+    Ignores degenerate ancestor Git repositories (such as an uninitialized ~/.git or /),
+    and ancestor repos with no valid HEAD commit, so unrelated subprojects never collapse
+    into a single giant lock scope.
+    """
+    resolved = Path(cwd).resolve()
     try:
-        result = subprocess.run(["git", "-C", cwd, "rev-parse", "--show-toplevel"], capture_output=True, text=True, timeout=3)
-        if result.returncode == 0:
-            return str(Path(result.stdout.strip()).resolve())
+        result = subprocess.run(
+            ["git", "-C", str(resolved), "rev-parse", "--show-toplevel"],
+            capture_output=True, text=True, timeout=3,
+        )
+        if result.returncode != 0 or not result.stdout.strip():
+            return str(resolved), "none"
+        root = Path(result.stdout.strip()).resolve()
+        head_check = subprocess.run(
+            ["git", "-C", str(root), "rev-parse", "--verify", "HEAD"],
+            capture_output=True, text=True, timeout=3,
+        )
+        has_head = head_check.returncode == 0
+        if root != resolved:
+            home = Path.home().resolve()
+            if root in (home, Path("/").resolve()) or not has_head:
+                return str(resolved), "none"
+        return str(root), ("git" if has_head else "unborn")
     except (OSError, subprocess.TimeoutExpired):
-        pass
-    return str(Path(cwd).resolve())
+        return str(resolved), "none"
+
+
+def workspace_path(cwd):
+    """Sibling subdirectories of a valid project Git repo share one checkout's index and HEAD."""
+    root, _state = workspace_root_and_state(cwd)
+    return root
 
 
 def max_concurrency():
@@ -757,23 +911,58 @@ def available_slots():
     return max(0, max_concurrency() - occupied)
 
 
-def acquire_workspace(conn, task_id, cwd, turn_id=None):
+def _format_blocker_reason(blockers, blocker_cwd):
+    ids = list(dict.fromkeys(blockers))
+    shown = "、".join(ids[:3]) + (f" 等 {len(ids)} 筆" if len(ids) > 3 else "")
+    return f"工作目錄使用中（佔用任務：{shown}，目錄：{blocker_cwd}）；等待安全隔離或釋放"
+
+
+def _set_queue_reason(conn, task_id, reason, *, preserve=False):
+    if preserve:
+        existing = conn.execute("SELECT queue_reason FROM tasks WHERE id=?", (task_id,)).fetchone()
+        current = (existing["queue_reason"] or "").strip() if existing else ""
+        if current and not current.startswith("並行上限"):
+            return
+    conn.execute("UPDATE tasks SET queue_reason=? WHERE id=?", (reason, task_id))
+
+
+def acquire_workspace(conn, task_id, cwd, turn_id=None, lock_mode="write", preserve_queue_reason=False):
+    mode = "read" if lock_mode == "read" else "write"
     cwd = workspace_path(str(cwd))
     occupied = {r[0] for r in conn.execute("SELECT task_id FROM workspace_locks UNION SELECT id FROM tasks WHERE machine='vps' AND status='running'")}
     if task_id not in occupied and len(occupied) >= max_concurrency():
-        conn.execute("UPDATE tasks SET queue_reason=? WHERE id=?", (f"並行上限 {max_concurrency()} 已滿", task_id))
+        _set_queue_reason(conn, task_id, f"並行上限 {max_concurrency()} 已滿", preserve=preserve_queue_reason)
         return False
-    for lock in conn.execute("SELECT * FROM workspace_locks WHERE task_id!=?", (task_id,)):
-        if overlap(cwd, workspace_path(lock["cwd"])):
-            conn.execute("UPDATE tasks SET queue_reason=? WHERE id=?", ("工作目錄使用中；等待安全隔離或釋放", task_id))
+    if mode == "write":
+        blockers = []
+        blocker_cwd = None
+        for lock in conn.execute("SELECT task_id,cwd,COALESCE(lock_mode,'write') AS lock_mode FROM workspace_locks WHERE task_id!=?", (task_id,)):
+            if lock["lock_mode"] == "read":
+                continue
+            other_cwd = workspace_path(lock["cwd"])
+            if workspace_conflicts(cwd, other_cwd):
+                blockers.append(lock["task_id"])
+                blocker_cwd = blocker_cwd or other_cwd
+        # Also cover jobs started before this migration.
+        for task in conn.execute(
+            "SELECT id,COALESCE(execution_cwd,cwd) AS cwd,plan_only FROM tasks "
+            "WHERE machine='vps' AND status='running' AND id!=? "
+            "AND NOT EXISTS (SELECT 1 FROM conversations c WHERE c.task_id=tasks.id)",
+            (task_id,),
+        ):
+            if task["plan_only"]:
+                continue
+            other_cwd = workspace_path(task["cwd"])
+            if workspace_conflicts(cwd, other_cwd):
+                blockers.append(task["id"])
+                blocker_cwd = blocker_cwd or other_cwd
+        if blockers:
+            _set_queue_reason(conn, task_id, _format_blocker_reason(blockers, blocker_cwd), preserve=preserve_queue_reason)
             return False
-    # Also cover jobs started before this migration.
-    for task in conn.execute("SELECT id,COALESCE(execution_cwd,cwd) AS cwd FROM tasks WHERE machine='vps' AND status='running' AND id!=? AND NOT EXISTS (SELECT 1 FROM conversations c WHERE c.task_id=tasks.id)", (task_id,)):
-        if overlap(cwd, workspace_path(task["cwd"])):
-            return False
-    conn.execute("INSERT INTO workspace_locks(task_id,cwd,turn_id,acquired_at) VALUES (?,?,?,?) "
-                 "ON CONFLICT(task_id) DO UPDATE SET turn_id=COALESCE(excluded.turn_id,workspace_locks.turn_id)",
-                 (task_id, str(Path(cwd).resolve()), turn_id, now()))
+    conn.execute("INSERT INTO workspace_locks(task_id,cwd,turn_id,acquired_at,lock_mode) VALUES (?,?,?,?,?) "
+                 "ON CONFLICT(task_id) DO UPDATE SET turn_id=COALESCE(excluded.turn_id,workspace_locks.turn_id), "
+                 "lock_mode=excluded.lock_mode",
+                 (task_id, str(Path(cwd).resolve()), turn_id, now(), mode))
     conn.execute("UPDATE tasks SET queue_reason=NULL WHERE id=?", (task_id,))
     return True
 

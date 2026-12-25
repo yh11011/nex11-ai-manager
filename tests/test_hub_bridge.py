@@ -467,6 +467,75 @@ class HubBridgeTest(unittest.TestCase):
         self.assertEqual((out, sid), ("acp resumed", "cli-sess-9"))
         acp_mock.assert_called_once()
 
+    def test_runner_slash_command_routes_to_acp_and_fails_fast_on_hub_constraints(self):
+        import runner
+
+        plan = self.plans.create_plan(
+            title="Slash Routing Plan",
+            goal="Verify slash routing",
+            cwd=str(self.ws_new_git),
+            steps=[{
+                "title": "Goal Step",
+                "instruction": "/goal 完成驗證",
+                "model": "gemini-4-hydrogen-low",
+                "machine": "vps",
+            }],
+        )
+        self.assertTrue(plan["sync_branch"])
+        step = plan["steps"][0]
+        task_id = step["task_id"]
+        os.environ["AI_MANAGER_HUB_BRIDGE_SOCK"] = str(self.sock_path)
+
+        # Case 1: mode=auto + new step with /goal -> bypasses Hub, calls antigravity.run with /goal at index 0
+        os.environ["AI_MANAGER_HUB_BRIDGE"] = "auto"
+        with mock.patch("antigravity_hub.run") as hub_mock, \
+             mock.patch("antigravity.run", return_value=("goal ok", "acp-goal-1")) as acp_mock, \
+             mock.patch("git_sync.prepare_sync_state", return_value={"status": "needs_ai_merge", "needs_ai_merge": True, "sync_branch": plan["sync_branch"], "current_branch": "main", "backup_ref": "refs/b", "status_short": "M a.py"}), \
+             mock.patch("git_sync.commit_and_push_sync", return_value={"status": "synced_no_changes", "head_sha": "abc1234"}):
+            out, sid = runner.run_ai(task_id, "agy", "/goal 完成驗證", str(self.ws_new_git), None)
+        self.assertEqual((out, sid), ("goal ok", "acp-goal-1"))
+        hub_mock.assert_not_called()
+        sent_prompt = acp_mock.call_args.args[1]
+        self.assertTrue(sent_prompt.startswith("/goal 完成驗證\n\n## 前置同步合併階段"))
+        kinds = [e["kind"] for e in self.db.many("SELECT kind FROM events WHERE task_id=?", (task_id,))]
+        self.assertIn("hub_fallback", kinds)
+
+        # Case 2: mode=auto + control-only /usage skips git sync completely
+        with mock.patch("antigravity.run", return_value=("usage ok", "acp-goal-1")) as acp_mock, \
+             mock.patch("git_sync.prepare_sync_state") as pre_mock, \
+             mock.patch("git_sync.commit_and_push_sync") as post_mock:
+            runner.run_ai(task_id, "agy", "/usage", str(self.ws_existing), "acp-goal-1")
+        pre_mock.assert_not_called()
+        post_mock.assert_not_called()
+        self.assertEqual(acp_mock.call_args.args[1], "/usage")
+
+        # Case 3: mode=only + /goal -> fail-fast
+        os.environ["AI_MANAGER_HUB_BRIDGE"] = "only"
+        with self.assertRaises(RuntimeError) as ctx:
+            runner.run_ai(task_id, "agy", "/goal 完成驗證", str(self.ws_existing), None)
+        self.assertIn("AI_MANAGER_HUB_BRIDGE=only", str(ctx.exception))
+
+        # Case 4: mode=auto + existing Hub conversation + /goal -> fail-fast
+        os.environ["AI_MANAGER_HUB_BRIDGE"] = "auto"
+        self.fake_ls.conversations["hub-existing-1"] = {
+            "id": "hub-existing-1",
+            "metadata": {"projectId": "proj-existing", "tags": []},
+            "annotations": {"title": "existing"},
+            "state": {"runState": "RUN_STATE_IDLE"},
+        }
+        with self.assertRaises(RuntimeError) as ctx:
+            runner.run_ai(task_id, "agy", "/goal 繼續", str(self.ws_existing), "hub-existing-1")
+        self.assertIn("Antigravity Hub", str(ctx.exception))
+
+        # Case 5: send_step_message resuming completed agy step with /goal does not raise HTTP 409/400
+        task_row = self.db.one("SELECT * FROM tasks WHERE id=?", (task_id,))
+        self.db.update(task_id, task_row["version"], status="delivered", output="done", thread_agy="acp-goal-1")
+        self.plans.advance_plan(plan["id"])
+        resumed = self.plans.send_step_message(plan["id"], step["id"], "/goal 補強邊界測試")
+        self.assertEqual(resumed["mode"], "resumed_session")
+        new_task_id = self.db.one("SELECT task_id FROM plan_steps WHERE id=?", (step["id"],))["task_id"]
+        self.assertEqual(self.db.one("SELECT prompt FROM tasks WHERE id=?", (new_task_id,))["prompt"], "/goal 補強邊界測試")
+
     def test_plan_api_validates_hub_project_mode(self):
         client = TestClient(self.server.app)
         self.server.app.dependency_overrides[self.server.owner] = lambda: "user"

@@ -151,20 +151,39 @@ def run_ai(task_id: str, provider: str, prompt: str, cwd: str, thread_id: str | 
         import antigravity
         plan = db.one("SELECT id,title,cwd,sync_branch,hub_project_mode FROM plans WHERE id=?", (step["plan_id"],)) if step else None
         sync_branch = (plan.get("sync_branch") or "").strip() if plan else ""
+        parsed_slash = antigravity.split_leading_slash_command(prompt)
+        is_control_slash = bool(parsed_slash and parsed_slash[0] in antigravity.CONTROL_ONLY_SLASH_COMMANDS)
         effective_prompt = prompt
-        if sync_branch:
+        if sync_branch and not is_control_slash:
             import git_sync
             pre = git_sync.prepare_sync_state(cwd, sync_branch, plan["id"])
             db.update_plan_step_sync(task_id, sync_head_before=pre.get("head_sha"), sync_status=pre.get("status"))
             append(task_id, "git_sync", f"前置同步：{pre.get('status')}（分支 {sync_branch}）")
             if pre.get("needs_ai_merge"):
-                effective_prompt = git_sync.build_pre_merge_prompt(pre) + "\n\n" + prompt
+                effective_prompt = antigravity.prepend_context_preserving_slash(
+                    prompt, git_sync.build_pre_merge_prompt(pre)
+                )
         use_hub = False
         if step and not db.workbench_for_task(task_id):
             import antigravity_hub
             mode = antigravity_hub.hub_mode()
             if mode != "off":
-                if settings["plan_only"] and antigravity_hub.strict_plan_sandbox():
+                if parsed_slash:
+                    cmd_name = parsed_slash[0]
+                    if mode == "only":
+                        raise RuntimeError(
+                            f"斜槓指令 /{cmd_name} 僅支援 agy acp 執行（Antigravity Hub 不展開斜槓指令，且目前 AI_MANAGER_HUB_BRIDGE=only）"
+                        )
+                    if thread_id and antigravity_hub.is_available() and antigravity_hub.has_conversation(thread_id):
+                        raise RuntimeError(
+                            f"既有對話 {thread_id} 位於 Antigravity Hub，無法觸發原生斜槓指令 /{cmd_name}；請改用新步驟或關閉 Hub 橋接走 agy acp"
+                        )
+                    append(
+                        task_id,
+                        "hub_fallback",
+                        f"步驟包含前導斜槓指令 /{cmd_name}，自動改走 agy acp 以啟用原生展開與 available_commands_update 驗證",
+                    )
+                elif settings["plan_only"] and antigravity_hub.strict_plan_sandbox():
                     if mode == "only":
                         raise RuntimeError("唯讀規劃步驟已啟用嚴格沙盒（AI_MANAGER_HUB_STRICT_SANDBOX=1），無法走 Hub 模式")
                     append(task_id, "hub_fallback", "唯讀規劃步驟啟用嚴格沙盒，改以 agy acp --sandbox 執行")
@@ -194,7 +213,7 @@ def run_ai(task_id: str, provider: str, prompt: str, cwd: str, thread_id: str | 
             output, session_id = antigravity_hub.run(task_id, effective_prompt, cwd, thread_id, settings, plan=plan, step=step)
         else:
             output, session_id = antigravity.run(task_id, effective_prompt, cwd, thread_id, settings)
-        if sync_branch and not settings["plan_only"]:
+        if sync_branch and not settings["plan_only"] and not is_control_slash:
             import git_sync
             msg = f"ai-sync: [{plan['title']}] step {step['seq']} {step['title']}"
             post = git_sync.commit_and_push_sync(cwd, sync_branch, msg)
@@ -317,6 +336,21 @@ def task_prompt(task_id: str, base: str, extra: str = ""):
     skill_names = ", ".join(skill["name"] for skill in shared["skills"]) or "none"
     comments = db.many("SELECT message FROM events WHERE task_id=? AND kind='comment' ORDER BY id", (task_id,))
     latest = "\n".join(json.loads(row["message"])["text"] for row in comments)
+    if row["provider"] == "agy":
+        import antigravity
+        parsed_slash = antigravity.split_leading_slash_command(base)
+        if parsed_slash:
+            if parsed_slash[0] in antigravity.CONTROL_ONLY_SLASH_COMMANDS:
+                return base.strip()
+            meta = (f"Task ID: {task_id}\n"
+                    f"Later user updates:\n{latest or '(none)'}\n\nShared AGENTS.md rules: {rule_paths}\n"
+                    f"Shared project skills: {skill_names}\n{extra}\n"
+                    "Before acting, inspect the actual state and avoid repeating completed external operations. "
+                    "Record what was verified and what remains unfinished in your final answer."
+                    + instruction(row)
+                    + desktop_instruction(row)
+                    + (" Do not modify files or perform external write operations." if row["plan_only"] and row['codex_mode'] == 'direct' else ""))
+            return antigravity.prepend_context_preserving_slash(base, meta)
     return (f"Task ID: {task_id}\nOriginal request:\n{base}\n\n"
             f"Later user updates:\n{latest or '(none)'}\n\nShared AGENTS.md rules: {rule_paths}\n"
             f"Shared project skills: {skill_names}\n{extra}\n"

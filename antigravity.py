@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import queue
+import re
 import secrets
 import subprocess
 import sys
@@ -11,6 +12,48 @@ import threading
 import time
 
 import db
+
+LEADING_SLASH_COMMAND_RE = re.compile(r"^/([A-Za-z][A-Za-z0-9_-]*)(?=\s|$)")
+CONTROL_ONLY_SLASH_COMMANDS = frozenset({"usage", "compact"})
+
+
+def split_leading_slash_command(text: str) -> tuple[str, str, str] | None:
+    """Split a leading Antigravity slash command while ignoring URLs and file paths.
+
+    Returns (command_name_lower, raw_token, remainder_stripped) or None.
+    """
+    if not isinstance(text, str):
+        return None
+    match = LEADING_SLASH_COMMAND_RE.match(text)
+    if not match:
+        return None
+    return match.group(1).lower(), match.group(0), text[match.end():].strip()
+
+
+def is_control_slash_command(text: str) -> bool:
+    parsed = split_leading_slash_command(text)
+    return bool(parsed and parsed[0] in CONTROL_ONLY_SLASH_COMMANDS)
+
+
+def prepend_context_preserving_slash(prompt: str, context: str | list[str]) -> str:
+    """Insert context blocks without pushing a leading /command off index 0.
+
+    Control-only commands (/usage, /compact) are returned untouched.
+    """
+    blocks = [context] if isinstance(context, str) else list(context)
+    clean_blocks = [b.strip() for b in blocks if b and b.strip()]
+    if not clean_blocks:
+        return prompt
+    parsed = split_leading_slash_command(prompt)
+    if not parsed:
+        return "\n\n".join([*clean_blocks, prompt])
+    if parsed[0] in CONTROL_ONLY_SLASH_COMMANDS:
+        return prompt.strip()
+    head, sep, tail = prompt.partition("\n\n")
+    parts = [head.strip(), *clean_blocks]
+    if sep and tail.strip():
+        parts.append(tail.strip())
+    return "\n\n".join(parts)
 
 
 class LocalACPBackend:
@@ -212,6 +255,8 @@ class Client:
         self.last_heartbeat = 0
         self.pending = {}
         self.events = queue.Queue()
+        self._deferred_events = []
+        self.available_commands = None
         from cli_paths import resolve
         argv = resolve(['agy', 'acp'] + (['--sandbox'] if plan_only else ['--dangerously-skip-permissions']))
         popen_kwargs = dict(cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -275,10 +320,18 @@ class Client:
                 del self.pending[key]
 
     def update(self, params):
-        if not self.record or params.get('sessionId') != self.session:
-            return
         update = params.get('update') or {}
         kind = update.get('sessionUpdate')
+        if kind == 'available_commands_update':
+            if not self.session or params.get('sessionId') == self.session:
+                commands = {}
+                for item in update.get('availableCommands') or []:
+                    if isinstance(item, dict) and isinstance(item.get('name'), str) and item['name'].strip():
+                        commands.setdefault(item['name'].strip().lower(), item)
+                self.available_commands = commands
+            return
+        if not self.record or params.get('sessionId') != self.session:
+            return
         if kind == 'agent_message_chunk' and update.get('content', {}).get('type') == 'text':
             self.output += update['content'].get('text', '')
             self.backend.runtime(output=self.output)
@@ -288,6 +341,55 @@ class Client:
             self.backend.event('acp_' + kind, json.dumps(update, ensure_ascii=False)[:40000])
         # Raw thought chunks are neither retained nor displayed.
 
+    def _next_event(self, timeout=0.2):
+        if self._deferred_events:
+            return self._deferred_events.pop(0)
+        return self.events.get(timeout=timeout)
+
+    def wait_for_available_commands(self, timeout=2.0):
+        if self.available_commands is not None:
+            return self.available_commands
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            self.check()
+            remaining = max(0.01, min(0.1, deadline - time.monotonic()))
+            try:
+                message = self.events.get(timeout=remaining)
+            except queue.Empty:
+                continue
+            if message is None:
+                raise RuntimeError('Antigravity ACP disconnected; delivery may be uncertain')
+            if message.get('method') == 'session/update':
+                self.update(message.get('params') or {})
+                if self.available_commands is not None:
+                    return self.available_commands
+            else:
+                self._deferred_events.append(message)
+        return self.available_commands
+
+    def validate_slash_command(self, text, timeout=2.0):
+        parsed = split_leading_slash_command(text)
+        if not parsed:
+            return None
+        cmd_name = parsed[0]
+        commands = self.wait_for_available_commands(timeout=timeout)
+        if commands is None:
+            self.backend.event('acp_slash_command', json.dumps({
+                'command': '/' + cmd_name, 'supported': False, 'reason': 'missing_available_commands_update',
+            }, ensure_ascii=False))
+            raise RuntimeError(f'Antigravity ACP 未回傳 available_commands_update，無法確認斜槓指令 /{cmd_name} 是否受支援')
+        if cmd_name not in commands:
+            self.backend.event('acp_slash_command', json.dumps({
+                'command': '/' + cmd_name, 'supported': False, 'available_count': len(commands),
+            }, ensure_ascii=False))
+            raise RuntimeError(f'Antigravity ACP 不支援斜槓指令 /{cmd_name}（不在 available_commands_update 清單中，共 {len(commands)} 項可用指令）')
+        info = commands[cmd_name]
+        self.backend.event('acp_slash_command', json.dumps({
+            'command': '/' + cmd_name, 'supported': True, 'available_count': len(commands),
+            'description': info.get('description', ''),
+        }, ensure_ascii=False))
+        return parsed
+
     def call(self, method, params, timeout=60):
         self.sequence += 1
         request_id = self.sequence
@@ -296,7 +398,7 @@ class Client:
         while not deadline or time.monotonic() < deadline:
             self.check()
             try:
-                message = self.events.get(timeout=.2)
+                message = self._next_event(timeout=.2)
             except queue.Empty:
                 continue
             if message is None:
@@ -398,8 +500,12 @@ def run(task_id, prompt, cwd, thread_id, settings, backend=None):
             if not any(o['id'] == key and o.get('currentValue') == value for o in options):
                 raise RuntimeError('Antigravity did not confirm setting: ' + key)
         client.backend.event('acp_settings', json.dumps({'session': client.session, 'verified': requested}, ensure_ascii=False))
+        parsed_slash = client.validate_slash_command(prompt)
         client.record = True
-        text = prompt + PROGRESS_INSTRUCTION
+        if parsed_slash and parsed_slash[0] in CONTROL_ONLY_SLASH_COMMANDS:
+            text = prompt.strip()
+        else:
+            text = prompt + PROGRESS_INSTRUCTION
         while True:
             result = client.call('session/prompt', {'sessionId': client.session, 'prompt': [{'type': 'text', 'text': text}]}, timeout=None)
             if result.get('stopReason') != 'end_turn':
@@ -411,6 +517,7 @@ def run(task_id, prompt, cwd, thread_id, settings, backend=None):
                 client.backend.runtime(output=client.output)
                 return client.output, client.session
             text = '\n\n'.join(row['text'] for row in pending)
+            client.validate_slash_command(text)
             client.output += '\n\n'
     finally:
         client.close()

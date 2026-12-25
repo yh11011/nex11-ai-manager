@@ -332,12 +332,12 @@ class PlansAcpMcpPwaTest(unittest.TestCase):
             r = self.client.get(f"/ai/assets/{asset}")
             self.assertEqual(r.status_code, 200, asset)
 
-        # Verify universal MCP tool count (12) and cross-vendor Origin acceptance
+        # Verify universal MCP tool count (13) and cross-vendor Origin acceptance
         import mcp_app
         self.assertIn("https://claude.ai", mcp_app.ALLOWED_ORIGINS)
         self.assertIn("https://gemini.google.com", mcp_app.ALLOWED_ORIGINS)
         self.assertIn("https://chatgpt.com", mcp_app.ALLOWED_ORIGINS)
-        self.assertEqual(len(mcp_app.TOOLS) + 2, 12)
+        self.assertEqual(len(mcp_app.TOOLS) + 2, 13)
 
 
 if __name__ == "__main__":

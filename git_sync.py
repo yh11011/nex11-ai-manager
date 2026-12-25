@@ -100,7 +100,18 @@ def inspect_repo(cwd: str | Path) -> dict | None:
     if probe.returncode != 0 or probe.stdout.strip().lower() != "true":
         return None
     top = _run_git(path, ["rev-parse", "--show-toplevel"])
-    root_path = Path(top.stdout.strip()).resolve() if top.returncode == 0 and top.stdout.strip() else path.resolve()
+    resolved_path = path.resolve()
+    root_path = Path(top.stdout.strip()).resolve() if top.returncode == 0 and top.stdout.strip() else resolved_path
+
+    head_proc = _run_git(root_path, ["rev-parse", "HEAD"])
+    head_sha = head_proc.stdout.strip() if head_proc.returncode == 0 else ""
+
+    # Ignore degenerate ancestor repos (e.g. ~/.git, /) or unborn ancestor repos
+    # so non-Git subdirectories are not misclassified as Git repositories.
+    if root_path != resolved_path and (
+        root_path in (Path.home().resolve(), Path("/").resolve()) or not head_sha
+    ):
+        return None
 
     remote_proc = _run_git(root_path, ["config", "--get", "remote.origin.url"])
     remote_url = remote_proc.stdout.strip() if remote_proc.returncode == 0 else ""
@@ -108,9 +119,6 @@ def inspect_repo(cwd: str | Path) -> dict | None:
 
     branch_proc = _run_git(root_path, ["rev-parse", "--abbrev-ref", "HEAD"])
     branch = branch_proc.stdout.strip() if branch_proc.returncode == 0 else ""
-
-    head_proc = _run_git(root_path, ["rev-parse", "HEAD"])
-    head_sha = head_proc.stdout.strip() if head_proc.returncode == 0 else ""
 
     status_proc = _run_git(root_path, ["status", "--porcelain"])
     dirty_lines = [line for line in status_proc.stdout.splitlines() if line.strip()] if status_proc.returncode == 0 else []

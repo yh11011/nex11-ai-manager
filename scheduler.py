@@ -45,6 +45,22 @@ def unit_active(task_id):
     return any(state in {"active", "activating"} for state in result.stdout.splitlines())
 
 
+def _pid_alive(pid):
+    if not pid:
+        return False
+    try:
+        os.kill(int(pid), 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
+def lock_grace_seconds():
+    return max(0, int(os.environ.get("AI_MANAGER_LOCK_GRACE_SECONDS", "120")))
+
+
 def reconcile():
     for task in db.stale():
         if db.one("SELECT task_id FROM conversations WHERE task_id=?", (task["id"],)):
@@ -71,21 +87,56 @@ def reconcile():
         except ValueError:
             pass
 
-    for lock in db.many("SELECT l.task_id FROM workspace_locks l JOIN tasks t ON t.id=l.task_id "
+    # Reclaim orphan locks whose task record no longer exists.
+    for orphan in db.many("SELECT l.task_id FROM workspace_locks l WHERE NOT EXISTS (SELECT 1 FROM tasks t WHERE t.id=l.task_id)"):
+        conversations.release(orphan["task_id"])
+
+    # Reclaim stale non-conversation locks whose task is no longer running.
+    for lock in db.many("SELECT l.task_id,l.cwd FROM workspace_locks l JOIN tasks t ON t.id=l.task_id "
                         "WHERE t.status!='running' AND NOT EXISTS (SELECT 1 FROM conversations c WHERE c.task_id=t.id)"):
         membership = db.workbench_for_task(lock['task_id'])
         if membership and membership['terminal_task_id'] == lock['task_id']:
             continue
         if membership:
             task = db.one('SELECT ai_pid FROM tasks WHERE id=?', (lock['task_id'],))
-            if task and task['ai_pid']:
-                try:
-                    os.kill(task['ai_pid'], 0)
-                    continue  # An unverified survivor must not overlap a retry.
-                except ProcessLookupError:
-                    pass
+            if task and _pid_alive(task['ai_pid']):
+                continue  # An unverified survivor must not overlap a retry.
         if not unit_active(lock["task_id"]) and not terminals.running(lock["task_id"]):
             conversations.release(lock["task_id"])
+            db.event(lock["task_id"], "lock_reclaimed", f"自動回收非執行中任務的工作目錄鎖：{lock['cwd']}")
+
+    # Reclaim zombie conversation locks when the task is no longer running and no live runtime exists.
+    # Never reclaim locks held for finalize_failed/finalizing recovery.
+    ts = db.now()
+    grace = lock_grace_seconds()
+    for lock in db.many(
+        "SELECT l.task_id,l.cwd,l.acquired_at,t.status,t.ai_pid,t.updated_at,"
+        "c.state AS conv_state,c.runtime_state "
+        "FROM workspace_locks l "
+        "JOIN tasks t ON t.id=l.task_id "
+        "JOIN conversations c ON c.task_id=t.id "
+        "WHERE t.status!='running'"
+    ):
+        task_id = lock["task_id"]
+        if lock["runtime_state"] in {"finalizing", "finalize_failed"}:
+            continue
+        if lock["status"] not in {"delivered", "canceled", "failed", "paused"} and lock["conv_state"] != "closed":
+            continue
+        needs_grace = lock["conv_state"] != "closed" and lock["status"] in {"paused", "failed"}
+        if needs_grace:
+            last_activity = max(int(lock["acquired_at"] or 0), int(lock["updated_at"] or 0))
+            if (ts - last_activity) < grace:
+                continue
+        if _pid_alive(lock["ai_pid"]):
+            continue
+        if conversations.active(task_id, "controller") or conversations.active(task_id, "terminal") or terminals.running(task_id):
+            continue
+        conversations.release(task_id)
+        db.event(
+            task_id,
+            "lock_reclaimed",
+            f"自動回收過期對話工作目錄鎖（狀態：{lock['status']}/{lock['conv_state']}，目錄：{lock['cwd']}）",
+        )
 
 
 def launch(task):
@@ -129,17 +180,28 @@ def tick():
     for _ in range(db.max_concurrency()):
         task = None
         if not db.available_slots():
-            # Persist why due jobs are waiting without creating needless worktrees.
+            # Persist why due jobs are waiting without overwriting specific lock conflict reasons.
             with db.connect() as conn:
-                conn.execute("UPDATE tasks SET queue_reason=? WHERE machine='vps' AND status='queued'", (f"並行上限 {db.max_concurrency()} 已滿",))
+                conn.execute(
+                    "UPDATE tasks SET queue_reason=? WHERE machine='vps' AND status='queued' "
+                    "AND (queue_reason IS NULL OR queue_reason='')",
+                    (f"並行上限 {db.max_concurrency()} 已滿",),
+                )
             break
-        for candidate in db.many("SELECT id FROM tasks WHERE machine='vps' AND (status='queued' OR (status IN ('waiting_quota','upload_pending') AND resume_at<=?)) AND NOT EXISTS (SELECT 1 FROM conversations c WHERE c.task_id=tasks.id) ORDER BY created_at,id", (db.now(),)):
+        candidates = db.many(
+            "SELECT id FROM tasks WHERE machine='vps' AND (status='queued' OR (status IN ('waiting_quota','upload_pending') AND resume_at<=?)) "
+            "AND NOT EXISTS (SELECT 1 FROM conversations c WHERE c.task_id=tasks.id) ORDER BY created_at,rowid",
+            (db.now(),),
+        )
+        for candidate in candidates:
+            cid = candidate["id"]
             try:
-                workspaces.prepare(candidate["id"])
+                workspaces.prepare(cid)
             except Exception as exc:
                 with db.connect() as conn:
-                    conn.execute("UPDATE tasks SET queue_reason=? WHERE id=?", (str(exc)[-1500:], candidate["id"]))
-            task = db.claim("vps", "pending")
+                    conn.execute("UPDATE tasks SET queue_reason=? WHERE id=?", (str(exc)[-1500:], cid))
+                continue
+            task = db.claim("vps", "pending", task_id=cid, preserve_queue_reason=True)
             if task:
                 break
         if not task:

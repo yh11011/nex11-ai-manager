@@ -14,22 +14,46 @@ def git(cwd, *args):
 
 def prepare(task_id):
     task = db.one("SELECT * FROM tasks WHERE id=?", (task_id,))
-    if task["machine"] != "vps" or task["execution_cwd"] or task["attempts"] or task["thread_codex"] or task["thread_agy"]:
+    if not task or task["machine"] != "vps" or task["plan_only"] or task["execution_cwd"] or task["attempts"] or task["thread_codex"] or task["thread_agy"]:
         return
-    conflicts = db.many("SELECT cwd FROM workspace_locks WHERE task_id!=? UNION SELECT COALESCE(execution_cwd,cwd) AS cwd FROM tasks WHERE machine='vps' AND status='running' AND id!=?", (task_id, task_id))
-    if not any(db.overlap(db.workspace_path(task["cwd"]), db.workspace_path(other["cwd"])) for other in conflicts):
+    target_ws = db.workspace_path(task["cwd"])
+    conflicts = db.many(
+        "SELECT task_id, cwd FROM workspace_locks WHERE task_id!=? AND COALESCE(lock_mode,'write')!='read' "
+        "UNION "
+        "SELECT id AS task_id, COALESCE(execution_cwd,cwd) AS cwd FROM tasks "
+        "WHERE machine='vps' AND status='running' AND id!=? AND plan_only=0 "
+        "AND NOT EXISTS (SELECT 1 FROM conversations c WHERE c.task_id=tasks.id)",
+        (task_id, task_id),
+    )
+    blockers = list(dict.fromkeys(
+        other["task_id"] for other in conflicts
+        if db.workspace_conflicts(target_ws, db.workspace_path(other["cwd"]))
+    ))
+    if not blockers:
         return
+    blocker_str = "、".join(blockers[:3]) + (f" 等 {len(blockers)} 筆" if len(blockers) > 3 else "")
     if db.workbench_for_task(task_id):
         # Sequential handoffs must inspect the exact files produced by the prior
         # stage, including uncommitted changes. Wait instead of branching from HEAD.
         with db.connect() as conn:
-            conn.execute("UPDATE tasks SET queue_reason=? WHERE id=?", ('等待工作目錄鎖；保留接力成果', task_id))
+            conn.execute("UPDATE tasks SET queue_reason=? WHERE id=?", (f"等待工作目錄鎖（佔用任務：{blocker_str}）；保留接力成果", task_id))
+        return
+    root_str, repo_state = db.workspace_root_and_state(task["cwd"])
+    if repo_state == "none":
+        reason = f"無法隔離非 Git 目錄（佔用任務：{blocker_str}）；保留目錄鎖"
+        with db.connect() as conn:
+            conn.execute("UPDATE tasks SET queue_reason=? WHERE id=?", (reason, task_id))
+        return
+    if repo_state == "unborn":
+        reason = f"Git 倉庫尚無初始 commit，無法建立 worktree 隔離（佔用任務：{blocker_str}）；等待釋放"
+        with db.connect() as conn:
+            conn.execute("UPDATE tasks SET queue_reason=? WHERE id=?", (reason, task_id))
         return
     try:
-        root = Path(git(task["cwd"], "rev-parse", "--show-toplevel")).resolve()
+        root = Path(root_str).resolve()
         relative = Path(task["cwd"]).resolve().relative_to(root)
-    except (RuntimeError, ValueError):
-        reason = "無法隔離非 Git 目錄；保留目錄鎖"
+    except ValueError:
+        reason = f"無法計算 Git 子目錄相對路徑（佔用任務：{blocker_str}）；保留目錄鎖"
         with db.connect() as conn:
             conn.execute("UPDATE tasks SET queue_reason=? WHERE id=?", (reason, task_id))
         return

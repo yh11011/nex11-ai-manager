@@ -128,7 +128,8 @@ def _perform_inner(task):
     if task.get("provider") == "agy" and task.get("plan_id"):
         sync_branch = (task.get("sync_branch") or "").strip()
         effective_prompt = task["prompt"]
-        if sync_branch:
+        is_control_slash = antigravity.is_control_slash_command(effective_prompt)
+        if sync_branch and not is_control_slash:
             pre = git_sync.prepare_sync_state(cwd, sync_branch, task["plan_id"])
             api("POST", f"/ai/api/agent/tasks/{task_id}/sync", {
                 "sync_head_before": pre.get("head_sha"),
@@ -136,7 +137,9 @@ def _perform_inner(task):
             })
             event(task_id, "git_sync", f"前置同步：{pre.get('status')}（分支 {sync_branch}）")
             if pre.get("needs_ai_merge"):
-                effective_prompt = git_sync.build_pre_merge_prompt(pre) + "\n\n" + effective_prompt
+                effective_prompt = antigravity.prepend_context_preserving_slash(
+                    effective_prompt, git_sync.build_pre_merge_prompt(pre)
+                )
         settings = {
             "agy_model": task.get("agy_model"),
             "agy_effort": task.get("agy_effort"),
@@ -146,7 +149,7 @@ def _perform_inner(task):
         output, session_id = antigravity.run(task_id, effective_prompt, cwd, task.get("thread_agy"), settings, backend=backend)
         if session_id:
             progress(task_id, thread_agy=session_id)
-        if sync_branch and not settings["plan_only"]:
+        if sync_branch and not settings["plan_only"] and not is_control_slash:
             label = f"ai-sync: [{task.get('plan_title') or task['plan_id']}] step {task.get('step_seq') or ''} {task.get('step_title') or ''}".strip()
             post = git_sync.commit_and_push_sync(cwd, sync_branch, label)
             api("POST", f"/ai/api/agent/tasks/{task_id}/sync", {

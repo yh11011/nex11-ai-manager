@@ -282,7 +282,7 @@ class McpTests(unittest.TestCase):
         self.assertEqual(initialized.status_code, 200)
         tools = self.rpc(token, "tools/list").json()["result"]["tools"]
         by_name = {tool["name"]: tool for tool in tools}
-        self.assertEqual(len(tools), 12)
+        self.assertEqual(len(tools), 13)
         self.assertTrue(by_name["list_plans"]["annotations"]["readOnlyHint"])
         self.assertTrue(by_name["create_plan"]["annotations"]["destructiveHint"])
         self.assertEqual(by_name["create_plan"]["_meta"]["securitySchemes"][0]["scopes"], ["ai.read", "ai.write"])
@@ -363,7 +363,7 @@ class McpTests(unittest.TestCase):
                 result = website.post("/ai/mcp", headers=hdrs,
                     json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
                 self.assertEqual(result.status_code, 200, origin)
-                self.assertEqual(len(result.json()["result"]["tools"]), 12)
+                self.assertEqual(len(result.json()["result"]["tools"]), 13)
 
     def test_plan_queries_validation_and_lifecycle(self):
         db.save_model_capabilities("vps", "agy", [

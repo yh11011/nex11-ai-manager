@@ -124,3 +124,133 @@ class SlashCommandTests(unittest.TestCase):
         self.assertEqual(len(db.many('SELECT * FROM tasks')), count)
         db.init()
         self.assertEqual(chat.row(self.task['id'])['controller_protocol'], 3)
+
+    def test_agy_create_task_allows_native_slash_commands_and_preserves_prompt(self):
+        for prompt in (
+            '/goal 完成重構並通過測試',
+            '/plan 盤點現有架構',
+            '/boost 多代理調查',
+            '/compact',
+            '/usage',
+            '/tmp/repo 檢查檔案',
+        ):
+            task = db.create_task('AGY Slash', prompt, 'vps', 'agy', self.tmp.name, backup=False)
+            self.assertEqual(task['prompt'], prompt)
+            self.assertEqual(task['codex_mode'], 'direct')
+
+    def test_agy_slash_helpers_and_wrappers_preserve_index_zero(self):
+        import antigravity
+        import antigravity_hub
+        import plans
+        import runner
+
+        self.assertEqual(antigravity.split_leading_slash_command('/goal 完成測試'), ('goal', '/goal', '完成測試'))
+        self.assertEqual(antigravity.split_leading_slash_command('/compact'), ('compact', '/compact', ''))
+        self.assertEqual(antigravity.split_leading_slash_command('/not-a-real-cmd'), ('not-a-real-cmd', '/not-a-real-cmd', ''))
+        for non_cmd in ('/tmp/repo', '檢查 /tmp/repo', 'https://example.com/', '// comment', ' /goal literal'):
+            self.assertIsNone(antigravity.split_leading_slash_command(non_cmd), non_cmd)
+
+        # plans.build_step_prompt
+        plan = {'title': '測試計畫', 'goal': '驗證前導斜槓', 'sync_branch': 'ai-sync/test', 'repo_key': 'o/r'}
+        step_goal = {'seq': 1, 'title': '目標', 'instruction': '/goal 實作並測試', 'mode': 'execute', 'model': 'm'}
+        built = plans.build_step_prompt(plan, step_goal, [], 2)
+        self.assertTrue(built.startswith('/goal 實作並測試\n\n# 計畫：測試計畫'))
+        self.assertEqual(built.count('/goal 實作並測試'), 1)
+
+        step_usage = {'seq': 1, 'title': '用量', 'instruction': '/usage', 'mode': 'plan', 'model': 'm'}
+        self.assertEqual(plans.build_step_prompt(plan, step_usage, [], 1), '/usage')
+
+        # runner.task_prompt
+        task_goal = db.create_task('Goal', built, 'vps', 'agy', self.tmp.name, backup=False)
+        tp_goal = runner.task_prompt(task_goal['id'], built)
+        self.assertTrue(tp_goal.startswith('/goal 實作並測試\n\nTask ID: '))
+        self.assertIn('# 計畫：測試計畫', tp_goal)
+
+        task_usage = db.create_task('Usage', '/usage', 'vps', 'agy', self.tmp.name, backup=False)
+        self.assertEqual(runner.task_prompt(task_usage['id'], '/usage'), '/usage')
+
+        # antigravity_hub._build_hub_prompt
+        hub_goal = antigravity_hub._build_hub_prompt('/goal 修補問題', self.tmp.name, runner.PROGRESS_INSTRUCTION, plan_only=True)
+        self.assertTrue(hub_goal.startswith('/goal 修補問題\n\n【嚴格唯讀規劃模式】'))
+        self.assertEqual(antigravity_hub._build_hub_prompt('/compact', self.tmp.name, runner.PROGRESS_INSTRUCTION), '/compact')
+
+        # prepend_context_preserving_slash keeps multi-line slash command intact at index 0
+        ml = antigravity.prepend_context_preserving_slash('/goal line1\nline2', '## Pre-merge')
+        self.assertTrue(ml.startswith('/goal line1\nline2\n\n## Pre-merge'))
+
+    def test_agy_acp_validates_available_commands_update_fail_closed(self):
+        import json
+        import antigravity
+
+        fake_acp = Path(self.tmp.name) / 'fake_acp_cmds.py'
+        fake_acp.write_text(
+            '#!/usr/bin/env python3\n'
+            'import json, sys, time\n'
+            'def send(obj):\n'
+            '    sys.stdout.write(json.dumps({"jsonrpc": "2.0", **obj}) + "\\n")\n'
+            '    sys.stdout.flush()\n'
+            'for line in sys.stdin:\n'
+            '    msg = json.loads(line)\n'
+            '    mid, method = msg.get("id"), msg.get("method")\n'
+            '    if method == "initialize":\n'
+            '        send({"id": mid, "result": {"protocolVersion": 1, "agentCapabilities": {"loadSession": True}}})\n'
+            '    elif method in ("session/new", "session/load"):\n'
+            '        sid = msg.get("params", {}).get("sessionId") or "acp-cmd-1"\n'
+            '        send({"id": mid, "result": {"sessionId": sid, "configOptions": [\n'
+            '            {"id": "mode", "currentValue": "default", "options": [{"value": "default"}, {"value": "plan"}]}\n'
+            '        ]}})\n'
+            '        if "OMIT_COMMANDS" not in sys.argv:\n'
+            '            time.sleep(0.03)\n'
+            '            send({"method": "session/update", "params": {"sessionId": sid, "update": {\n'
+            '                "sessionUpdate": "available_commands_update",\n'
+            '                "availableCommands": [\n'
+            '                    {"name": "goal", "description": "Run until done."},\n'
+            '                    {"name": "goal", "description": "Duplicate entry."},\n'
+            '                    {"name": "usage", "description": "Show usage."}\n'
+            '                ]\n'
+            '            }}})\n'
+            '    elif method == "session/set_config_option":\n'
+            '        val = msg["params"]["value"]\n'
+            '        send({"id": mid, "result": {"configOptions": [\n'
+            '            {"id": "mode", "currentValue": val, "options": [{"value": "default"}, {"value": "plan"}]}\n'
+            '        ]}})\n'
+            '    elif method == "session/prompt":\n'
+            '        sid = msg["params"]["sessionId"]\n'
+            '        txt = msg["params"]["prompt"][0]["text"]\n'
+            '        send({"method": "session/update", "params": {"sessionId": sid, "update": {\n'
+            '            "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": json.dumps({"text": txt})}\n'
+            '        }}})\n'
+            '        send({"id": mid, "result": {"stopReason": "end_turn"}})\n',
+            encoding='utf-8',
+        )
+        fake_acp.chmod(0o755)
+
+        def run_with_prompt(prompt, extra_args=()):
+            t = db.create_task('ACP cmd', prompt, 'vps', 'agy', self.tmp.name, backup=False)
+            db.update(t['id'], t['version'], status='running', lease_owner=f"runner:{t['id']}", lease_until=db.now() + 60)
+            with mock.patch('cli_paths.resolve', side_effect=lambda cmd: [str(fake_acp), *extra_args, *cmd[1:]]):
+                return t['id'], antigravity.run(t['id'], prompt, self.tmp.name, None, {'plan_only': 0})
+
+        # Supported /goal stays at index 0 and receives PROGRESS_INSTRUCTION
+        tid, (out, sid) = run_with_prompt('/goal 寫測試')
+        self.assertEqual(sid, 'acp-cmd-1')
+        sent = json.loads(out)['text']
+        self.assertTrue(sent.startswith('/goal 寫測試'))
+        self.assertIn('[進度:計畫]', sent)
+        cmd_ev = db.one("SELECT message FROM events WHERE task_id=? AND kind='acp_slash_command'", (tid,))
+        self.assertTrue(json.loads(cmd_ev['message'])['supported'])
+        self.assertEqual(json.loads(cmd_ev['message'])['available_count'], 2)
+
+        # Control-only /usage omits PROGRESS_INSTRUCTION
+        _, (out_usage, _) = run_with_prompt('/usage')
+        self.assertEqual(json.loads(out_usage)['text'], '/usage')
+
+        # Unknown command fails closed
+        with self.assertRaises(RuntimeError) as ctx:
+            run_with_prompt('/not-a-real-cmd')
+        self.assertIn('/not-a-real-cmd', str(ctx.exception))
+
+        # Missing available_commands_update fails closed for slash commands
+        with self.assertRaises(RuntimeError) as ctx:
+            run_with_prompt('/goal 測試', extra_args=('OMIT_COMMANDS',))
+        self.assertIn('available_commands_update', str(ctx.exception))

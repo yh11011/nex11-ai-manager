@@ -297,6 +297,13 @@ def get_step_output(plan_id: str, step_id: str, event_limit: int = 200) -> dict 
 
 
 def build_step_prompt(plan: dict, step: dict, prior_steps: list[dict], total_steps: int) -> str:
+    import antigravity
+
+    instruction_text = (step.get("instruction") or "").strip()
+    parsed_slash = antigravity.split_leading_slash_command(instruction_text)
+    if parsed_slash and parsed_slash[0] in antigravity.CONTROL_ONLY_SLASH_COMMANDS:
+        return instruction_text
+
     sections = [
         f"# 計畫：{plan['title']}",
         f"## 總目標\n{plan['goal']}",
@@ -323,13 +330,18 @@ def build_step_prompt(plan: dict, step: dict, prior_steps: list[dict], total_ste
                 break
         sections.append("## 前序步驟交接成果\n" + "\n\n".join(handoff_parts))
     mode_note = "（本步驟為唯讀規劃／分析模式，禁止修改檔案）" if step["mode"] == "plan" else ""
+    handoff_req = (
+        "## 交接要求\n完成本步驟後，請在結尾簡明列出：1) 完成的具體變更或結論 2) 驗證結果 3) 下一步需要注意的事項。"
+    )
+    if parsed_slash:
+        sections.append(f"## 目前執行步驟（第 {step['seq']} / {total_steps} 步）：{step['title']} {mode_note}".rstrip())
+        sections.append(handoff_req)
+        return "\n\n".join([instruction_text, *sections])
     sections.append(
         f"## 目前執行步驟（第 {step['seq']} / {total_steps} 步）：{step['title']} {mode_note}\n"
         f"{step['instruction']}"
     )
-    sections.append(
-        "## 交接要求\n完成本步驟後，請在結尾簡明列出：1) 完成的具體變更或結論 2) 驗證結果 3) 下一步需要注意的事項。"
-    )
+    sections.append(handoff_req)
     return "\n\n".join(sections)
 
 
@@ -704,6 +716,8 @@ def cancel_plan(plan_id: str) -> dict:
                 if task.get("ai_pid"):
                     from runner import stop_ai
                     stop_ai(task["ai_pid"])
+                with db.connect() as conn:
+                    conn.execute("DELETE FROM workspace_locks WHERE task_id=?", (task["id"],))
     with db.connect() as conn:
         conn.execute(
             "UPDATE plan_steps SET status='canceled',finished_at=COALESCE(finished_at,?) "
