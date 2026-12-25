@@ -25,6 +25,8 @@ class AiManagerApi(val sessionStore: AuthSessionStore) {
 
     val streamClient: OkHttpClient = httpClient.newBuilder()
         .readTimeout(0, TimeUnit.MILLISECONDS)
+        .followRedirects(false)
+        .followSslRedirects(false)
         .retryOnConnectionFailure(true)
         .build()
 
@@ -81,8 +83,18 @@ class AiManagerApi(val sessionStore: AuthSessionStore) {
         return json.optString("username", username.trim())
     }
 
+    suspend fun mobileAttention(offset: Int = 0): JSONObject = JSONObject(requestJson("GET", "/mobile/attention?offset=$offset"))
+    suspend fun answerWorkbench(taskId: String, requestId: String, result: JSONObject) {
+        requestJson("POST", "/tasks/$taskId/workbench-requests/$requestId/answer", JSONObject().put("result", result))
+    }
+    suspend fun answerReceipt(taskId: String, requestId: String): JSONObject =
+        JSONObject(requestJson("GET", "/mobile/tasks/$taskId/answers/$requestId"))
+    suspend fun testPush() { requestJson("POST", "/mobile/push/test") }
+    suspend fun pushStatus(): JSONObject = JSONObject(requestJson("GET", "/mobile/push/status"))
+
     suspend fun registerPush(token: String) {
-        requestJson("POST", "/mobile/push", JSONObject().put("token", token))
+        val response = JSONObject(requestJson("POST", "/mobile/push", JSONObject().put("token", token).put("installation_id", sessionStore.installationId())))
+        sessionStore.setPushSubscription(response.getString("subscription_id"))
     }
 
     suspend fun logout() {
@@ -245,9 +257,11 @@ class AiManagerApi(val sessionStore: AuthSessionStore) {
     suspend fun answerConversationRequest(
         taskId: String,
         requestId: String,
-        resultObj: JSONObject
+        resultObj: JSONObject,
+        expectedVersion: String? = null
     ): ConversationRequestItem {
         val body = JSONObject().put("result", resultObj)
+        if (expectedVersion != null) body.put("expected_version", expectedVersion)
         val raw = requestJson("POST", "/tasks/$taskId/conversation/requests/$requestId/answer", body)
         return ConversationRequestItem.fromJson(JSONObject(raw))
     }

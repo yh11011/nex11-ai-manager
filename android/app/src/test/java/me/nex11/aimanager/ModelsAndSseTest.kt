@@ -17,6 +17,22 @@ import org.junit.Test
 class ModelsAndSseTest {
 
     @Test
+    fun offlineAnswersNeverReplayPermissionsSecretsOrChangedRequests() {
+        val params = JSONObject().put("questions", JSONArray().put(JSONObject().put("id", "q").put("question", "Choose")))
+        val request = me.nex11.aimanager.data.ConversationRequestItem("r", "turn", null,
+            "item/tool/requestUserInput", "pending", params, null, 1L, null, "version-1")
+        val policy = me.nex11.aimanager.data.AnswerDeliveryPolicy
+        assertTrue(policy.canReplay(request, "version-1", params.toString()))
+        assertTrue(policy.canReplay(request.copy(state = "resolved"), "version-1", params.toString()))
+        assertFalse(policy.canReplay(request.copy(state = "expired"), "version-1", params.toString()))
+        assertFalse(policy.canReplay(request.copy(state = "uncertain"), "version-1", params.toString()))
+        assertFalse(policy.canReplay(request, "version-2", params.toString()))
+        assertFalse(policy.canReplay(request.copy(method = "item/permissions/requestApproval"), "version-1", params.toString()))
+        params.getJSONArray("questions").getJSONObject(0).put("isSecret", true)
+        assertFalse(policy.canReplay(request, "version-1", params.toString()))
+    }
+
+    @Test
     fun normalizeServerUrlAndOrigin() {
         assertEquals("https://nex11.me", AuthSessionStore.normalizeServerUrl("https://nex11.me/ai/"))
         assertEquals("https://nex11.me", AuthSessionStore.normalizeServerUrl("nex11.me"))

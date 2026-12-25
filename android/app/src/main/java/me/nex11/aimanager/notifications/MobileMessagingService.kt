@@ -24,11 +24,12 @@ class MobileMessagingService : FirebaseMessagingService() {
     }
 
     override fun onMessageReceived(message: RemoteMessage) {
-        if (AuthSessionStore(this).getSessionCookie().isNullOrBlank()) return
+        val store = AuthSessionStore(this)
+        if (store.getSessionCookie().isNullOrBlank() || store.pushSubscription() == null ||
+            message.data["subscription_id"] != store.pushSubscription()) return
         val taskId = message.data[NotificationHelper.EXTRA_TASK_ID] ?: return
-        NotificationHelper.ensureChannels(this)
-        NotificationHelper.postNotification(this, taskId, NotificationHelper.CHANNEL_QUESTIONS,
-            "AI 任務需要你處理", "點擊查看問題或送達狀態，回答後讓任務接續。")
+        NotificationHelper.notifyEvent(this, AuthSessionStore(this), taskId,
+            message.data["event_id"] ?: taskId)
     }
 }
 

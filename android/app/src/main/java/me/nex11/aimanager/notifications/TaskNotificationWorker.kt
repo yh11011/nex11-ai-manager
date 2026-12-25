@@ -26,7 +26,7 @@ class TaskNotificationWorker(
             val api = AiManagerApi(store)
             PushRegistrationWorker.schedule(applicationContext)
             val tasks = api.listTasks()
-            NotificationHelper.inspectAndNotify(applicationContext, store, tasks, initialSync = false)
+            NotificationHelper.syncAttention(applicationContext, store)
             Result.success()
         } catch (_: Exception) {
             Result.retry()

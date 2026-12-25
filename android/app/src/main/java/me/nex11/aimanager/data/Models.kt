@@ -37,7 +37,8 @@ data class TaskItem(
     val version: Int,
     val createdAt: Long,
     val updatedAt: Long,
-    val finishedAt: Long?
+    val finishedAt: Long?,
+    val workbenchRequests: List<ConversationRequestItem> = emptyList()
 ) {
     val effectiveTitle: String
         get() = displayTitle.ifBlank { title.ifBlank { id } }
@@ -85,7 +86,8 @@ data class TaskItem(
                 version = obj.optInt("version", 1),
                 createdAt = obj.optLong("created_at", 0L),
                 updatedAt = obj.optLong("updated_at", 0L),
-                finishedAt = obj.optLongOrNull("finished_at")
+                finishedAt = obj.optLongOrNull("finished_at"),
+                workbenchRequests = obj.optJSONObject("workbench")?.optJSONArray("requests").toList(ConversationRequestItem::fromJson)
             )
         }
     }
@@ -248,7 +250,8 @@ data class ConversationRequestItem(
     val params: JSONObject,
     val error: String?,
     val createdAt: Long,
-    val answeredAt: Long?
+    val answeredAt: Long?,
+    val version: String? = null
 ) {
     val isPending: Boolean
         get() = state in setOf("pending", "answering", "uncertain")
@@ -296,7 +299,8 @@ data class ConversationRequestItem(
             params = obj.optJSONObject("params") ?: JSONObject(),
             error = obj.optStringOrNull("error"),
             createdAt = obj.optLong("created_at", 0L),
-            answeredAt = obj.optLongOrNull("answered_at")
+            answeredAt = obj.optLongOrNull("answered_at"),
+            version = obj.optStringOrNull("version")
         )
     }
 }

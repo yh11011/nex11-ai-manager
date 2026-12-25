@@ -83,6 +83,8 @@ import me.nex11.aimanager.ui.theme.statusLabel
 @Composable
 fun TaskDetailScreen(
     task: TaskItem?,
+    initialRequestId: String? = null,
+    onNextPending: () -> Unit,
     conversation: ConversationSnapshot?,
     events: List<TaskEvent>,
     desktopJobs: List<DesktopJobItem>,
@@ -103,6 +105,7 @@ fun TaskDetailScreen(
     onSubmitUserInput: (requestId: String, Map<String, List<String>>) -> Unit,
     onSubmitApproval: (requestId: String, decision: String) -> Unit,
     onSubmitMcp: (requestId: String, action: String) -> Unit,
+    onSubmitExternal: (String, org.json.JSONObject, Boolean) -> Unit,
     onDownloadArtifact: (DesktopArtifactItem) -> Unit,
     onShowToast: (String) -> Unit
 ) {
@@ -131,8 +134,8 @@ fun TaskDetailScreen(
     var selectedEffort by remember(task.id, effectiveEffort) { mutableStateOf(effectiveEffort ?: "high") }
     var applyWhen by remember(task.id, defaultApplyWhen) { mutableStateOf(defaultApplyWhen) }
 
-    val pendingRequests = remember(conversation) {
-        conversation?.requests?.filter { it.isPending }.orEmpty()
+    val pendingRequests = remember(conversation, initialRequestId) {
+        conversation?.requests?.filter { it.isPending }.orEmpty().sortedBy { it.id != initialRequestId }
     }
 
     val totalScrollItems = (conversation?.items?.size ?: 0) +
@@ -148,7 +151,7 @@ fun TaskDetailScreen(
     }
 
     LaunchedEffect(totalScrollItems) {
-        if (isAtBottom && totalScrollItems > 0) {
+        if (pendingRequests.isEmpty() && isAtBottom && totalScrollItems > 0) {
             listState.animateScrollToItem(totalScrollItems)
         }
     }
@@ -309,7 +312,36 @@ fun TaskDetailScreen(
                 }
 
                 // Conversation Items
+                item {
+                    if (initialRequestId != null && conversation != null &&
+                        pendingRequests.none { it.id == initialRequestId } && task.workbenchRequests.none { it.id == initialRequestId && it.isPending }) {
+                        Text("通知中的問題已處理或失效，以下顯示最新狀態。", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    TextButton(onClick = onNextPending) { Text("處理下一個任務") }
+                    MobileReadinessCard(task.id)
+                }
+                items(task.workbenchRequests.filter { it.isPending }, key = { "workbench_${it.id}" }) { request ->
+                    Card(Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(12.dp)) {
+                            Text("工作台需要你決定", style = MaterialTheme.typography.titleMedium)
+                            ExternalDecisionCard(request) { onSubmitExternal(request.id, it, true) }
+                        }
+                    }
+                }
                 if (conversation != null) {
+                    // Pending AI Requests (Questions / Permissions / MCP)
+                    items(
+                        items = pendingRequests,
+                        key = { "req_${it.id}" }
+                    ) { req ->
+                        RequestInteractionCard(
+                            request = req,
+                            onSubmitUserInput = { answers -> onSubmitUserInput(req.id, answers) },
+                            onSubmitApproval = { decision -> onSubmitApproval(req.id, decision) },
+                            onSubmitMcpAction = { action -> onSubmitMcp(req.id, action) },
+                            onSubmitForm = { result -> onSubmitExternal(req.id, result, false) }
+                        )
+                    }
                     items(
                         items = conversation.items.filter { it.type != "userMessage" },
                         key = { "item_${it.itemId}_${it.id}" }
@@ -337,18 +369,7 @@ fun TaskDetailScreen(
                         )
                     }
 
-                    // Pending AI Requests (Questions / Permissions / MCP)
-                    items(
-                        items = pendingRequests,
-                        key = { "req_${it.id}" }
-                    ) { req ->
-                        RequestInteractionCard(
-                            request = req,
-                            onSubmitUserInput = { answers -> onSubmitUserInput(req.id, answers) },
-                            onSubmitApproval = { decision -> onSubmitApproval(req.id, decision) },
-                            onSubmitMcpAction = { action -> onSubmitMcp(req.id, action) }
-                        )
-                    }
+
                 } else {
                     // Non-interactive task output & error
                     if (!task.output.isNullOrBlank()) {

@@ -76,7 +76,7 @@ class MainActivity : ComponentActivity() {
     private fun handleNotificationIntent(intent: Intent?) {
         val taskId = intent?.getStringExtra(NotificationHelper.EXTRA_TASK_ID)
         if (!taskId.isNullOrBlank()) {
-            viewModel.openTask(taskId)
+            viewModel.openTask(taskId, intent.getStringExtra("event_id")?.takeIf { it.startsWith("request:") }?.split(":")?.getOrNull(1))
             intent.removeExtra(NotificationHelper.EXTRA_TASK_ID)
         }
     }
@@ -108,6 +108,7 @@ fun AiManagerRoot(viewModel: AiManagerViewModel) {
     val modelSwitchDefault by viewModel.modelSwitchDefault.collectAsState()
 
     val selectedTaskId by viewModel.selectedTaskId.collectAsState()
+    val selectedRequestId by viewModel.selectedRequestId.collectAsState()
     val selectedTask by viewModel.selectedTask.collectAsState()
     val selectedTaskEvents by viewModel.selectedTaskEvents.collectAsState()
     val selectedDesktopJobs by viewModel.selectedDesktopJobs.collectAsState()
@@ -169,6 +170,11 @@ fun AiManagerRoot(viewModel: AiManagerViewModel) {
             ) {
                 TaskDetailScreen(
                     task = selectedTask,
+                    initialRequestId = selectedRequestId,
+                    onNextPending = {
+                        val next = tasks.firstOrNull { it.id != selectedTaskId && (it.pendingRequestCount > 0 || it.uncertainRequestCount > 0) }
+                        if (next == null) viewModel.closeTaskDetail() else viewModel.openTask(next.id)
+                    },
                     conversation = conversation,
                     events = selectedTaskEvents,
                     desktopJobs = selectedDesktopJobs,
@@ -204,6 +210,7 @@ fun AiManagerRoot(viewModel: AiManagerViewModel) {
                     onSubmitApproval = { reqId, decision ->
                         viewModel.answerApprovalRequest(selectedTaskId!!, reqId, decision)
                     },
+                    onSubmitExternal = { requestId, result, workbench -> viewModel.answerExternalRequest(selectedTaskId!!, requestId, result, workbench) },
                     onSubmitMcp = { reqId, action ->
                         viewModel.answerMcpElicitation(selectedTaskId!!, reqId, action)
                     },

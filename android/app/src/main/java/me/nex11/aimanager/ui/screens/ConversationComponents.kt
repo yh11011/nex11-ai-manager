@@ -484,13 +484,14 @@ fun RequestInteractionCard(
     request: ConversationRequestItem,
     onSubmitUserInput: (Map<String, List<String>>) -> Unit,
     onSubmitApproval: (String) -> Unit,
-    onSubmitMcpAction: (String) -> Unit
+    onSubmitMcpAction: (String) -> Unit,
+    onSubmitForm: (org.json.JSONObject) -> Unit
 ) {
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(14.dp),
         colors = CardDefaults.cardColors(
-            containerColor = Color(0xFFFFF8E6)
+            containerColor = MaterialTheme.colorScheme.secondaryContainer
         ),
         elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
     ) {
@@ -512,7 +513,7 @@ fun RequestInteractionCard(
                         else -> "MCP 外部驗證／表單請求"
                     },
                     style = MaterialTheme.typography.titleSmall,
-                    color = Color(0xFF664D03),
+                    color = MaterialTheme.colorScheme.onSecondaryContainer,
                     fontWeight = FontWeight.Bold
                 )
                 Text(
@@ -522,14 +523,38 @@ fun RequestInteractionCard(
                         else -> "待處理"
                     },
                     style = MaterialTheme.typography.labelSmall,
-                    color = Color(0xFF856404)
+                    color = MaterialTheme.colorScheme.onSecondaryContainer
                 )
             }
 
             if (request.method == "item/tool/requestUserInput") {
                 val questions = request.questions
-                val selectedOption = remember(request.id) { mutableStateMapOf<String, String>() }
-                val customInputs = remember(request.id) { mutableStateMapOf<String, String>() }
+                val context = LocalContext.current
+                val session = remember { me.nex11.aimanager.data.AuthSessionStore(context) }
+                val draftStore = remember { runCatching { me.nex11.aimanager.data.AnswerOutbox(context) }.getOrNull() }
+                val draftKey = "draft_${request.id}"
+                val storedDraft = remember(request.id) { draftStore?.all()?.get(draftKey)?.takeIf {
+                    it.optString("server") == session.getServerUrl() && it.optString("user") == session.username.value &&
+                    it.optString("version") == request.version
+                } }
+                val selectedOption = remember(request.id) { mutableStateMapOf<String, String>().apply {
+                    val values = storedDraft?.optJSONObject("selected")
+                    values?.keys()?.forEach { put(it, values.getString(it)) }
+                } }
+                val customInputs = remember(request.id) { mutableStateMapOf<String, String>().apply {
+                    val values = storedDraft?.optJSONObject("custom")
+                    values?.keys()?.forEach { put(it, values.getString(it)) }
+                } }
+                var draftFailed by remember(request.id) { mutableStateOf(false) }
+                fun saveAnswers() {
+                    val privateIds = questions.filter { it.isSecret }.map { it.id }.toSet()
+                    draftFailed = runCatching { draftStore?.save(draftKey, org.json.JSONObject().put("state", "draft")
+                        .put("server", session.getServerUrl()).put("user", session.username.value)
+                        .put("version", request.version)
+                        .put("selected", org.json.JSONObject(selectedOption.filterKeys { it !in privateIds }))
+                        .put("custom", org.json.JSONObject(customInputs.filterKeys { it !in privateIds }))) }.isFailure
+                }
+                if (draftStore == null || draftFailed) Text("無法安全保存草稿，請保持此畫面開啟")
 
                 questions.forEach { q ->
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -537,14 +562,14 @@ fun RequestInteractionCard(
                             Text(
                                 text = q.header,
                                 style = MaterialTheme.typography.labelMedium,
-                                color = Color(0xFF664D03),
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
                                 fontWeight = FontWeight.Bold
                             )
                         }
                         Text(
                             text = q.question,
                             style = MaterialTheme.typography.bodyMedium,
-                            color = Color(0xFF212529),
+                            color = MaterialTheme.colorScheme.onSurface,
                             fontWeight = FontWeight.Medium
                         )
 
@@ -552,26 +577,26 @@ fun RequestInteractionCard(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clickable { selectedOption[q.id] = opt.label }
+                                    .clickable { selectedOption[q.id] = opt.label; customInputs.remove(q.id); saveAnswers() }
                                     .padding(vertical = 2.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 RadioButton(
                                     selected = selectedOption[q.id] == opt.label,
-                                    onClick = { selectedOption[q.id] = opt.label }
+                                    onClick = { selectedOption[q.id] = opt.label; customInputs.remove(q.id); saveAnswers() }
                                 )
                                 Column {
                                     Text(
                                         text = opt.label,
                                         style = MaterialTheme.typography.bodyMedium,
-                                        color = Color(0xFF212529),
+                                        color = MaterialTheme.colorScheme.onSurface,
                                         fontWeight = FontWeight.SemiBold
                                     )
                                     if (opt.description.isNotBlank()) {
                                         Text(
                                             text = opt.description,
                                             style = MaterialTheme.typography.bodySmall,
-                                            color = Color(0xFF495057)
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
                                 }
@@ -584,6 +609,7 @@ fun RequestInteractionCard(
                                 onValueChange = {
                                     customInputs[q.id] = it
                                     if (it.isNotBlank()) selectedOption.remove(q.id)
+                                    saveAnswers()
                                 },
                                 label = { Text(if (q.isSecret) "輸入私密內容" else "自訂補充或直接輸入回答") },
                                 visualTransformation = if (q.isSecret) PasswordVisualTransformation() else VisualTransformation.None,
@@ -606,22 +632,13 @@ fun RequestInteractionCard(
                         }
                         onSubmitUserInput(map)
                     },
-                    enabled = request.state != "answering",
+                    enabled = request.state == "pending" && questions.all { !selectedOption[it.id].isNullOrBlank() || !customInputs[it.id].isNullOrBlank() },
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text(if (request.state == "uncertain") "重新送出回答" else "送出回答")
+                    Text(if (request.state == "uncertain") "送達待確認，請更新狀態" else "送出回答")
                 }
             } else if (request.method == "mcpServer/elicitation/request") {
-                val msg = request.params.optString("message", "MCP 工具要求確認")
-                Text(text = msg, style = MaterialTheme.typography.bodyMedium, color = Color(0xFF212529))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = { onSubmitMcpAction("accept") }) {
-                        Text("允許")
-                    }
-                    OutlinedButton(onClick = { onSubmitMcpAction("decline") }) {
-                        Text("拒絕")
-                    }
-                }
+                ExternalDecisionCard(request, onSubmitForm)
             } else {
                 val cmd = request.params.optString("command", "")
                 val reason = request.params.optString("reason", "")
@@ -641,7 +658,7 @@ fun RequestInteractionCard(
                     }
                 }
                 if (reason.isNotBlank()) {
-                    Text(text = reason, style = MaterialTheme.typography.bodySmall, color = Color(0xFF495057))
+                    Text(text = reason, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
 
                 FlowRow(
@@ -651,7 +668,7 @@ fun RequestInteractionCard(
                     Button(onClick = { onSubmitApproval("accept") }) {
                         Text("允許這次")
                     }
-                    FilledTonalButton(onClick = { onSubmitApproval("acceptForSession") }) {
+                    if (request.method != "item/permissions/requestApproval") FilledTonalButton(onClick = { onSubmitApproval("acceptForSession") }) {
                         Text("本次對話允許")
                     }
                     OutlinedButton(onClick = { onSubmitApproval("decline") }) {

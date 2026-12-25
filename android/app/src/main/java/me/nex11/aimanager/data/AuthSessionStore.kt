@@ -43,10 +43,18 @@ class AuthSessionStore(context: Context) {
         }
     }
 
-    fun getServerUrl(): String = _serverUrl.value
+    fun pushSubscription(): String? = prefs.getString("push_subscription", null)
+    fun setPushSubscription(value: String) { prefs.edit().putString("push_subscription", value).commit() }
+
+    fun installationId(): String = prefs.getString("installation_id", null) ?: java.util.UUID.randomUUID().toString().replace("-", "").also {
+        check(prefs.edit().putString("installation_id", it).commit())
+    }
+
+    fun getServerUrl(): String = normalizeServerUrl(prefs.getString(KEY_SERVER_URL, DEFAULT_SERVER_URL) ?: DEFAULT_SERVER_URL)
 
     fun setServerUrl(url: String) {
         val clean = normalizeServerUrl(url)
+        if (clean != getServerUrl()) prefs.edit().remove("push_subscription").commit()
         prefs.edit().putString(KEY_SERVER_URL, clean).apply()
         _serverUrl.value = clean
     }
@@ -64,6 +72,7 @@ class AuthSessionStore(context: Context) {
 
     fun clearSession() {
         prefs.edit()
+            .remove("push_subscription")
             .remove(KEY_SESSION_COOKIE)
             .remove(KEY_USERNAME)
             .apply()
@@ -74,6 +83,22 @@ class AuthSessionStore(context: Context) {
     fun setDarkTheme(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_DARK_THEME, enabled).apply()
         _darkTheme.value = enabled
+    }
+
+    fun messageClientId(taskId: String, text: String): String {
+        val digest = java.security.MessageDigest.getInstance("SHA-256").digest(
+            (getServerUrl() + "|" + username.value + "|" + taskId + "|" + text).toByteArray())
+            .joinToString("") { "%02x".format(it) }
+        val key = "submission_$digest"
+        return prefs.getString(key, null) ?: ("android-" + java.util.UUID.randomUUID()).also {
+            check(prefs.edit().putString(key, it).commit())
+        }
+    }
+
+    fun clearMessageClientId(clientId: String) {
+        val editor = prefs.edit()
+        prefs.all.filter { it.key.startsWith("submission_") && it.value == clientId }.keys.forEach { editor.remove(it) }
+        editor.commit()
     }
 
     fun getDraft(taskId: String): String =
@@ -97,7 +122,10 @@ class AuthSessionStore(context: Context) {
     fun createAuthInterceptor(): Interceptor = Interceptor { chain ->
         val original = chain.request()
         val builder = original.newBuilder()
-        val baseOrigin = extractOrigin(_serverUrl.value)
+        val baseOrigin = extractOrigin(getServerUrl())
+        if (extractOrigin(original.url.toString()) != baseOrigin) {
+            throw java.io.IOException("伺服器已切換，請重新送出")
+        }
 
         builder.header("Origin", baseOrigin)
         builder.header("Accept", original.header("Accept") ?: "application/json")

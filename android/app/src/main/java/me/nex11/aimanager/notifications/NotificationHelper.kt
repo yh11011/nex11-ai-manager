@@ -86,6 +86,38 @@ object NotificationHelper {
         }
     }
 
+    suspend fun syncAttention(context: Context, store: AuthSessionStore) {
+        val api = me.nex11.aimanager.data.AiManagerApi(store)
+        var offset = 0
+        val currentEvents = mutableSetOf<String>()
+        do {
+            val page = api.mobileAttention(offset)
+            val items = page.getJSONArray("items")
+            for (i in 0 until items.length()) {
+                val item = items.getJSONObject(i)
+                currentEvents.add(item.getString("event_id"))
+                notifyEvent(context, store, item.getString("task_id"), item.getString("event_id"))
+            }
+            offset += items.length()
+        } while (offset < page.getInt("total"))
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        manager.activeNotifications.forEach { notification ->
+            val event = notification.notification.extras.getString("event_id")
+            if (event != null && !event.startsWith("test:") && event !in currentEvents) manager.cancel(notification.id)
+        }
+    }
+
+    @Synchronized
+    fun notifyEvent(context: Context, store: AuthSessionStore, taskId: String, eventId: String) {
+        if (store.getSessionCookie().isNullOrBlank() || store.getNotifiedState(eventId) == "shown") return
+        if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        ensureChannels(context)
+        if (manager.getNotificationChannel(CHANNEL_QUESTIONS)?.importance == NotificationManager.IMPORTANCE_NONE) return
+        postNotification(context, taskId, CHANNEL_QUESTIONS, "AI 任務需要你處理", "點擊查看問題或送達狀態，回答後讓任務接續。", eventId)
+        store.setNotifiedState(eventId, "shown")
+    }
+
     data class NotificationSpec(
         val channelId: String,
         val title: String,
@@ -128,7 +160,8 @@ object NotificationHelper {
         taskId: String,
         channelId: String,
         title: String,
-        body: String
+        body: String,
+        eventId: String? = null
     ) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val granted = ContextCompat.checkSelfPermission(
@@ -141,11 +174,12 @@ object NotificationHelper {
         val intent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
             putExtra(EXTRA_TASK_ID, taskId)
+            putExtra("event_id", eventId)
         }
 
         val pendingIntent = PendingIntent.getActivity(
             context,
-            taskId.hashCode(),
+            (eventId ?: taskId).hashCode(),
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
@@ -159,10 +193,11 @@ object NotificationHelper {
                 if (channelId == CHANNEL_REVIEWS) NotificationCompat.PRIORITY_DEFAULT
                 else NotificationCompat.PRIORITY_HIGH
             )
+            .addExtras(android.os.Bundle().apply { putString("event_id", eventId) })
             .setAutoCancel(true)
             .setContentIntent(pendingIntent)
             .build()
 
-        NotificationManagerCompat.from(context).notify(taskId.hashCode(), notification)
+        NotificationManagerCompat.from(context).notify((eventId ?: taskId).hashCode(), notification)
     }
 }

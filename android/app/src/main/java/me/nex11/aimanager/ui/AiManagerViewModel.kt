@@ -87,6 +87,8 @@ class AiManagerViewModel(application: Application) : AndroidViewModel(applicatio
     private val _modelSwitchDefault = MutableStateFlow("next_turn")
     val modelSwitchDefault: StateFlow<String> = _modelSwitchDefault.asStateFlow()
 
+    val selectedRequestId = MutableStateFlow<String?>(null)
+
     private val _selectedTaskId = MutableStateFlow<String?>(null)
     val selectedTaskId: StateFlow<String?> = _selectedTaskId.asStateFlow()
 
@@ -114,12 +116,13 @@ class AiManagerViewModel(application: Application) : AndroidViewModel(applicatio
     private val _downloadProgress = MutableStateFlow<Float?>(null)
     val downloadProgress: StateFlow<Float?> = _downloadProgress.asStateFlow()
 
+
     private var hasCompletedInitialSync = false
 
     private val sseClient = SseConversationClient(
         api = api,
         scope = viewModelScope,
-        onSnapshotUpdated = { snap -> _conversation.value = snap },
+        onSnapshotUpdated = { snap -> if (_selectedTaskId.value == snap.taskId) _conversation.value = snap },
         onConnectionStateChanged = { connected -> _sseConnected.value = connected }
     )
 
@@ -130,6 +133,7 @@ class AiManagerViewModel(application: Application) : AndroidViewModel(applicatio
                     me.nex11.aimanager.notifications.PushRegistrationWorker.schedule(getApplication())
                     refreshAll(isInitial = !hasCompletedInitialSync)
                     hasCompletedInitialSync = true
+                    _selectedTaskId.value?.let { openTask(it, selectedRequestId.value) }
                 } else {
                     sseClient.stop()
                     _tasks.value = emptyList()
@@ -159,6 +163,10 @@ class AiManagerViewModel(application: Application) : AndroidViewModel(applicatio
             _isLoading.value = true
             _bannerMessage.value = null
             try {
+                if (AuthSessionStore.normalizeServerUrl(serverUrl) != sessionStore.getServerUrl() ||
+                    username != sessionStore.username.value) {
+                    me.nex11.aimanager.data.AnswerOutbox(getApplication()).clear()
+                }
                 sessionStore.setServerUrl(serverUrl)
                 api.login(username, password)
                 onSuccess()
@@ -173,6 +181,7 @@ class AiManagerViewModel(application: Application) : AndroidViewModel(applicatio
     fun logout() {
         viewModelScope.launch {
             sseClient.stop()
+            me.nex11.aimanager.data.AnswerOutbox(getApplication()).clear()
             api.logout()
         }
     }
@@ -181,14 +190,9 @@ class AiManagerViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch {
             _isLoading.value = true
             try {
-                val taskList = api.listTasks()
+                val taskList = withAttentionTasks(api.listTasks())
                 _tasks.value = taskList
-                NotificationHelper.inspectAndNotify(
-                    getApplication(),
-                    sessionStore,
-                    taskList,
-                    initialSync = isInitial
-                )
+                NotificationHelper.syncAttention(getApplication(), sessionStore)
 
                 launch { runCatching { _machines.value = api.listMachines() } }
                 launch { runCatching { _presets.value = api.listPresets() } }
@@ -211,16 +215,26 @@ class AiManagerViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    private suspend fun withAttentionTasks(recent: List<TaskItem>): List<TaskItem> {
+        val tasks = recent.associateBy { it.id }.toMutableMap()
+        var offset = 0
+        do {
+            val page = api.mobileAttention(offset)
+            val items = page.getJSONArray("items")
+            for (i in 0 until items.length()) {
+                val taskId = items.getJSONObject(i).getString("task_id")
+                if (taskId !in tasks) tasks[taskId] = api.getTask(taskId)
+            }
+            offset += items.length()
+        } while (offset < page.getInt("total"))
+        return tasks.values.toList()
+    }
+
     private suspend fun refreshTasksAndActiveDetail() {
         try {
-            val taskList = api.listTasks()
+            val taskList = withAttentionTasks(api.listTasks())
             _tasks.value = taskList
-            NotificationHelper.inspectAndNotify(
-                getApplication(),
-                sessionStore,
-                taskList,
-                initialSync = false
-            )
+            NotificationHelper.syncAttention(getApplication(), sessionStore)
             val activeId = _selectedTaskId.value
             if (!activeId.isNullOrBlank()) {
                 val detail = api.getTask(activeId)
@@ -247,7 +261,8 @@ class AiManagerViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    fun openTask(taskId: String) {
+    fun openTask(taskId: String, requestId: String? = null) {
+        selectedRequestId.value = requestId
         _selectedTaskId.value = taskId
         val cached = _tasks.value.firstOrNull { it.id == taskId }
         _selectedTask.value = cached
@@ -255,9 +270,11 @@ class AiManagerViewModel(application: Application) : AndroidViewModel(applicatio
         _selectedTaskEvents.value = emptyList()
         _selectedDesktopJobs.value = emptyList()
 
+        if (!sessionStore.isLoggedIn.value) return
         viewModelScope.launch {
             try {
                 val detail = api.getTask(taskId)
+                if (_selectedTaskId.value != taskId) return@launch
                 _selectedTask.value = detail
                 launch { runCatching { _selectedTaskEvents.value = api.getTaskEvents(taskId) } }
                 launch { runCatching { _selectedDesktopJobs.value = api.listDesktopJobs(taskId) } }
@@ -294,7 +311,7 @@ class AiManagerViewModel(application: Application) : AndroidViewModel(applicatio
     ) {
         val clean = text.trim()
         if (clean.isBlank()) return
-        val clientId = "android-" + UUID.randomUUID().toString()
+        val clientId = sessionStore.messageClientId(taskId, clean)
 
         viewModelScope.launch {
             try {
@@ -328,6 +345,7 @@ class AiManagerViewModel(application: Application) : AndroidViewModel(applicatio
                     api.sendConversationMessage(taskId, clean, clientId)
                 }
 
+                sessionStore.clearMessageClientId(clientId)
                 sessionStore.saveDraft(taskId, "")
                 onSent()
                 refreshTasksAndActiveDetail()
@@ -374,12 +392,35 @@ class AiManagerViewModel(application: Application) : AndroidViewModel(applicatio
                     answersObj.put(qId, JSONObject().put("answers", arr))
                 }
                 val resultObj = JSONObject().put("answers", answersObj)
-                api.answerConversationRequest(taskId, requestId, resultObj)
-                _bannerMessage.value = "回答已送達伺服器，正在確認 AI 接續狀態"
+                val request = _conversation.value?.requests?.firstOrNull { it.id == requestId }
+                    ?: throw IllegalStateException("問題已變更，請重新整理")
+                if (request.state != "pending") throw IllegalStateException("請先確認目前送達狀態")
+                if (request.questions.any { it.isSecret }) {
+                    api.answerConversationRequest(taskId, requestId, resultObj)
+                    _bannerMessage.value = "回答已送達伺服器，等待 AI 接收"
+                } else {
+                    val entry = JSONObject().put("task", taskId).put("request", requestId)
+                        .put("params", request.params.toString()).put("version", request.version).put("result", resultObj)
+                        .put("server", sessionStore.getServerUrl()).put("user", sessionStore.username.value)
+                        .put("state", "queued")
+                    if (!me.nex11.aimanager.data.AnswerOutbox(getApplication()).enqueue("answer_$requestId", entry)) {
+                        throw IllegalStateException("這個回答已保存，請查看送達狀態或先取消排隊")
+                    }
+                    me.nex11.aimanager.notifications.AnswerDeliveryWorker.schedule(getApplication())
+                    _bannerMessage.value = "回答已保存，連線後確認問題有效再送出"
+                }
                 refreshTasksAndActiveDetail()
             } catch (e: Exception) {
                 _bannerMessage.value = "送出回答失敗：${e.message}"
             }
+        }
+    }
+
+    private fun recordAnswerReceipt(taskId: String, requestId: String) {
+        runCatching {
+            me.nex11.aimanager.data.AnswerOutbox(getApplication()).save("answer_$requestId", JSONObject()
+                .put("task", taskId).put("request", requestId).put("state", "server_received")
+                .put("server", sessionStore.getServerUrl()).put("user", sessionStore.username.value))
         }
     }
 
@@ -388,6 +429,7 @@ class AiManagerViewModel(application: Application) : AndroidViewModel(applicatio
             try {
                 val resultObj = JSONObject().put("decision", decision)
                 api.answerConversationRequest(taskId, requestId, resultObj)
+                recordAnswerReceipt(taskId, requestId)
                 _bannerMessage.value = "回答已送達伺服器，正在確認 AI 接續狀態"
                 refreshTasksAndActiveDetail()
             } catch (e: Exception) {
@@ -396,11 +438,24 @@ class AiManagerViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    fun answerExternalRequest(taskId: String, requestId: String, result: JSONObject, workbench: Boolean) {
+        viewModelScope.launch {
+            try {
+                if (workbench) api.answerWorkbench(taskId, requestId, result)
+                else api.answerConversationRequest(taskId, requestId, result)
+                recordAnswerReceipt(taskId, requestId)
+                _bannerMessage.value = "回答已送達伺服器，等待 AI 接續"
+                refreshTasksAndActiveDetail()
+            } catch (e: Exception) { _bannerMessage.value = "送出失敗，請重新確認問題：${e.message}" }
+        }
+    }
+
     fun answerMcpElicitation(taskId: String, requestId: String, action: String) {
         viewModelScope.launch {
             try {
                 val resultObj = JSONObject().put("action", action)
                 api.answerConversationRequest(taskId, requestId, resultObj)
+                recordAnswerReceipt(taskId, requestId)
                 _bannerMessage.value = "回答已送達伺服器，正在確認 AI 接續狀態"
                 refreshTasksAndActiveDetail()
             } catch (e: Exception) {

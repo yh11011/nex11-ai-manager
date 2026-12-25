@@ -61,7 +61,7 @@ fun DashboardScreen(
     onCreateTaskClick: () -> Unit,
     onRefreshClick: () -> Unit
 ) {
-    val attentionTasks = tasks.filter { it.needsAttention }
+    val attentionTasks = tasks.filter { it.pendingRequestCount > 0 || it.uncertainRequestCount > 0 }
     val runningTasks = tasks.filter { it.status in setOf("queued", "claimed", "running", "waiting_quota", "upload_pending") }
     val waitingReviewTasks = tasks.filter { it.status in setOf("waiting_review", "delivered", "waiting_input") && !it.humanApproved }
     val approvedTasks = tasks.filter { it.humanApproved }
@@ -88,7 +88,7 @@ fun DashboardScreen(
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "AI 工作控制台",
+                        text = "待我處理",
                         style = MaterialTheme.typography.headlineSmall,
                         fontWeight = FontWeight.Bold
                     )
@@ -106,6 +106,8 @@ fun DashboardScreen(
                 }
             }
         }
+
+        item { MobileReadinessCard() }
 
         // Needs Attention Section (Questions, Waiting Review, Failed)
         if (attentionTasks.isNotEmpty()) {
@@ -136,7 +138,7 @@ fun DashboardScreen(
                             )
                         }
 
-                        attentionTasks.take(8).forEach { task ->
+                        attentionTasks.forEach { task ->
                             TaskQuickCard(
                                 task = task,
                                 onClick = { onOpenTask(task.id) },
@@ -147,6 +149,14 @@ fun DashboardScreen(
                         }
                     }
                 }
+            }
+        }
+
+        val blockedTasks = tasks.filter { it.status == "failed" || (it.status == "paused" && !it.error.isNullOrBlank()) }
+        if (blockedTasks.isNotEmpty()) {
+            item { Text("需要處理的異常 (${blockedTasks.size})", style = MaterialTheme.typography.titleMedium) }
+            items(blockedTasks, key = { "blocked_${it.id}" }) { task ->
+                TaskQuickCard(task = task, onClick = { onOpenTask(task.id) }, onApprove = null)
             }
         }
 

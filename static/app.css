@@ -231,6 +231,18 @@ a {
   height: 26px;
 }
 
+.brand-mark-img {
+  display: block;
+  width: 72%;
+  height: 72%;
+  object-fit: contain;
+}
+
+[data-theme="light"] .brand-mark-for-dark,
+[data-theme="dark"] .brand-mark-for-light {
+  display: none;
+}
+
 /* Buttons */
 .btn {
   position: relative;
@@ -529,17 +541,36 @@ a {
   align-items: center;
   justify-content: center;
   padding: 24px;
-  background: var(--bg);
+  background-color: var(--bg);
+  background-image:
+    radial-gradient(circle at 18% 20%, rgba(196, 62, 20, 0.08), transparent 40%),
+    radial-gradient(circle at 82% 80%, rgba(30, 32, 38, 0.06), transparent 42%),
+    linear-gradient(to right, rgba(120, 120, 114, 0.07) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(120, 120, 114, 0.07) 1px, transparent 1px);
+  background-size: 100% 100%, 100% 100%, 36px 36px, 36px 36px;
 }
 
 .login-frame {
   width: 100%;
-  max-width: 400px;
+  max-width: 440px;
   background: var(--surface);
   border: 1px solid var(--line-strong);
   border-radius: var(--radius-lg);
   overflow: hidden;
-  box-shadow: var(--shadow-modal);
+  box-shadow: 0 24px 60px rgba(20, 20, 18, 0.14), var(--shadow-modal);
+}
+
+[data-theme="dark"] .login-shell {
+  background-image:
+    radial-gradient(circle at 18% 20%, rgba(224, 90, 43, 0.14), transparent 40%),
+    radial-gradient(circle at 82% 80%, rgba(255, 255, 255, 0.045), transparent 42%),
+    linear-gradient(to right, rgba(255, 255, 255, 0.04) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.04) 1px, transparent 1px);
+  background-size: 100% 100%, 100% 100%, 36px 36px, 36px 36px;
+}
+
+[data-theme="dark"] .login-frame {
+  box-shadow: 0 28px 70px rgba(0, 0, 0, 0.52), var(--shadow-modal);
 }
 
 .login-header {
