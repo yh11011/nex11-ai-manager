@@ -455,7 +455,7 @@ class CommandExecTests(unittest.TestCase):
         with TestClient(app, base_url="https://nex11.me") as client:
             tools_resp = self._mcp_rpc(client, rw_token, "tools/list").json()["result"]["tools"]
             by_name = {t["name"]: t for t in tools_resp}
-            self.assertEqual(len(tools_resp), 13)
+            self.assertEqual(len(tools_resp), 17)
             self.assertIn("run_terminal_command", by_name)
             self.assertEqual(
                 by_name["run_terminal_command"]["_meta"]["securitySchemes"][0]["scopes"],

@@ -73,6 +73,10 @@ def valid_scope(scope):
     return " ".join(s for s in SCOPES.split() if s in scopes)
 
 
+class VerifiedAccessToken(AccessToken):
+    token_origin: str = "local"
+
+
 async def _introspect_nex11_auth(token: str):
     if not token or len(token) > 4096:
         return None
@@ -102,13 +106,14 @@ async def _introspect_nex11_auth(token: str):
         if int(data.get("sub", -1)) != owner_id:
             return None
         scopes = str(data.get("scope") or "").split()
-        return AccessToken(
+        return VerifiedAccessToken(
             token=token,
             client_id=str(data.get("client_id") or "nex11-auth"),
             subject=str(data["sub"]),
             scopes=scopes,
             expires_at=int(data.get("exp") or (now + 300)),
             resource=RESOURCE,
+            token_origin="external",
         )
     except (httpx.HTTPError, ValueError, TypeError, KeyError):
         return None
@@ -120,9 +125,9 @@ class DatabaseTokenVerifier(TokenVerifier):
             "SELECT * FROM oauth_tokens WHERE hash=? AND kind='access' AND expires>?",
             (digest(token), time.time()))
         if row and row["resource"] == RESOURCE:
-            return AccessToken(token=token, client_id=row["client_id"], subject=row["user_id"],
-                               scopes=row["scope"].split(), expires_at=int(row["expires"]),
-                               resource=row["resource"])
+            return VerifiedAccessToken(token=token, client_id=row["client_id"], subject=row["user_id"],
+                                       scopes=row["scope"].split(), expires_at=int(row["expires"]),
+                                       resource=row["resource"], token_origin="local")
         return await _introspect_nex11_auth(token)
 
 

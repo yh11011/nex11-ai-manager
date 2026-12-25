@@ -145,7 +145,10 @@ def cli_command(provider: str, cwd: str, thread_id: str | None,
 
 
 def run_ai(task_id: str, provider: str, prompt: str, cwd: str, thread_id: str | None = None, *, conversation_review=False):
-    settings = db.one("SELECT codex_model,codex_effort,agy_model,agy_effort,plan_only FROM tasks WHERE id=?", (task_id,))
+    settings = db.one(
+        "SELECT codex_model,codex_effort,agy_model,agy_effort,plan_only,agy_engine,agy_add_dirs_json,agy_agent FROM tasks WHERE id=?",
+        (task_id,),
+    )
     step = db.plan_step_for_task(task_id)
     if provider == 'agy' and (step or db.workbench_for_task(task_id)):
         import antigravity
@@ -154,7 +157,7 @@ def run_ai(task_id: str, provider: str, prompt: str, cwd: str, thread_id: str | 
         parsed_slash = antigravity.split_leading_slash_command(prompt)
         is_control_slash = bool(parsed_slash and parsed_slash[0] in antigravity.CONTROL_ONLY_SLASH_COMMANDS)
         effective_prompt = prompt
-        if sync_branch and not is_control_slash:
+        if sync_branch and not settings["plan_only"] and not is_control_slash:
             import git_sync
             pre = git_sync.prepare_sync_state(cwd, sync_branch, plan["id"])
             db.update_plan_step_sync(task_id, sync_head_before=pre.get("head_sha"), sync_status=pre.get("status"))
@@ -163,28 +166,51 @@ def run_ai(task_id: str, provider: str, prompt: str, cwd: str, thread_id: str | 
                 effective_prompt = antigravity.prepend_context_preserving_slash(
                     prompt, git_sync.build_pre_merge_prompt(pre)
                 )
+        req_engine = (settings.get("agy_engine") or "auto").strip().lower()
+        try:
+            req_add_dirs = json.loads(settings["agy_add_dirs_json"]) if settings.get("agy_add_dirs_json") else []
+        except ValueError:
+            req_add_dirs = []
+        req_agent = (settings.get("agy_agent") or "").strip() or None
+        acp_reasons: list[str] = []
+        if parsed_slash:
+            acp_reasons.append(f"前導斜槓指令 /{parsed_slash[0]}")
+        if req_add_dirs:
+            acp_reasons.append(f"多目錄存取 add_dirs({len(req_add_dirs)})")
+        if req_agent:
+            acp_reasons.append(f"指定代理 agent={req_agent}")
+
+        if req_engine == "hub" and acp_reasons:
+            raise RuntimeError(f"步驟指定 engine=hub，但 {', '.join(acp_reasons)} 僅支援 agy acp 執行")
+
         use_hub = False
         if step and not db.workbench_for_task(task_id):
             import antigravity_hub
             mode = antigravity_hub.hub_mode()
-            if mode != "off":
-                if parsed_slash:
-                    cmd_name = parsed_slash[0]
+            if req_engine == "acp":
+                if mode == "only":
+                    raise RuntimeError("步驟指定 engine=acp，但目前 AI_MANAGER_HUB_BRIDGE=only")
+                if thread_id and antigravity_hub.is_available() and antigravity_hub.has_conversation(thread_id):
+                    raise RuntimeError(f"既有對話 {thread_id} 位於 Antigravity Hub，無法切換為 engine=acp 續接")
+                append(task_id, "hub_fallback", "步驟顯式指定 engine=acp，改走 agy acp 原生引擎執行")
+            elif mode != "off":
+                if acp_reasons:
+                    reason_text = "、".join(acp_reasons)
                     if mode == "only":
                         raise RuntimeError(
-                            f"斜槓指令 /{cmd_name} 僅支援 agy acp 執行（Antigravity Hub 不展開斜槓指令，且目前 AI_MANAGER_HUB_BRIDGE=only）"
+                            f"{reason_text} 僅支援 agy acp 執行（Antigravity Hub 不支援此功能，且目前 AI_MANAGER_HUB_BRIDGE=only）"
                         )
                     if thread_id and antigravity_hub.is_available() and antigravity_hub.has_conversation(thread_id):
                         raise RuntimeError(
-                            f"既有對話 {thread_id} 位於 Antigravity Hub，無法觸發原生斜槓指令 /{cmd_name}；請改用新步驟或關閉 Hub 橋接走 agy acp"
+                            f"既有對話 {thread_id} 位於 Antigravity Hub，無法啟用 {reason_text}；請改用新步驟或關閉 Hub 橋接走 agy acp"
                         )
                     append(
                         task_id,
                         "hub_fallback",
-                        f"步驟包含前導斜槓指令 /{cmd_name}，自動改走 agy acp 以啟用原生展開與 available_commands_update 驗證",
+                        f"步驟包含 {reason_text}，自動改走 agy acp 執行",
                     )
                 elif settings["plan_only"] and antigravity_hub.strict_plan_sandbox():
-                    if mode == "only":
+                    if mode == "only" or req_engine == "hub":
                         raise RuntimeError("唯讀規劃步驟已啟用嚴格沙盒（AI_MANAGER_HUB_STRICT_SANDBOX=1），無法走 Hub 模式")
                     append(task_id, "hub_fallback", "唯讀規劃步驟啟用嚴格沙盒，改以 agy acp --sandbox 執行")
                 elif antigravity_hub.is_available():
@@ -192,22 +218,24 @@ def run_ai(task_id: str, provider: str, prompt: str, cwd: str, thread_id: str | 
                         try:
                             exists_in_hub = antigravity_hub.has_conversation(thread_id)
                         except Exception as exc:
-                            if mode == "only":
+                            if mode == "only" or req_engine == "hub":
                                 raise
                             append(task_id, "hub_fallback", f"檢查 Antigravity Hub 對話狀態失敗（{exc}），改以 agy acp 續接")
                             exists_in_hub = False
                         if not exists_in_hub:
-                            if mode == "only":
-                                raise RuntimeError(f"既有對話 {thread_id} 不存在於 Antigravity Hub（AI_MANAGER_HUB_BRIDGE=only）")
+                            if mode == "only" or req_engine == "hub":
+                                raise RuntimeError(f"既有對話 {thread_id} 不存在於 Antigravity Hub")
                             append(task_id, "hub_fallback", f"既有對話 {thread_id} 不在 Antigravity Hub 中，改以 agy acp 續接")
                         else:
                             use_hub = True
                     else:
                         use_hub = True
-                elif mode == "only":
-                    raise RuntimeError("Antigravity Hub Bridge 未連線（AI_MANAGER_HUB_BRIDGE=only）")
+                elif mode == "only" or req_engine == "hub":
+                    raise RuntimeError("Antigravity Hub Bridge 未連線，無法依要求以 Hub 執行")
                 else:
                     append(task_id, "hub_fallback", "Antigravity Hub Bridge 未連線，自動回退至 agy acp 執行")
+            elif req_engine == "hub":
+                raise RuntimeError("步驟指定 engine=hub，但目前 AI_MANAGER_HUB_BRIDGE=off")
         if use_hub:
             import antigravity_hub
             output, session_id = antigravity_hub.run(task_id, effective_prompt, cwd, thread_id, settings, plan=plan, step=step)

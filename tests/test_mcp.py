@@ -70,11 +70,11 @@ class McpTests(unittest.TestCase):
         async def run():
             loop_thread = threading.get_ident()
 
-            def waiting_audit(*args):
+            def waiting_audit(*args, **kwargs):
                 self.assertNotEqual(threading.get_ident(), loop_thread)
                 started.set()
                 health_during_wait.append(release.wait(2))
-                return original(*args)
+                return original(*args, **kwargs)
 
             with mock.patch.object(mcp_app, 'get_access_token', return_value=verified), mock.patch.object(
                     db, 'record_mcp_audit', side_effect=waiting_audit):
@@ -282,7 +282,7 @@ class McpTests(unittest.TestCase):
         self.assertEqual(initialized.status_code, 200)
         tools = self.rpc(token, "tools/list").json()["result"]["tools"]
         by_name = {tool["name"]: tool for tool in tools}
-        self.assertEqual(len(tools), 13)
+        self.assertEqual(len(tools), 17)
         self.assertTrue(by_name["list_plans"]["annotations"]["readOnlyHint"])
         self.assertTrue(by_name["create_plan"]["annotations"]["destructiveHint"])
         self.assertEqual(by_name["create_plan"]["_meta"]["securitySchemes"][0]["scopes"], ["ai.read", "ai.write"])
@@ -363,7 +363,7 @@ class McpTests(unittest.TestCase):
                 result = website.post("/ai/mcp", headers=hdrs,
                     json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
                 self.assertEqual(result.status_code, 200, origin)
-                self.assertEqual(len(result.json()["result"]["tools"]), 13)
+                self.assertEqual(len(result.json()["result"]["tools"]), 17)
 
     def test_plan_queries_validation_and_lifecycle(self):
         db.save_model_capabilities("vps", "agy", [
@@ -660,3 +660,189 @@ class McpTests(unittest.TestCase):
             with mock.patch.object(oauth.httpx, "AsyncClient", side_effect=lambda **kw: FakeClient(wrong_res)):
                 denied2 = self.rpc("nxai_wrong_resource_token", "tools/list")
             self.assertEqual(denied2.status_code, 401)
+
+    def test_delegated_call_tool_introspects_only_once(self):
+        class FakeResp:
+            def __init__(self, payload):
+                self._payload = payload
+                self.status_code = 200
+            def json(self):
+                return self._payload
+
+        calls = {"count": 0}
+        owner_payload = {
+            "active": True,
+            "sub": "1",
+            "client_id": "nxai_client_single_call",
+            "scope": "ai.read ai.write",
+            "resource": oauth.RESOURCE,
+            "exp": int(time.time()) + 300,
+        }
+
+        class CountingClient:
+            async def __aenter__(self):
+                return self
+            async def __aexit__(self, *args):
+                return False
+            async def post(self, url, json=None, headers=None):
+                calls["count"] += 1
+                return FakeResp(owner_payload)
+
+        with mock.patch.dict(os.environ, {"JWT_SECRET_KEY": "test-jwt-secret", "AI_MANAGER_OWNER_SUB": "1", "AI_MANAGER_AUTH_URL": "http://127.0.0.1:615"}):
+            with mock.patch.object(oauth.httpx, "AsyncClient", side_effect=lambda **kw: CountingClient()):
+                res = self.call("nxai_delegated_single_check", "list_plans")
+            self.assertFalse(res.get("isError"), res)
+            self.assertEqual(calls["count"], 1)
+
+    def test_deep_antigravity_mcp_tools_quota_artifacts_answer_and_compact_plan(self):
+        db.save_model_capabilities("vps", "agy", [
+            {"id": "gemini-4-neon-medium", "name": "Neon Medium", "efforts": ["medium"], "default_effort": "medium"},
+        ])
+        tokens, _ = self.tokens()
+        token = tokens["access_token"]
+
+        # 1. list_models includes parsed quota (with disabled warning) and capabilities
+        fake_usage = (
+            "Gemini Models\tWeekly Limit Remaining\t80%\t2026-12-28T02:11:07Z\n"
+            "Gemini Models\tFive Hour Limit Remaining\t59%\t2026-12-25T13:24:10Z\n"
+            "Claude and GPT models\tWeekly Limit Remaining\t0%\t2026-12-29T01:01:40Z\n"
+            "Claude and GPT models\tFive Hour Limit Remaining\tdisabled\t\n"
+        )
+        import model_capabilities
+        with mock.patch.object(model_capabilities, "probe_agy_usage", return_value={"checked_at": 1, **model_capabilities.parse_agy_usage_output(fake_usage), "error": None}), \
+             mock.patch.object(model_capabilities, "probe_agy_capabilities", return_value={"checked_at": 1, "slash_commands": model_capabilities.BUILTIN_SLASH_COMMANDS, "agents": ["challenger"], "plugins": [], "skills_count": 2, "skills": ["autopilot", "stitch::generate-design"], "acp_features": ["slash_commands"]}):
+            cat = self.value(self.call(token, "list_models"))
+        self.assertEqual(len(cat["quota"]["buckets"]), 2)
+        self.assertTrue(any("Claude" in w for w in cat["quota"]["warnings"]))
+        self.assertIn("challenger", cat["capabilities"]["agents"])
+
+        # 2. list_workspaces supports machine="all" and gives helpful error on unknown machine
+        ws_all = self.value(self.call(token, "list_workspaces", {"machine": "all"}))
+        self.assertIn("items", ws_all)
+        bad_ws = self.call(token, "list_workspaces", {"machine": "nonexistent_pc"})
+        self.assertTrue(bad_ws.get("isError"))
+        self.assertIn("available: vps", bad_ws["content"][0]["text"])
+
+        # 3. create_plan + compact get_plan vs include_output=True + artifacts + answer_step_request
+        root_path = Path(self.temp.name)
+        work = root_path / "deep-proj"
+        work.mkdir()
+        extra = root_path / "extra-proj"
+        extra.mkdir()
+        plan = self.value(self.call(token, "create_plan", {"body": {
+            "title": "深度整合測試",
+            "goal": "驗證精簡輪詢、Artifact 讀取與 ACP 回覆",
+            "cwd": str(work),
+            "default_machine": "vps",
+            "steps": [{
+                "title": "ACP 互動步驟",
+                "instruction": "/stitch::generate-design 設計首頁",
+                "model": "gemini-4-neon-medium",
+                "engine": "acp",
+                "add_dirs": [str(extra)],
+                "agent": "challenger",
+            }],
+        }}))
+        step = plan["steps"][0]
+        task_id = step["task_id"]
+        self.assertEqual(step["engine"], "acp")
+        self.assertEqual(step["add_dirs"], [str(extra.resolve())])
+        self.assertEqual(step["agent"], "challenger")
+
+        # Seed step output, session_id, artifact, and pending ACP request
+        sess_id = "sess-artifact-test-1"
+        brain_root = root_path / "fake-brain"
+        sess_dir = brain_root / sess_id
+        sess_dir.mkdir(parents=True)
+        (sess_dir / "implementation_plan.md").write_text("# Plan\nHello artifact", encoding="utf-8")
+        (sess_dir / "implementation_plan.md.metadata.json").write_text(json.dumps({"summary": "Plan summary", "userFacing": True}), encoding="utf-8")
+        outside = root_path / "secret.txt"
+        outside.write_text("TOP SECRET", encoding="utf-8")
+        (sess_dir / "escape.md").symlink_to(outside)
+
+        with db.connect() as conn:
+            conn.execute("UPDATE tasks SET output=?, thread_agy=? WHERE id=?", ("FULL OUTPUT BODY" * 50, sess_id, task_id))
+            conn.execute("UPDATE plan_steps SET session_id=?, token_usage_json=? WHERE id=?", (sess_id, json.dumps({"input_tokens": 1234, "cache_read_tokens": 8000, "output_tokens": 321}), step["id"]))
+
+        # Compact get_plan omits full output by default, includes token_usage; include_output=True returns full output
+        compact = self.value(self.call(token, "get_plan", {"plan_id": plan["id"]}))
+        self.assertNotIn("output", compact["steps"][0])
+        self.assertGreater(compact["steps"][0]["output_chars"], 100)
+        self.assertEqual(compact["steps"][0]["token_usage"]["input_tokens"], 1234)
+        full = self.value(self.call(token, "get_plan", {"plan_id": plan["id"], "include_output": True}))
+        self.assertIn("FULL OUTPUT BODY", full["steps"][0]["output"])
+
+        # get_step_output lists artifacts; read_step_artifact reads safely & blocks traversal/symlink/trailing-slash metadata
+        with mock.patch.dict(os.environ, {"AI_MANAGER_BRAIN_DIRS": str(brain_root)}), \
+             mock.patch("plans._fetch_hub_live_snapshot", return_value=None):
+            step_out = self.value(self.call(token, "get_step_output", {"plan_id": plan["id"], "step_id": step["id"]}))
+            self.assertEqual([a["name"] for a in step_out["artifacts"]], ["implementation_plan.md"])
+            self.assertEqual(step_out["token_usage"]["output_tokens"], 321)
+            art = self.value(self.call(token, "read_step_artifact", {
+                "plan_id": plan["id"], "step_id": step["id"], "name": "implementation_plan.md",
+            }))
+            self.assertIn("Hello artifact", art["content"])
+            for bad_name in ("../secret.txt", "escape.md", "implementation_plan.md.metadata.json/", "implementation_plan.md.metadata.json"):
+                denied = self.call(token, "read_step_artifact", {
+                    "plan_id": plan["id"], "step_id": step["id"], "name": bad_name,
+                })
+                self.assertTrue(denied.get("isError"), f"Expected error for artifact name={bad_name!r}")
+
+        # Verify read_step_artifact MCP schema marks 'name' required (not PydanticUndefined default)
+        mcp_instance = mcp_app.create_mcp(server)
+        self.assertIn("name", mcp_instance._tool_manager._tools["read_step_artifact"].parameters.get("required", []))
+
+        # Verify conversation_id fragment injection (#) is rejected on both list_hub_conversations and send_hub_message
+        inj_send = self.call(token, "send_hub_message", {
+            "conversation_id": "start#",
+            "body": {"text": "hijack"},
+        })
+        self.assertTrue(inj_send.get("isError"))
+        inj_list = self.call(token, "list_hub_conversations", {"conversation_id": "?limit=100#"})
+        self.assertTrue(inj_list.get("isError"))
+
+        # Verify add_dirs rejects parent of sensitive dirs (~ / home)
+        bad_home_dir = self.call(token, "create_plan", {"body": {
+            "title": "Bad Home Dir",
+            "goal": "Reject home dir",
+            "cwd": str(work),
+            "default_machine": "vps",
+            "steps": [{
+                "title": "S1",
+                "instruction": "Inspect",
+                "model": "gemini-4-neon-medium",
+                "add_dirs": [str(Path.home())],
+            }],
+        }})
+        self.assertTrue(bad_home_dir.get("isError"))
+
+        # answer_step_request answers pending ACP permission request over MCP
+        req_id = db.save_acp_request(task_id, "conn-mcp", "session/request_permission", {
+            "sessionId": sess_id,
+            "toolCall": {"title": "Run deploy"},
+            "options": [{"optionId": "allow", "name": "Allow"}],
+        })
+        answered = self.value(self.call(token, "answer_step_request", {
+            "request_id": req_id,
+            "body": {"result": {"outcome": {"outcome": "selected", "optionId": "allow"}}},
+        }))
+        self.assertEqual(answered["state"], "answered")
+
+        # list_hub_conversations & send_hub_message
+        import antigravity_hub
+        with mock.patch.object(antigravity_hub, "list_conversations", return_value={"conversations": [{"conversation_id": "hub-1", "title": "Native"}], "count": 1}), \
+             mock.patch.object(antigravity_hub, "send_conversation_message", return_value={"ok": True}):
+            hub_list = self.value(self.call(token, "list_hub_conversations", {"limit": 5}))
+            self.assertEqual(hub_list["count"], 1)
+            hub_send = self.value(self.call(token, "send_hub_message", {
+                "conversation_id": "hub-1",
+                "body": {"text": "繼續分析"},
+            }))
+            self.assertTrue(hub_send["ok"])
+
+        # Enriched mcp_audit records duration_ms, target_id, and detail
+        audits = db.many("SELECT * FROM mcp_audit ORDER BY id DESC LIMIT 10")
+        self.assertTrue(any(a.get("duration_ms") is not None and a.get("target_id") for a in audits))
+        err_audit = db.one("SELECT * FROM mcp_audit WHERE tool='list_workspaces' AND outcome='http_400' ORDER BY id DESC LIMIT 1")
+        self.assertIsNotNone(err_audit)
+        self.assertIn("available: vps", err_audit["detail"] or "")

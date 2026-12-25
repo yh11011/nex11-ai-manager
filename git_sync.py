@@ -34,7 +34,21 @@ SKIP_SCAN_DIRS = {
     ".next",
     ".cache",
     "data",
+    "releases",
+    "backups",
+    "snapshots",
+    "plan-workspaces",
 }
+
+
+def _should_skip_scan_dir(name: str) -> bool:
+    if not name or name.startswith("."):
+        return True
+    if name in SKIP_SCAN_DIRS:
+        return True
+    if name.endswith("-releases") or name.startswith(".ai-worktrees-"):
+        return True
+    return False
 
 
 def _run_git(cwd: str | Path, args: list[str], timeout: int = 30) -> subprocess.CompletedProcess:
@@ -178,7 +192,7 @@ def scan_workspaces(roots: list[str | Path], max_depth: int = 2) -> list[dict]:
             for child in children:
                 if not child.is_dir() or child.is_symlink():
                     continue
-                if child.name.startswith(".") or child.name in SKIP_SCAN_DIRS:
+                if _should_skip_scan_dir(child.name):
                     continue
                 if (child / ".git").exists():
                     info = inspect_repo(child)

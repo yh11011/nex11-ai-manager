@@ -13,7 +13,7 @@ import time
 
 import db
 
-LEADING_SLASH_COMMAND_RE = re.compile(r"^/([A-Za-z][A-Za-z0-9_-]*)(?=\s|$)")
+LEADING_SLASH_COMMAND_RE = re.compile(r"^/([A-Za-z][A-Za-z0-9_-]*(?:::[A-Za-z0-9_-]+)*)(?=\s|$)")
 CONTROL_ONLY_SLASH_COMMANDS = frozenset({"usage", "compact"})
 
 
@@ -243,7 +243,7 @@ def validate_answer(method, params, result):
 
 
 class Client:
-    def __init__(self, task_id, cwd, plan_only=False, backend=None):
+    def __init__(self, task_id, cwd, plan_only=False, backend=None, add_dirs=None, agent=None):
         self.task_id = task_id
         self.backend = backend or LocalACPBackend(task_id)
         self.is_workbench = bool(getattr(self.backend, 'is_workbench', False))
@@ -257,8 +257,23 @@ class Client:
         self.events = queue.Queue()
         self._deferred_events = []
         self.available_commands = None
+        self.token_usage = {
+            'input_tokens': 0,
+            'cache_read_tokens': 0,
+            'output_tokens': 0,
+            'planner_turns': 0,
+            'tool_calls': 0,
+            'cache_hit_ratio': 0.0,
+        }
+        self._turn_usage = {'input_tokens': 0, 'cache_read_tokens': 0, 'output_tokens': 0}
         from cli_paths import resolve
-        argv = resolve(['agy', 'acp'] + (['--sandbox'] if plan_only else ['--dangerously-skip-permissions']))
+        extra_flags = []
+        for d in (add_dirs or []):
+            if d:
+                extra_flags.extend(['--add-dir', str(d)])
+        if agent:
+            extra_flags.extend(['--agent', str(agent)])
+        argv = resolve(['agy', 'acp'] + (['--sandbox'] if plan_only else ['--dangerously-skip-permissions']) + extra_flags)
         popen_kwargs = dict(cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                             stderr=subprocess.DEVNULL, text=True, encoding='utf-8', errors='replace', bufsize=1)
         if os.name == 'nt':
@@ -338,6 +353,30 @@ class Client:
         elif kind == 'user_message_chunk':
             self._settle_inputs('submitted')
         elif kind in ('tool_call', 'tool_call_update', 'plan', 'usage_update'):
+            if kind == 'tool_call':
+                self.token_usage['tool_calls'] += 1
+            elif kind == 'usage_update':
+                # agy acp emits cumulative turnUsage snapshots under _meta.antigravity.turnUsage
+                # (keep max per turn so repeated updates do not double-count, then roll into totals at turn end).
+                meta_turn = ((update.get('_meta') or {}).get('antigravity') or {}).get('turnUsage')
+                usage = meta_turn if isinstance(meta_turn, dict) else (update.get('usage') if isinstance(update.get('usage'), dict) else update)
+                def _safe_int(val):
+                    try:
+                        return max(0, int(val)) if val is not None else 0
+                    except (TypeError, ValueError):
+                        return 0
+                in_t = _safe_int(usage.get('inputTokens') or usage.get('input_tokens'))
+                cache_t = _safe_int(
+                    usage.get('cachedReadTokens')
+                    or usage.get('cachedInputTokens')
+                    or usage.get('cacheReadTokens')
+                    or usage.get('cache_read_tokens')
+                )
+                out_t = _safe_int(usage.get('outputTokens') or usage.get('output_tokens'))
+                if in_t or cache_t or out_t:
+                    self._turn_usage['input_tokens'] = max(self._turn_usage['input_tokens'], in_t)
+                    self._turn_usage['cache_read_tokens'] = max(self._turn_usage['cache_read_tokens'], cache_t)
+                    self._turn_usage['output_tokens'] = max(self._turn_usage['output_tokens'], out_t)
             self.backend.event('acp_' + kind, json.dumps(update, ensure_ascii=False)[:40000])
         # Raw thought chunks are neither retained nor displayed.
 
@@ -457,7 +496,15 @@ class Client:
 
 def run(task_id, prompt, cwd, thread_id, settings, backend=None):
     from runner import PROGRESS_INSTRUCTION
-    client = Client(task_id, cwd, bool(settings['plan_only']), backend=backend)
+    raw_add_dirs = settings.get('agy_add_dirs')
+    if raw_add_dirs is None and settings.get('agy_add_dirs_json'):
+        try:
+            raw_add_dirs = json.loads(settings['agy_add_dirs_json'])
+        except ValueError:
+            raw_add_dirs = []
+    add_dirs = [str(d) for d in (raw_add_dirs or []) if d]
+    agent = (settings.get('agy_agent') or '').strip() or None
+    client = Client(task_id, cwd, bool(settings['plan_only']), backend=backend, add_dirs=add_dirs, agent=agent)
     try:
         capabilities = client.call('initialize', {'protocolVersion': 1,
             'clientCapabilities': {'elicitation': {'form': {}}},
@@ -507,14 +554,25 @@ def run(task_id, prompt, cwd, thread_id, settings, backend=None):
         else:
             text = prompt + PROGRESS_INSTRUCTION
         while True:
+            client._turn_usage = {'input_tokens': 0, 'cache_read_tokens': 0, 'output_tokens': 0}
             result = client.call('session/prompt', {'sessionId': client.session, 'prompt': [{'type': 'text', 'text': text}]}, timeout=None)
             if result.get('stopReason') != 'end_turn':
                 raise RuntimeError('Antigravity turn did not complete: ' + str(result.get('stopReason')))
+            client.token_usage['planner_turns'] += 1
+            for k in ('input_tokens', 'cache_read_tokens', 'output_tokens'):
+                client.token_usage[k] += client._turn_usage[k]
+            tot = client.token_usage['input_tokens'] + client.token_usage['cache_read_tokens']
+            client.token_usage['cache_hit_ratio'] = round(client.token_usage['cache_read_tokens'] / tot, 4) if tot else 0.0
             client._settle_inputs('resolved')
             client._resolve_requests()
             pending = client._take_inputs()
             if not pending:
                 client.backend.runtime(output=client.output)
+                try:
+                    if any(client.token_usage[k] > 0 for k in ('input_tokens', 'cache_read_tokens', 'output_tokens', 'tool_calls')):
+                        db.update_plan_step_metrics(task_id, token_usage=client.token_usage)
+                except Exception:
+                    pass
                 return client.output, client.session
             text = '\n\n'.join(row['text'] for row in pending)
             client.validate_slash_command(text)

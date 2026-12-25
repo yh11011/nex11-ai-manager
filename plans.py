@@ -1,6 +1,8 @@
 """Multi-step plan execution and automatic handoff engine for Antigravity."""
 from __future__ import annotations
 
+import json
+import re
 import secrets
 from pathlib import Path
 
@@ -14,6 +16,21 @@ MAX_STEP_SUMMARY_CHARS = 4000
 VALID_MODES = {"execute", "plan"}
 VALID_DIFFICULTIES = {"simple", "moderate", "complex"}
 VALID_HUB_PROJECT_MODES = {"outside_of_project", "create_project"}
+VALID_GIT_SYNC_MODES = {"auto", "always", "off"}
+VALID_ENGINES = {"auto", "hub", "acp"}
+AGENT_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
+FORBIDDEN_ADD_DIR_PREFIXES = (
+    Path("/etc"),
+    Path("/root"),
+    Path("/proc"),
+    Path("/sys"),
+    Path("/dev"),
+    Path("/boot"),
+    Path.home() / ".ssh",
+    Path.home() / ".aws",
+    Path.home() / ".gnupg",
+    Path.home() / ".config" / "gcloud",
+)
 
 
 def _notify(title: str, body: str, url: str, tag: str):
@@ -95,7 +112,95 @@ def _create_scratch_workspace(plan_id: str) -> str:
     return str(path)
 
 
+def _normalize_git_sync_mode(raw: str | None) -> str:
+    value = (raw or "auto").strip().lower()
+    if value not in VALID_GIT_SYNC_MODES:
+        raise ValueError(f'Invalid git_sync_mode "{value}"; expected auto, always, or off')
+    return value
+
+
+def _normalize_engine(raw: str | None) -> str:
+    value = (raw or "auto").strip().lower()
+    if value not in VALID_ENGINES:
+        raise ValueError(f'Invalid engine "{value}"; expected auto, hub, or acp')
+    return value
+
+
+def _normalize_agent(raw: str | None) -> str | None:
+    value = (raw or "").strip()
+    if not value:
+        return None
+    if not AGENT_NAME_RE.fullmatch(value):
+        raise ValueError(f'Invalid agent name "{value}"')
+    return value
+
+
+def _normalize_add_dirs(raw: list[str] | None, *, target_machine: str = "auto") -> list[str]:
+    if not raw:
+        return []
+    if not isinstance(raw, list):
+        raise ValueError("add_dirs must be a list of directory paths")
+    if len(raw) > 8:
+        raise ValueError("At most 8 add_dirs entries are allowed per step")
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    for item in raw:
+        text = str(item or "").strip()
+        if not text:
+            continue
+        if "\x00" in text or "\n" in text or "\r" in text or text.startswith("-"):
+            raise ValueError(f"Invalid add_dirs path: {text}")
+        if target_machine in {"auto", "vps"}:
+            p = Path(text).expanduser()
+            if not p.is_dir():
+                raise ValueError(f"add_dirs directory does not exist on VPS: {text}")
+            resolved = p.resolve()
+            if resolved == Path("/"):
+                raise ValueError("add_dirs cannot target filesystem root '/'")
+            for forbidden in FORBIDDEN_ADD_DIR_PREFIXES:
+                try:
+                    f_res = forbidden.resolve()
+                except OSError:
+                    f_res = forbidden
+                if resolved == f_res or resolved.is_relative_to(f_res) or f_res.is_relative_to(resolved):
+                    raise ValueError(f"add_dirs directory is not allowed: {text}")
+            text = str(resolved)
+        if text not in seen:
+            seen.add(text)
+            cleaned.append(text)
+    return cleaned
+
+
+def _should_enable_git_sync(
+    *,
+    is_git: bool,
+    repo_key: str | None,
+    default_machine: str,
+    steps: list[dict],
+    git_sync_mode: str,
+) -> bool:
+    if git_sync_mode == "off":
+        return False
+    if not (is_git or repo_key):
+        return False
+    if git_sync_mode == "always":
+        return True
+    # auto: only activate cross-device ai-sync branch when multiple machines or a non-VPS machine is involved.
+    targets = {(s.get("target_machine") or default_machine or "auto").strip() for s in steps}
+    if any(t not in {"vps", "auto"} for t in targets):
+        return True
+    if len(targets - {"auto"}) > 1:
+        return True
+    if default_machine not in {"vps", "auto"}:
+        return True
+    if ("auto" in targets or default_machine == "auto") and repo_key:
+        return db.has_other_online_machine_for_repo(repo_key, exclude="vps")
+    return False
+
+
 def _normalize_step(step: dict, *, default_machine: str = "auto") -> dict:
+    import antigravity
+
     title = (step.get("title") or "").strip()
     instruction = (step.get("instruction") or "").strip()
     if not title:
@@ -115,6 +220,19 @@ def _normalize_step(step: dict, *, default_machine: str = "auto") -> dict:
         raise ValueError(f'Invalid difficulty "{difficulty}"; expected simple, moderate, or complex')
     reason = (step.get("reason") or "").strip()[:500]
     target_machine = _normalize_machine(step.get("machine") or step.get("target_machine"), default=default_machine)
+    engine = _normalize_engine(step.get("engine"))
+    agent = _normalize_agent(step.get("agent"))
+    add_dirs = _normalize_add_dirs(step.get("add_dirs"), target_machine=target_machine)
+    parsed_slash = antigravity.split_leading_slash_command(instruction)
+    if engine == "hub":
+        if parsed_slash:
+            raise ValueError(
+                f'Step "{title}" cannot force engine="hub" with leading slash command /{parsed_slash[0]}; use engine="auto" or "acp"'
+            )
+        if add_dirs:
+            raise ValueError(f'Step "{title}" cannot force engine="hub" with add_dirs; use engine="auto" or "acp"')
+        if agent:
+            raise ValueError(f'Step "{title}" cannot force engine="hub" with agent="{agent}"; use engine="auto" or "acp"')
     return {
         "title": title[:160],
         "instruction": instruction,
@@ -124,6 +242,9 @@ def _normalize_step(step: dict, *, default_machine: str = "auto") -> dict:
         "difficulty": difficulty,
         "reason": reason,
         "target_machine": target_machine,
+        "engine": engine,
+        "add_dirs": add_dirs,
+        "agent": agent,
     }
 
 
@@ -136,7 +257,8 @@ def _normalize_hub_project_mode(raw: str | None) -> str:
 
 def create_plan(title: str, goal: str, cwd: str, steps: list[dict], created_by: str = "mcp",
                 default_machine: str = "auto", repo_key: str | None = None,
-                hub_project_mode: str = "outside_of_project") -> dict:
+                hub_project_mode: str = "outside_of_project",
+                git_sync_mode: str = "auto") -> dict:
     clean_title = (title or "").strip()[:160]
     clean_goal = (goal or "").strip()
     if not clean_title:
@@ -149,6 +271,7 @@ def create_plan(title: str, goal: str, cwd: str, steps: list[dict], created_by: 
         raise ValueError(f"At most {MAX_STEPS_PER_PLAN} steps are allowed per plan")
     resolved_default = _normalize_machine(default_machine, default="auto")
     resolved_hub_mode = _normalize_hub_project_mode(hub_project_mode)
+    resolved_sync_mode = _normalize_git_sync_mode(git_sync_mode)
     normalized = [_normalize_step(item, default_machine=resolved_default) for item in steps]
 
     plan_id = secrets.token_hex(8)
@@ -157,21 +280,31 @@ def create_plan(title: str, goal: str, cwd: str, steps: list[dict], created_by: 
             raise ValueError("cwd or repo_key is required when the plan targets a non-VPS machine")
         cwd = _create_scratch_workspace(plan_id)
     resolved_cwd, resolved_rk, is_git = _resolve_plan_workspace(cwd, repo_key, resolved_default)
-    sync_branch = f"ai-sync/{plan_id}" if (is_git or resolved_rk) else None
+    enable_sync = _should_enable_git_sync(
+        is_git=is_git,
+        repo_key=resolved_rk,
+        default_machine=resolved_default,
+        steps=normalized,
+        git_sync_mode=resolved_sync_mode,
+    )
+    sync_branch = f"ai-sync/{plan_id}" if enable_sync else None
     ts = db.now()
     with db.connect() as conn:
         conn.execute(
-            "INSERT INTO plans(id,title,goal,cwd,repo_key,sync_branch,default_machine,hub_project_mode,status,created_by,created_at,updated_at,version) "
-            "VALUES(?,?,?,?,?,?,?,?,'queued',?,?,?,1)",
-            (plan_id, clean_title, clean_goal, resolved_cwd, resolved_rk, sync_branch, resolved_default, resolved_hub_mode, created_by, ts, ts),
+            "INSERT INTO plans(id,title,goal,cwd,repo_key,sync_branch,default_machine,hub_project_mode,git_sync_mode,status,created_by,created_at,updated_at,version) "
+            "VALUES(?,?,?,?,?,?,?,?,?,'queued',?,?,?,1)",
+            (plan_id, clean_title, clean_goal, resolved_cwd, resolved_rk, sync_branch, resolved_default,
+             resolved_hub_mode, resolved_sync_mode, created_by, ts, ts),
         )
         for idx, item in enumerate(normalized, start=1):
             step_id = secrets.token_hex(8)
+            add_dirs_json = json.dumps(item["add_dirs"], ensure_ascii=False) if item["add_dirs"] else None
             conn.execute(
-                "INSERT INTO plan_steps(id,plan_id,seq,title,instruction,model,effort,mode,difficulty,reason,target_machine,status,created_at) "
-                "VALUES(?,?,?,?,?,?,?,?,?,?,?,'queued',?)",
+                "INSERT INTO plan_steps(id,plan_id,seq,title,instruction,model,effort,mode,difficulty,reason,target_machine,engine,add_dirs_json,agent,status,created_at) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,'queued',?)",
                 (step_id, plan_id, idx, item["title"], item["instruction"], item["model"],
-                 item["effort"], item["mode"], item["difficulty"], item["reason"], item["target_machine"], ts),
+                 item["effort"], item["mode"], item["difficulty"], item["reason"], item["target_machine"],
+                 item["engine"], add_dirs_json, item["agent"], ts),
             )
     advance_plan(plan_id)
     return get_plan(plan_id)
@@ -224,6 +357,52 @@ def list_plans(limit: int = 100) -> list[dict]:
     return result
 
 
+def _parse_json_field(raw: str | None, default, *, expected_type=None):
+    if not raw:
+        return default
+    try:
+        val = json.loads(raw)
+        target_type = expected_type or (dict if default is None else type(default))
+        return val if isinstance(val, target_type) else default
+    except ValueError:
+        return default
+
+
+def _extract_acp_live_steps(events: list[dict]) -> list[dict]:
+    for ev in reversed(events):
+        if ev.get("kind") != "acp_plan":
+            continue
+        try:
+            payload = json.loads(ev.get("message") or "{}")
+        except ValueError:
+            continue
+        entries = payload.get("entries") or payload.get("steps") or []
+        if isinstance(entries, list) and entries:
+            out = []
+            for item in entries[:20]:
+                if isinstance(item, dict):
+                    title = item.get("content") or item.get("title") or ""
+                    if title:
+                        out.append({"title": str(title)[:200], "status": str(item.get("status") or "pending")[:40]})
+            if out:
+                return out
+    return []
+
+
+def _fetch_hub_live_snapshot(session_id: str | None) -> dict | None:
+    if not session_id:
+        return None
+    try:
+        import hub_bridge
+        return hub_bridge.request_bridge(
+            "GET",
+            f"/conversations/{session_id}/status?since_step=-1",
+            timeout=3.0,
+        )
+    except Exception:
+        return None
+
+
 def get_plan(plan_id: str, *, include_output: bool = True) -> dict | None:
     plan = db.one("SELECT * FROM plans WHERE id=?", (plan_id,))
     if not plan:
@@ -233,14 +412,15 @@ def get_plan(plan_id: str, *, include_output: bool = True) -> dict | None:
     pending_total = 0
     for step in steps:
         item = dict(step)
-        if not include_output:
-            item.pop("output", None)
+        item["add_dirs"] = _parse_json_field(item.pop("add_dirs_json", None), [])
+        item["token_usage"] = _parse_json_field(item.pop("token_usage_json", None), None)
+        full_output = item.get("output") or ""
         task_id = item.get("task_id")
         if task_id:
             task = db.one("SELECT status,output,error,thread_agy,queue_reason,updated_at FROM tasks WHERE id=?", (task_id,))
             if task:
-                if include_output and task["output"]:
-                    item["output"] = task["output"]
+                if task["output"]:
+                    full_output = task["output"]
                 if task["thread_agy"] and not item.get("session_id"):
                     item["session_id"] = task["thread_agy"]
                 item["task_status"] = task["status"]
@@ -252,6 +432,13 @@ def get_plan(plan_id: str, *, include_output: bool = True) -> dict | None:
         else:
             item["acp_requests"] = []
             item["acp_inputs"] = []
+        item["output_chars"] = len(full_output)
+        if include_output:
+            item["output"] = full_output
+        else:
+            item.pop("output", None)
+            if not item.get("handoff_summary") and full_output:
+                item["handoff_summary"] = summarize_handoff(full_output)
         enriched_steps.append(item)
     return {
         **plan,
@@ -263,21 +450,52 @@ def get_plan(plan_id: str, *, include_output: bool = True) -> dict | None:
 
 
 def get_step_output(plan_id: str, step_id: str, event_limit: int = 200) -> dict | None:
+    import antigravity_artifacts
+
     step = db.one("SELECT * FROM plan_steps WHERE plan_id=? AND id=?", (plan_id, step_id))
     if not step:
         return None
     task_id = step.get("task_id")
     events = []
     output = step.get("output") or ""
+    session_id = step.get("session_id")
     if task_id:
         task = db.one("SELECT status,output,error,thread_agy FROM tasks WHERE id=?", (task_id,))
-        if task and task["output"]:
-            output = task["output"]
+        if task:
+            if task["output"]:
+                output = task["output"]
+            if task["thread_agy"] and not session_id:
+                session_id = task["thread_agy"]
         events = db.many(
             "SELECT id,kind,message,created_at FROM events WHERE task_id=? ORDER BY id DESC LIMIT ?",
             (task_id, min(max(event_limit, 1), 500)),
         )
         events.reverse()
+
+    token_usage = _parse_json_field(step.get("token_usage_json"), None)
+    live_steps = _extract_acp_live_steps(events)
+    live_hub_state = None
+    output_refreshed_from_hub = False
+
+    if session_id:
+        hub_snap = _fetch_hub_live_snapshot(session_id)
+        if hub_snap:
+            live_hub_state = {
+                "run_state": hub_snap.get("run_state") or "",
+                "active_background_tasks": hub_snap.get("active_background_tasks") or [],
+                "active_subagents": hub_snap.get("active_subagents") or [],
+                "has_pending_async_work": bool(hub_snap.get("has_pending_async_work")),
+            }
+            if hub_snap.get("live_steps"):
+                live_steps = hub_snap["live_steps"]
+            if isinstance(hub_snap.get("token_usage"), dict) and hub_snap["token_usage"].get("planner_turns"):
+                token_usage = hub_snap["token_usage"]
+            hub_out = (hub_snap.get("output") or "").strip()
+            if hub_out and len(hub_out) > len(output):
+                output = hub_out
+                output_refreshed_from_hub = True
+
+    artifacts = antigravity_artifacts.list_session_artifacts(session_id) if session_id else []
     return {
         "plan_id": plan_id,
         "step_id": step_id,
@@ -286,14 +504,40 @@ def get_step_output(plan_id: str, step_id: str, event_limit: int = 200) -> dict 
         "model": step["model"],
         "effort": step["effort"],
         "mode": step["mode"],
+        "engine": step.get("engine") or "auto",
+        "add_dirs": _parse_json_field(step.get("add_dirs_json"), []),
+        "agent": step.get("agent"),
         "status": step["status"],
         "task_id": task_id,
-        "session_id": step.get("session_id"),
+        "session_id": session_id,
         "output": output,
+        "output_chars": len(output),
+        "output_refreshed_from_hub": output_refreshed_from_hub,
         "error": step.get("error"),
         "events": events,
         "acp_requests": db.acp_requests_for_task(task_id) if task_id else [],
+        "live_steps": live_steps,
+        "live_hub_state": live_hub_state,
+        "token_usage": token_usage,
+        "artifacts": artifacts,
     }
+
+
+def read_step_artifact(plan_id: str, step_id: str, name: str, *, max_chars: int = 32000) -> dict:
+    import antigravity_artifacts
+
+    step = db.one("SELECT * FROM plan_steps WHERE plan_id=? AND id=?", (plan_id, step_id))
+    if not step:
+        raise LookupError("Step not found")
+    session_id = step.get("session_id")
+    if not session_id and step.get("task_id"):
+        task = db.one("SELECT thread_agy FROM tasks WHERE id=?", (step["task_id"],))
+        if task:
+            session_id = task.get("thread_agy")
+    if not session_id:
+        raise LookupError("Step has no Antigravity session_id yet")
+    data = antigravity_artifacts.read_session_artifact(session_id, name, max_chars=max_chars)
+    return {"plan_id": plan_id, "step_id": step_id, **data}
 
 
 def build_step_prompt(plan: dict, step: dict, prior_steps: list[dict], total_steps: int) -> str:
@@ -346,16 +590,21 @@ def build_step_prompt(plan: dict, step: dict, prior_steps: list[dict], total_ste
 
 
 def _cwd_for_machine(plan: dict, machine: str) -> str | None:
+    explicit_cwd = (plan.get("cwd") or "").strip()
+    if explicit_cwd:
+        if machine == "vps" and Path(explicit_cwd).is_dir():
+            return str(Path(explicit_cwd).resolve())
+        ws_direct = db.one(
+            "SELECT cwd FROM machine_workspaces WHERE machine=? AND cwd=?",
+            (machine, explicit_cwd),
+        )
+        if ws_direct and ws_direct.get("cwd"):
+            return ws_direct["cwd"]
     repo_key = plan.get("repo_key")
     if repo_key:
         ws = db.find_workspace_for_repo(machine, repo_key)
         if ws and ws.get("cwd"):
             return ws["cwd"]
-    if machine == "vps" and plan.get("cwd") and Path(plan["cwd"]).is_dir():
-        return plan["cwd"]
-    ws_direct = db.one("SELECT cwd FROM machine_workspaces WHERE machine=? AND cwd=?", (machine, plan.get("cwd") or ""))
-    if ws_direct:
-        return ws_direct["cwd"]
     return None
 
 
@@ -390,6 +639,7 @@ def _launch_step_task(plan: dict, step: dict, all_steps: list[dict], *, prompt_o
     machine = target_machine or step.get("assigned_machine") or "vps"
     cwd = target_cwd or step.get("assigned_cwd") or plan["cwd"]
     prompt = prompt_override or build_step_prompt(plan, step, all_steps, len(all_steps))
+    add_dirs = _parse_json_field(step.get("add_dirs_json"), [])
     task = db.create_task(
         title=f"[{plan['title']}] {step['seq']}. {step['title']}",
         prompt=prompt,
@@ -398,11 +648,14 @@ def _launch_step_task(plan: dict, step: dict, all_steps: list[dict], *, prompt_o
         cwd=cwd,
         discussion=False,
         review=False,
-        backup=(step["mode"] != "plan" and not plan.get("sync_branch")),
+        backup=False,
         agy_model=step["model"],
         agy_effort=step["effort"],
         plan_only=(step["mode"] == "plan"),
         interactive=False,
+        agy_engine=step.get("engine") or "auto",
+        agy_add_dirs=add_dirs,
+        agy_agent=step.get("agent"),
     )
     if resume_session:
         with db.connect() as conn:
@@ -567,6 +820,20 @@ def advance_plans():
             pass
 
 
+def _maybe_activate_sync_branch(plan: dict, new_target_machine: str) -> None:
+    if plan.get("sync_branch") or (plan.get("git_sync_mode") or "auto") == "off":
+        return
+    if new_target_machine in {"vps", "auto"}:
+        return
+    if not plan.get("repo_key") and not (plan.get("cwd") and git_sync.inspect_repo(plan["cwd"])):
+        return
+    with db.connect() as conn:
+        conn.execute(
+            "UPDATE plans SET sync_branch=? WHERE id=? AND sync_branch IS NULL",
+            (f"ai-sync/{plan['id']}", plan["id"]),
+        )
+
+
 def append_steps(plan_id: str, steps: list[dict]) -> dict:
     plan = db.one("SELECT * FROM plans WHERE id=?", (plan_id,))
     if not plan:
@@ -584,11 +851,13 @@ def append_steps(plan_id: str, steps: list[dict]) -> dict:
     ts = db.now()
     with db.connect() as conn:
         for offset, item in enumerate(normalized):
+            add_dirs_json = json.dumps(item["add_dirs"], ensure_ascii=False) if item["add_dirs"] else None
             conn.execute(
-                "INSERT INTO plan_steps(id,plan_id,seq,title,instruction,model,effort,mode,difficulty,reason,target_machine,status,created_at) "
-                "VALUES(?,?,?,?,?,?,?,?,?,?,?,'queued',?)",
+                "INSERT INTO plan_steps(id,plan_id,seq,title,instruction,model,effort,mode,difficulty,reason,target_machine,engine,add_dirs_json,agent,status,created_at) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,'queued',?)",
                 (secrets.token_hex(8), plan_id, next_seq + offset, item["title"], item["instruction"],
-                 item["model"], item["effort"], item["mode"], item["difficulty"], item["reason"], item["target_machine"], ts),
+                 item["model"], item["effort"], item["mode"], item["difficulty"], item["reason"],
+                 item["target_machine"], item["engine"], add_dirs_json, item["agent"], ts),
             )
         if plan["status"] in {"completed", "failed", "paused"}:
             conn.execute(
@@ -597,6 +866,8 @@ def append_steps(plan_id: str, steps: list[dict]) -> dict:
             )
         else:
             conn.execute("UPDATE plans SET updated_at=?,version=version+1 WHERE id=?", (ts, plan_id))
+    for item in normalized:
+        _maybe_activate_sync_branch(plan, item["target_machine"])
     advance_plan(plan_id)
     return get_plan(plan_id)
 
@@ -611,12 +882,14 @@ def reassign_step_machine(plan_id: str, step_id: str, target_machine: str) -> di
     if step["status"] in {"running", "waiting_input"}:
         raise ValueError("Cannot reassign a currently running step")
     resolved = _normalize_machine(target_machine, default="auto")
+    revalidated_dirs = _normalize_add_dirs(_parse_json_field(step.get("add_dirs_json"), []), target_machine=resolved)
+    revalidated_dirs_json = json.dumps(revalidated_dirs, ensure_ascii=False) if revalidated_dirs else None
     ts = db.now()
     with db.connect() as conn:
         new_status = "queued" if step["status"] in {"waiting_device", "failed"} else step["status"]
         conn.execute(
-            "UPDATE plan_steps SET target_machine=?,status=?,sync_status=NULL,error=NULL WHERE id=?",
-            (resolved, new_status, step_id),
+            "UPDATE plan_steps SET target_machine=?,add_dirs_json=?,status=?,sync_status=NULL,error=NULL WHERE id=?",
+            (resolved, revalidated_dirs_json, new_status, step_id),
         )
         if plan["status"] in {"waiting_device", "failed"}:
             conn.execute(
@@ -625,6 +898,7 @@ def reassign_step_machine(plan_id: str, step_id: str, target_machine: str) -> di
             )
         else:
             conn.execute("UPDATE plans SET updated_at=?,version=version+1 WHERE id=?", (ts, plan_id))
+    _maybe_activate_sync_branch(plan, resolved)
     advance_plan(plan_id)
     return get_plan(plan_id)
 
@@ -652,18 +926,21 @@ def retry_step(plan_id: str, step_id: str, *, model: str | None = None, effort: 
     if instruction_patch and instruction_patch.strip():
         new_instruction = f"{new_instruction}\n\n[補充指示]\n{instruction_patch.strip()}"
     new_machine = _normalize_machine(machine, default=step.get("target_machine") or "auto") if machine else (step.get("target_machine") or "auto")
+    revalidated_dirs = _normalize_add_dirs(_parse_json_field(step.get("add_dirs_json"), []), target_machine=new_machine)
+    revalidated_dirs_json = json.dumps(revalidated_dirs, ensure_ascii=False) if revalidated_dirs else None
 
     ts = db.now()
     with db.connect() as conn:
         conn.execute(
-            "UPDATE plan_steps SET model=?,effort=?,instruction=?,target_machine=?,status='queued',task_id=NULL,"
+            "UPDATE plan_steps SET model=?,effort=?,instruction=?,target_machine=?,add_dirs_json=?,status='queued',task_id=NULL,"
             "error=NULL,sync_status=NULL,finished_at=NULL WHERE id=?",
-            (new_model, new_effort, new_instruction, new_machine, step_id),
+            (new_model, new_effort, new_instruction, new_machine, revalidated_dirs_json, step_id),
         )
         conn.execute(
             "UPDATE plans SET status='queued',completed_at=NULL,error=NULL,updated_at=?,version=version+1 WHERE id=?",
             (ts, plan_id),
         )
+    _maybe_activate_sync_branch(plan, new_machine)
     advance_plan(plan_id)
     return get_plan(plan_id)
 

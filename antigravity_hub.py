@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import time
 from pathlib import Path
 from typing import Any
@@ -16,10 +17,19 @@ from typing import Any
 import antigravity
 import hub_bridge
 
+CONVERSATION_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$")
 DEFAULT_POLL_INTERVAL = 1.5
-DEFAULT_IDLE_GRACE = 1.5
+DEFAULT_IDLE_GRACE = 2.5
 DEFAULT_START_TIMEOUT = 45.0
+DEFAULT_BG_STALE_TIMEOUT = float(os.environ.get("AI_MANAGER_HUB_BG_IDLE_TIMEOUT", "1800"))
 MAX_TRANSIENT_POLL_ERRORS = 12
+
+
+def validate_conversation_id(conversation_id: str | None) -> str:
+    clean = (conversation_id or "").strip()
+    if not clean or not CONVERSATION_ID_RE.fullmatch(clean):
+        raise ValueError("Invalid Antigravity Hub conversation_id")
+    return clean
 
 
 def hub_mode() -> str:
@@ -44,9 +54,13 @@ def is_available(socket_path: Path | None = None) -> bool:
 def has_conversation(conversation_id: str, socket_path: Path | None = None) -> bool:
     """Return True if Hub owns conversation_id, False only on explicit 404 not_found."""
     try:
+        clean_cid = validate_conversation_id(conversation_id)
+    except ValueError:
+        return False
+    try:
         hub_bridge.request_bridge(
             "GET",
-            f"/conversations/{conversation_id}/status?since_step=-1",
+            f"/conversations/{clean_cid}/status?since_step=-1",
             socket_path=socket_path,
             timeout=5.0,
         )
@@ -99,6 +113,7 @@ def run(
     poll_interval: float = DEFAULT_POLL_INTERVAL,
     idle_grace: float = DEFAULT_IDLE_GRACE,
     start_timeout: float = DEFAULT_START_TIMEOUT,
+    bg_stale_timeout: float = DEFAULT_BG_STALE_TIMEOUT,
 ) -> tuple[str, str]:
     from runner import PROGRESS_INSTRUCTION, TaskProgress
 
@@ -239,7 +254,7 @@ def run(
                     raise
             time.sleep(min(poll_interval * max(errors, 1), 3.0))
 
-    def _wait_turn(baseline_step: int, init_state: str) -> tuple[str, int]:
+    def _wait_turn(baseline_step: int, init_state: str) -> tuple[str, int, dict[str, Any]]:
         nonlocal last_reported_output
         saw_running = init_state == "RUN_STATE_RUNNING"
         saw_cancelling = False
@@ -248,15 +263,34 @@ def run(
         latest_step = baseline_step
         turn_output = ""
         summary_fallback = ""
+        last_pending_sig = ""
+        last_sub_fingerprint = ""
+        last_activity_mono = time.monotonic()
+        last_seen_mtime = 0.0
+        latest_token_usage: dict[str, Any] = {}
 
         while True:
             status = _fetch_status_with_retry(baseline_step)
             run_state = status.get("run_state") or ""
+            prev_step = latest_step
             latest_step = max(latest_step, int(status.get("last_step_index", baseline_step)))
             turn_output = (status.get("output") or "").strip()
             summary_fallback = (status.get("summary") or "").strip()
             assistant_count = int(status.get("assistant_count") or 0)
             planner_step_count = int(status.get("planner_step_count") or 0)
+            active_bg = status.get("active_background_tasks") or []
+            active_sub = status.get("active_subagents") or []
+            has_pending_async = bool(status.get("has_pending_async_work") or active_bg or active_sub)
+            act_mtime = float(status.get("latest_activity_mtime") or 0.0)
+            sub_fp = "|".join(f"{s.get('conversation_id')}:{s.get('run_state')}:{s.get('update_time')}" for s in active_sub)
+            if isinstance(status.get("token_usage"), dict):
+                latest_token_usage = status["token_usage"]
+
+            if latest_step > prev_step or (act_mtime > 0 and act_mtime > last_seen_mtime) or (sub_fp and sub_fp != last_sub_fingerprint):
+                last_seen_mtime = max(last_seen_mtime, act_mtime)
+                if sub_fp:
+                    last_sub_fingerprint = sub_fp
+                last_activity_mono = time.monotonic()
 
             for tool in status.get("tool_events") or []:
                 key = (int(tool.get("step_index") or 0), str(tool.get("id") or ""), str(tool.get("name") or ""))
@@ -273,20 +307,50 @@ def run(
             if run_state == "RUN_STATE_RUNNING":
                 saw_running = True
                 idle_since = None
+                last_pending_sig = ""
+                last_activity_mono = time.monotonic()
             elif run_state == "RUN_STATE_CANCELLING":
                 saw_running = True
                 saw_cancelling = True
                 idle_since = None
+                last_activity_mono = time.monotonic()
             elif run_state == "RUN_STATE_IDLE":
                 # Progress requires actual planner activity (not merely USER_INPUT).
                 has_planner_progress = assistant_count > 0 or planner_step_count > 0
-                if has_planner_progress or saw_running:
+                if has_pending_async and (has_planner_progress or saw_running):
+                    idle_since = None
+                    pending_labels = [
+                        (f"{b.get('task_id', '').rsplit('/', 1)[-1]}:{(b.get('description') or '')[:60]}".rstrip(":"))
+                        for b in active_bg
+                    ] + [
+                        f"subagent:{(s.get('title') or s.get('conversation_id', '')[:8])[:40]}"
+                        for s in active_sub
+                    ]
+                    sig = " | ".join(pending_labels)
+                    if sig and sig != last_pending_sig:
+                        last_pending_sig = sig
+                        be.event("progress", f"等待背景任務／子代理完成（{sig}）")
+                    if bg_stale_timeout > 0 and (time.monotonic() - last_activity_mono) >= bg_stale_timeout:
+                        be.event(
+                            "hub_bg_timeout",
+                            f"背景任務／子代理逾 {int(bg_stale_timeout)} 秒無日誌或對話進度，結束等待並回報目前輸出（{sig}）",
+                        )
+                        final_text = turn_output or (summary_fallback if baseline_step < 0 else "")
+                        if final_text:
+                            reporter.report(final_text)
+                        return final_text, latest_step, latest_token_usage
+                elif has_planner_progress or saw_running:
                     if idle_since is None:
                         idle_since = time.monotonic()
                     if time.monotonic() - idle_since >= idle_grace:
                         final_status = _fetch_status_with_retry(baseline_step)
                         final_state = final_status.get("run_state") or ""
-                        if final_state in {"RUN_STATE_RUNNING", "RUN_STATE_CANCELLING"}:
+                        final_pending = bool(
+                            final_status.get("has_pending_async_work")
+                            or final_status.get("active_background_tasks")
+                            or final_status.get("active_subagents")
+                        )
+                        if final_state in {"RUN_STATE_RUNNING", "RUN_STATE_CANCELLING"} or final_pending:
                             saw_running = True
                             if final_state == "RUN_STATE_CANCELLING":
                                 saw_cancelling = True
@@ -295,13 +359,15 @@ def run(
                             raise RuntimeError(f"Antigravity Hub conversation entered unexpected state: {final_state or 'unknown'}")
                         else:
                             latest_step = max(latest_step, int(final_status.get("last_step_index", latest_step)))
+                            if isinstance(final_status.get("token_usage"), dict):
+                                latest_token_usage = final_status["token_usage"]
                             final_output_text = (final_status.get("output") or "").strip() or turn_output
                             if saw_cancelling and not final_output_text:
                                 raise RuntimeError("Antigravity Hub conversation was canceled before producing output")
-                            final_text = final_output_text or summary_fallback
+                            final_text = final_output_text or (summary_fallback if baseline_step < 0 else "")
                             if final_text:
                                 reporter.report(final_text)
-                            return final_text, latest_step
+                            return final_text, latest_step, latest_token_usage
                 elif time.monotonic() - turn_started_at > start_timeout:
                     raise RuntimeError("Antigravity Hub conversation did not start executing in time")
             elif run_state == "":
@@ -315,12 +381,23 @@ def run(
     try:
         current_baseline = turn_baseline
         current_init = initial_run_state
+        cumulative_tokens = {"input_tokens": 0, "cache_read_tokens": 0, "output_tokens": 0, "planner_turns": 0, "tool_calls": 0}
         while True:
-            turn_text, latest_step = _wait_turn(current_baseline, current_init)
+            turn_text, latest_step, turn_tokens = _wait_turn(current_baseline, current_init)
+            for k in ("input_tokens", "cache_read_tokens", "output_tokens", "planner_turns", "tool_calls"):
+                cumulative_tokens[k] += int(turn_tokens.get(k) or 0)
+            tot_in = cumulative_tokens["input_tokens"] + cumulative_tokens["cache_read_tokens"]
+            cumulative_tokens["cache_hit_ratio"] = round(cumulative_tokens["cache_read_tokens"] / tot_in, 4) if tot_in else 0.0
             if turn_text:
                 output_segments.append(turn_text)
             final_output = "\n\n".join(output_segments).strip()
             be.runtime(output=final_output)
+            try:
+                import db
+                if cumulative_tokens["planner_turns"] > 0:
+                    db.update_plan_step_metrics(task_id, token_usage=cumulative_tokens)
+            except Exception:
+                pass
             be.settle_inputs("resolved")
 
             pending = be.take_inputs()
@@ -331,6 +408,12 @@ def run(
             if not followup.strip():
                 be.settle_inputs("resolved")
                 return final_output, conversation_id
+            parsed_followup_slash = antigravity.split_leading_slash_command(followup.strip())
+            if parsed_followup_slash:
+                be.settle_inputs("uncertain")
+                raise RuntimeError(
+                    f"Antigravity Hub 對話不支援展開前導斜槓指令 /{parsed_followup_slash[0]}；請改開新 ACP 步驟執行"
+                )
             hub_bridge.request_bridge(
                 "POST",
                 f"/conversations/{conversation_id}/message",
@@ -344,3 +427,61 @@ def run(
     except Exception:
         be.settle_inputs("uncertain")
         raise
+
+
+def list_conversations(
+    *,
+    limit: int = 20,
+    project_id: str | None = None,
+    include_archived: bool = False,
+    socket_path: Path | None = None,
+) -> dict[str, Any]:
+    import urllib.parse
+    qs = urllib.parse.urlencode({
+        "limit": min(max(int(limit or 20), 1), 100),
+        "include_archived": "true" if include_archived else "false",
+        **({"project_id": project_id} if project_id else {}),
+    })
+    return hub_bridge.request_bridge("GET", f"/conversations?{qs}", socket_path=socket_path, timeout=15.0)
+
+
+def get_conversation_detail(
+    conversation_id: str,
+    *,
+    socket_path: Path | None = None,
+) -> dict[str, Any]:
+    import antigravity_artifacts
+    clean_cid = validate_conversation_id(conversation_id)
+    status = hub_bridge.request_bridge(
+        "GET",
+        f"/conversations/{clean_cid}/status?since_step=-1",
+        socket_path=socket_path,
+        timeout=15.0,
+    )
+    status["artifacts"] = antigravity_artifacts.list_session_artifacts(clean_cid)
+    return status
+
+
+def send_conversation_message(
+    conversation_id: str,
+    text: str,
+    *,
+    model: str | None = None,
+    socket_path: Path | None = None,
+) -> dict[str, Any]:
+    clean_cid = validate_conversation_id(conversation_id)
+    clean = (text or "").strip()
+    if not clean:
+        raise ValueError("Message text is required")
+    parsed_slash = antigravity.split_leading_slash_command(clean)
+    if parsed_slash:
+        raise ValueError(
+            f"Antigravity Hub 原生對話不支援展開前導斜槓指令 /{parsed_slash[0]}；請改用 create_plan 建立 ACP 步驟執行"
+        )
+    return hub_bridge.request_bridge(
+        "POST",
+        f"/conversations/{clean_cid}/message",
+        {"text": clean, "model": model},
+        socket_path=socket_path,
+        timeout=35.0,
+    )

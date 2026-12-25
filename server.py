@@ -330,7 +330,8 @@ def validate_ai_settings(codex_model, codex_effort):
 
 def validate_machine(machine):
     if machine != "vps" and not db.one("SELECT name FROM machines WHERE name=? AND disabled=0", (machine,)):
-        raise HTTPException(400, "Unknown machine")
+        avail = ["vps"] + [r["name"] for r in db.many("SELECT name FROM machines WHERE disabled=0 AND name!='vps' ORDER BY name")]
+        raise HTTPException(400, f'Unknown machine "{machine}"; available: {", ".join(avail)}')
 
 
 def validate_destination(machine, cwd):
@@ -384,25 +385,29 @@ def archive_workspace(body: WorkspaceArchiveIn, _=Depends(owner)):
     return {"archived": body.archived}
 
 
-@app.get("/ai/api/workspaces")
-def workspaces(machine: str = "vps", _=Depends(owner)):
-    validate_machine(machine)
+def _workspaces_for_machine(machine: str, *, include_machine: bool = False) -> list[dict]:
     paths = set()
     if machine == "vps":
         root = Path(os.environ.get("AI_MANAGER_PROJECT_ROOT", Path(__file__).parent.parent))
         if root.is_dir():
-            paths.update(str(path.resolve()) for path in root.iterdir()
-                         if path.is_dir() and not path.name.startswith("."))
+            paths.update(
+                str(path.resolve()) for path in root.iterdir()
+                if path.is_dir() and not path.name.startswith(".") and not db._is_non_primary_workspace_path(str(path))
+            )
     for row in db.many("""SELECT cwd FROM tasks WHERE machine=?
                           UNION SELECT cwd FROM projects WHERE machine=?
                           UNION SELECT s.cwd FROM schedules s
                           JOIN ai_presets p ON p.id=s.preset_id WHERE p.machine=?""",
                        (machine, machine, machine)):
         if row["cwd"] and (machine != "vps" or Path(row["cwd"]).is_dir()):
-            paths.add(str(Path(row["cwd"]).resolve()) if machine == "vps" else row["cwd"])
+            resolved = str(Path(row["cwd"]).resolve()) if machine == "vps" else row["cwd"]
+            if not db._is_non_primary_workspace_path(resolved):
+                paths.add(resolved)
     for row in db.many("SELECT cwd FROM machine_workspaces WHERE machine=?", (machine,)):
         if row["cwd"]:
-            paths.add(str(Path(row["cwd"]).resolve()) if machine == "vps" and Path(row["cwd"]).is_dir() else row["cwd"])
+            resolved = str(Path(row["cwd"]).resolve()) if machine == "vps" and Path(row["cwd"]).is_dir() else row["cwd"]
+            if not db._is_non_primary_workspace_path(resolved):
+                paths.add(resolved)
     sync_map = {
         row["cwd"]: row
         for row in db.many("SELECT * FROM machine_workspaces WHERE machine=?", (machine,))
@@ -413,6 +418,8 @@ def workspaces(machine: str = "vps", _=Depends(owner)):
             "name": path.rstrip("/\\").replace("\\", "/").rsplit("/", 1)[-1] or path,
             "cwd": path,
         }
+        if include_machine:
+            entry["machine"] = machine
         s = sync_map.get(path)
         if s:
             entry.update({
@@ -430,6 +437,20 @@ def workspaces(machine: str = "vps", _=Depends(owner)):
         if item["cwd"] in archived:
             item["archived"] = True
     return sorted(items, key=lambda item: (item["name"].casefold(), item["cwd"]))
+
+
+@app.get("/ai/api/workspaces")
+def workspaces(machine: str = "vps", _=Depends(owner)):
+    if (machine or "").strip().lower() == "all":
+        machines = ["vps"] + [
+            r["name"] for r in db.many("SELECT name FROM machines WHERE disabled=0 AND name!='vps' ORDER BY name")
+        ]
+        all_items: list[dict] = []
+        for m in machines:
+            all_items.extend(_workspaces_for_machine(m, include_machine=True))
+        return sorted(all_items, key=lambda item: (item["machine"] != "vps", item["machine"].casefold(), item["name"].casefold(), item["cwd"]))
+    validate_machine(machine)
+    return _workspaces_for_machine(machine)
 
 
 @app.get("/ai/api/presets")
@@ -1483,6 +1504,9 @@ class PlanStepSpec(BaseModel):
     difficulty: Literal["simple", "moderate", "complex"] = "moderate"
     reason: str = Field(default="", max_length=500)
     machine: str | None = Field(default=None, max_length=60)
+    engine: Literal["auto", "hub", "acp"] = "auto"
+    add_dirs: list[str] = Field(default_factory=list, max_length=8)
+    agent: str | None = Field(default=None, max_length=64)
 
 
 class PlanCreate(BaseModel):
@@ -1493,6 +1517,7 @@ class PlanCreate(BaseModel):
     repo_key: str | None = Field(default=None, max_length=240)
     default_machine: str = Field(default="auto", max_length=60)
     hub_project_mode: str = Field(default="outside_of_project", max_length=40)
+    git_sync_mode: Literal["auto", "always", "off"] = "auto"
     steps: list[PlanStepSpec] = Field(min_length=1, max_length=30)
 
 
@@ -1523,6 +1548,12 @@ class PlanStepMessage(BaseModel):
 class AcpAnswerBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     result: dict
+
+
+class HubMessageBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    text: str = Field(min_length=1, max_length=20000)
+    model: str | None = Field(default=None, max_length=80)
 
 
 class WebPushKeys(BaseModel):
@@ -1587,7 +1618,7 @@ def devices_overview(refresh_vps: bool = False, _=Depends(owner)):
     if refresh_vps or not db.one("SELECT machine FROM machine_health WHERE machine='vps'"):
         try:
             import scheduler
-            scheduler.sync_vps_workspaces([str(PROJECT_ROOT)])
+            scheduler.sync_vps_workspaces()
         except Exception:
             pass
     return db.list_machine_overview()
@@ -1611,14 +1642,16 @@ def create_plan(body: PlanCreate, _=Depends(owner)):
             default_machine=body.default_machine,
             repo_key=body.repo_key,
             hub_project_mode=body.hub_project_mode,
+            git_sync_mode=body.git_sync_mode,
         )
     except ValueError as exc:
         raise HTTPException(400, str(exc))
 
 
 @app.get("/ai/api/plans/{plan_id}")
-def get_plan(plan_id: str, _=Depends(owner)):
-    row = plans.get_plan(plan_id)
+def get_plan(plan_id: str, include_output: bool | None = None, _=Depends(owner)):
+    want_output = (False if _ == "mcp" else True) if include_output is None else bool(include_output)
+    row = plans.get_plan(plan_id, include_output=want_output)
     if not row:
         raise HTTPException(404, "Plan not found")
     return row
@@ -1630,6 +1663,22 @@ def get_step_output(plan_id: str, step_id: str, event_limit: int = Query(default
     if not row:
         raise HTTPException(404, "Step not found")
     return row
+
+
+@app.get("/ai/api/plans/{plan_id}/steps/{step_id}/artifact")
+def read_step_artifact(
+    plan_id: str,
+    step_id: str,
+    name: str = Query(min_length=1, max_length=240),
+    max_chars: int = Query(default=32000, ge=200, le=120000),
+    _=Depends(owner),
+):
+    try:
+        return plans.read_step_artifact(plan_id, step_id, name, max_chars=max_chars)
+    except (LookupError, FileNotFoundError) as exc:
+        raise HTTPException(404, str(exc))
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
 
 
 @app.post("/ai/api/plans/{plan_id}/steps")
@@ -1685,6 +1734,52 @@ def answer_acp_request(request_id: str, body: AcpAnswerBody, _=Depends(owner)):
         return db.answer_acp_request(request_id, body.result)
     except ValueError as exc:
         raise HTTPException(400, str(exc))
+
+
+@app.get("/ai/api/hub/conversations")
+def hub_conversations(
+    conversation_id: str | None = None,
+    limit: int = Query(default=20, ge=1, le=100),
+    project_id: str | None = None,
+    include_archived: bool = False,
+    _=Depends(owner),
+):
+    import antigravity_hub
+    import hub_bridge
+    try:
+        if conversation_id is not None:
+            clean_cid = antigravity_hub.validate_conversation_id(conversation_id)
+            return antigravity_hub.get_conversation_detail(clean_cid)
+        return antigravity_hub.list_conversations(
+            limit=limit,
+            project_id=project_id,
+            include_archived=include_archived,
+        )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    except hub_bridge.BridgeHTTPError as exc:
+        raise HTTPException(exc.status if exc.status in (400, 404, 409) else 502, str(exc))
+    except (ConnectionError, TimeoutError, OSError) as exc:
+        raise HTTPException(503, f"Antigravity Hub Bridge unavailable: {exc}")
+
+
+@app.post("/ai/api/hub/conversations/{conversation_id}/message")
+def send_hub_message(conversation_id: str, body: HubMessageBody, _=Depends(owner)):
+    import antigravity_hub
+    import hub_bridge
+    try:
+        clean_cid = antigravity_hub.validate_conversation_id(conversation_id)
+        return antigravity_hub.send_conversation_message(
+            clean_cid,
+            body.text,
+            model=body.model,
+        )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    except hub_bridge.BridgeHTTPError as exc:
+        raise HTTPException(exc.status if exc.status in (400, 404, 409) else 502, str(exc))
+    except (ConnectionError, TimeoutError, OSError) as exc:
+        raise HTTPException(503, f"Antigravity Hub Bridge unavailable: {exc}")
 
 
 @app.get("/ai/api/plans/{plan_id}/stream")

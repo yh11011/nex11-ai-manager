@@ -46,7 +46,7 @@ class EventTests(unittest.TestCase):
         definitions = self.rpc(token, 'events/list').json()['result']['events']
         self.assertEqual(len(definitions), 3)
         tools = self.rpc(token, 'tools/list').json()['result']['tools']
-        self.assertEqual(len(tools), 13)
+        self.assertEqual(len(tools), 17)
         result = self.rpc(token, 'tools/call', {'name': 'list_plans'}).json()['result']
         self.assertFalse(result['isError'])
         self.assertEqual(result['structuredContent']['items'], [])

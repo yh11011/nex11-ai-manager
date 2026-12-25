@@ -278,6 +278,92 @@ class MultiDeviceSyncTests(unittest.TestCase):
         self.assertEqual(reassigned.status_code, 200)
         self.assertEqual(reassigned.json()["steps"][2]["target_machine"], "windows")
 
+    def test_explicit_cwd_overrides_repo_key_and_excludes_release_snapshots(self):
+        shared_base = self.base / "shared_base"
+        shared_base.mkdir()
+        bare, primary, _ = _init_repo_pair(shared_base)
+        vps_root = primary.parent
+        old_copy = vps_root / "nex11-study"
+        _git(self.base, "clone", str(bare), str(old_copy))
+        releases_dir = vps_root / "study-releases"
+        releases_dir.mkdir()
+        release_snap = releases_dir / "04ff47e"
+        _git(self.base, "clone", str(bare), str(release_snap))
+
+        # scan_workspaces must exclude *-releases/* snapshots
+        scanned = self.git_sync.scan_workspaces([vps_root], max_depth=3)
+        scanned_cwds = {r["cwd"] for r in scanned}
+        self.assertIn(str(primary.resolve()), scanned_cwds)
+        self.assertNotIn(str(release_snap.resolve()), scanned_cwds)
+
+        # Even if stale DB rows exist for old_copy and release_snap with newer timestamps,
+        # an explicit plan cwd MUST ALWAYS win over repo_key lookup!
+        rk = self.git_sync.inspect_repo(primary)["repo_key"]
+        self.db.upsert_machine_sync(
+            "vps",
+            platform_name="linux",
+            tools={"tools": {"git": {"available": True}, "agy": {"available": True}}},
+            workspace_roots=[str(vps_root)],
+            workspaces=[
+                {"cwd": str(release_snap.resolve()), "repo_key": rk, "name": "04ff47e", "branch": "HEAD", "head_sha": "aaa"},
+                {"cwd": str(old_copy.resolve()), "repo_key": rk, "name": "nex11-study", "branch": "ai-sync/old", "head_sha": "bbb"},
+                {"cwd": str(primary.resolve()), "repo_key": rk, "name": "study", "branch": "main", "head_sha": "ccc"},
+            ],
+        )
+        # Deterministic find_workspace_for_repo also prefers primary main repo over release/old branch
+        best = self.db.find_workspace_for_repo("vps", rk)
+        self.assertEqual(best["cwd"], str(primary.resolve()))
+
+        with mock.patch("model_capabilities.resolve_agy_selection", return_value=("gemini-4-neon-medium", "medium")):
+            res = self.client.post("/ai/api/plans", headers=self.owner_headers, json={
+                "title": "明確路徑測試",
+                "goal": "必須精準跑在 primary 而不是舊副本",
+                "cwd": str(primary),
+                "default_machine": "vps",
+                "steps": [{
+                    "title": "單機 VPS 步驟",
+                    "instruction": "檢查正式目錄",
+                    "model": "gemini-4-neon-medium",
+                    "machine": "vps",
+                }],
+            })
+        self.assertEqual(res.status_code, 200, res.text)
+        plan = res.json()
+        self.assertEqual(plan["steps"][0]["assigned_cwd"], str(primary.resolve()))
+        # Default git_sync_mode=auto on single-VPS plan must NOT create sync_branch!
+        self.assertIsNone(plan["sync_branch"])
+        self.assertEqual(plan["git_sync_mode"], "auto")
+
+        # Explicit git_sync_mode=always creates sync_branch; plan_only step still skips pre/post git_sync!
+        import runner
+        with mock.patch("model_capabilities.resolve_agy_selection", return_value=("gemini-4-neon-medium", "medium")):
+            res2 = self.client.post("/ai/api/plans", headers=self.owner_headers, json={
+                "title": "唯讀跳過同步測試",
+                "goal": "驗證 plan_only 絕不注入前置合併",
+                "cwd": str(primary),
+                "default_machine": "vps",
+                "git_sync_mode": "always",
+                "steps": [{
+                    "title": "唯讀步驟",
+                    "instruction": "只讀取不修改",
+                    "model": "gemini-4-neon-medium",
+                    "mode": "plan",
+                    "machine": "vps",
+                }],
+            })
+        self.assertEqual(res2.status_code, 200, res2.text)
+        plan2 = res2.json()
+        self.assertTrue(plan2["sync_branch"].startswith("ai-sync/"))
+        task_id = plan2["steps"][0]["task_id"]
+        with mock.patch("git_sync.prepare_sync_state") as pre_mock, \
+             mock.patch("git_sync.commit_and_push_sync") as post_mock, \
+             mock.patch("antigravity_hub.is_available", return_value=False), \
+             mock.patch("antigravity.run", return_value=("plan ok", "sess-ro-1")):
+            out, sid = runner.run_ai(task_id, "agy", "只讀取不修改", str(primary), None)
+        self.assertEqual((out, sid), ("plan ok", "sess-ro-1"))
+        pre_mock.assert_not_called()
+        post_mock.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

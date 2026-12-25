@@ -254,3 +254,65 @@ class SlashCommandTests(unittest.TestCase):
         with self.assertRaises(RuntimeError) as ctx:
             run_with_prompt('/goal 測試', extra_args=('OMIT_COMMANDS',))
         self.assertIn('available_commands_update', str(ctx.exception))
+
+    def test_namespaced_skills_and_acp_flags(self):
+        import json
+        import antigravity
+        import plans
+        import runner
+
+        parsed = antigravity.split_leading_slash_command('/stitch::generate-design 建立首頁')
+        self.assertEqual(parsed, ('stitch::generate-design', '/stitch::generate-design', '建立首頁'))
+        self.assertIsNone(antigravity.split_leading_slash_command('/tmp/foo/bar 檢查檔案'))
+        self.assertIsNone(antigravity.split_leading_slash_command('https://example.com/a'))
+
+        extra = Path(self.tmp.name) / 'extra-lib'
+        extra.mkdir()
+
+        # engine='hub' combined with ACP-only features must fail fast
+        with mock.patch('model_capabilities.resolve_agy_selection', return_value=('gemini-4-neon-medium', 'medium')):
+            with self.assertRaises(ValueError):
+                plans.create_plan(
+                    title='Conflict', goal='Test', cwd=self.tmp.name,
+                    steps=[{'title': 'S1', 'instruction': '/goal 跑到底', 'model': 'gemini-4-neon-medium', 'engine': 'hub'}],
+                )
+            with self.assertRaises(ValueError):
+                plans.create_plan(
+                    title='Conflict2', goal='Test', cwd=self.tmp.name,
+                    steps=[{'title': 'S1', 'instruction': 'hi', 'model': 'gemini-4-neon-medium', 'engine': 'hub', 'agent': 'challenger'}],
+                )
+
+            # add_dirs + agent auto-route to agy acp (bypassing Hub) and pass --add-dir & --agent flags
+            plan = plans.create_plan(
+                title='Dual Engine', goal='Route add_dirs+agent to ACP', cwd=self.tmp.name,
+                default_machine='vps',
+                steps=[{
+                    'title': 'Cross Repo Review',
+                    'instruction': '審查跨專案介面',
+                    'model': 'gemini-4-neon-medium',
+                    'add_dirs': [str(extra)],
+                    'agent': 'challenger',
+                }],
+            )
+        task_id = plan['steps'][0]['task_id']
+        with mock.patch('antigravity_hub.is_available', return_value=True), \
+             mock.patch('antigravity_hub.run') as hub_mock, \
+             mock.patch('antigravity.run', return_value=('acp ok', 'sess-acp-flags')) as acp_mock:
+            out, sid = runner.run_ai(task_id, 'agy', '審查跨專案介面', self.tmp.name, None)
+        self.assertEqual((out, sid), ('acp ok', 'sess-acp-flags'))
+        hub_mock.assert_not_called()
+        passed_settings = acp_mock.call_args.args[4]
+        self.assertEqual(passed_settings['agy_agent'], 'challenger')
+        self.assertEqual(json.loads(passed_settings['agy_add_dirs_json']), [str(extra.resolve())])
+
+        # Explicit engine='hub' must fail-fast when Hub is offline instead of silently falling back to ACP
+        with mock.patch('model_capabilities.resolve_agy_selection', return_value=('gemini-4-neon-medium', 'medium')):
+            hub_plan = plans.create_plan(
+                title='Strict Hub', goal='Fail fast if Hub offline', cwd=self.tmp.name,
+                default_machine='vps',
+                steps=[{'title': 'S1', 'instruction': 'hi', 'model': 'gemini-4-neon-medium', 'engine': 'hub'}],
+            )
+        hub_tid = hub_plan['steps'][0]['task_id']
+        with mock.patch('antigravity_hub.is_available', return_value=False):
+            with self.assertRaises(RuntimeError):
+                runner.run_ai(hub_tid, 'agy', 'hi', self.tmp.name, None)

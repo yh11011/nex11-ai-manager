@@ -316,7 +316,10 @@ def init():
                                  ("workspace_base", "TEXT"), ("queue_reason", "TEXT"),
                                  ("tmux_session", "TEXT"), ("tmux_socket", "TEXT"),
                                  ("worker_pid", "INTEGER"), ("ai_pid", "INTEGER"),
-                                 ("runtime_finished_at", "INTEGER")):
+                                 ("runtime_finished_at", "INTEGER"),
+                                 ("agy_engine", "TEXT NOT NULL DEFAULT 'auto'"),
+                                 ("agy_add_dirs_json", "TEXT"),
+                                 ("agy_agent", "TEXT")):
             if name not in columns:
                 db.execute(f"ALTER TABLE tasks ADD COLUMN {name} {definition}")
         if "codex_mode" not in columns:
@@ -431,6 +434,12 @@ def init():
           PRIMARY KEY(machine, cwd)
         );
         CREATE INDEX IF NOT EXISTS machine_workspaces_repo ON machine_workspaces(repo_key, machine);
+        CREATE TABLE IF NOT EXISTS workspace_registry (
+          machine TEXT NOT NULL,
+          cwd TEXT NOT NULL,
+          archived INTEGER NOT NULL DEFAULT 0,
+          PRIMARY KEY(machine, cwd)
+        );
         CREATE TABLE IF NOT EXISTS machine_health (
           machine TEXT PRIMARY KEY,
           platform TEXT NOT NULL DEFAULT '',
@@ -446,6 +455,7 @@ def init():
             ("sync_branch", "TEXT"),
             ("default_machine", "TEXT NOT NULL DEFAULT 'auto'"),
             ("hub_project_mode", "TEXT NOT NULL DEFAULT 'outside_of_project'"),
+            ("git_sync_mode", "TEXT NOT NULL DEFAULT 'auto'"),
         ):
             if col not in plan_cols:
                 db.execute(f"ALTER TABLE plans ADD COLUMN {col} {definition}")
@@ -457,9 +467,21 @@ def init():
             ("sync_head_before", "TEXT"),
             ("sync_head_after", "TEXT"),
             ("sync_status", "TEXT"),
+            ("engine", "TEXT NOT NULL DEFAULT 'auto'"),
+            ("add_dirs_json", "TEXT"),
+            ("agent", "TEXT"),
+            ("token_usage_json", "TEXT"),
         ):
             if col not in step_cols:
                 db.execute(f"ALTER TABLE plan_steps ADD COLUMN {col} {definition}")
+        mcp_audit_cols = {row["name"] for row in db.execute("PRAGMA table_info(mcp_audit)")}
+        for col, definition in (
+            ("duration_ms", "INTEGER"),
+            ("target_id", "TEXT"),
+            ("detail", "TEXT"),
+        ):
+            if col not in mcp_audit_cols:
+                db.execute(f"ALTER TABLE mcp_audit ADD COLUMN {col} {definition}")
         db.execute("""CREATE TRIGGER IF NOT EXISTS conversation_settings_status_event
             AFTER UPDATE OF settings_status,settings_error ON conversations
             BEGIN INSERT INTO conversation_events(task_id,payload,created_at)
@@ -502,10 +524,20 @@ def many(sql, params=()):
         return [dict(row) for row in db.execute(sql, params).fetchall()]
 
 
-def record_mcp_audit(client_id, tool, outcome):
+def record_mcp_audit(client_id, tool, outcome, *, duration_ms=None, target_id=None, detail=None):
     with connect() as conn:
-        conn.execute('INSERT INTO mcp_audit(created_at,client_id,tool,outcome) VALUES(?,?,?,?)',
-                     (now(), client_id, tool, outcome))
+        conn.execute(
+            'INSERT INTO mcp_audit(created_at,client_id,tool,outcome,duration_ms,target_id,detail) VALUES(?,?,?,?,?,?,?)',
+            (
+                now(),
+                client_id,
+                tool,
+                outcome,
+                int(duration_ms) if duration_ms is not None else None,
+                str(target_id)[:200] if target_id else None,
+                str(detail)[:500] if detail else None,
+            ),
+        )
 
 
 def record_terminal_audit(
@@ -616,7 +648,8 @@ def approve_task(task_id):
 
 def create_task(title, prompt, machine, provider, cwd, discussion=False, review=False, backup=True,
                 codex_model=None, codex_effort=None, agy_model=None, agy_effort=None,
-                plan_only=False, interactive=False, codex_mode='direct', connection=None):
+                plan_only=False, interactive=False, codex_mode='direct', connection=None,
+                agy_engine='auto', agy_add_dirs=None, agy_agent=None):
     if provider == 'codex':
         from slash_commands import creation_settings
         settings = creation_settings(prompt, provider, plan_only)
@@ -642,12 +675,15 @@ def create_task(title, prompt, machine, provider, cwd, discussion=False, review=
         title = generate_title(prompt)
     task_id = secrets.token_hex(8)
     ts = now()
+    add_dirs_blob = json.dumps(list(agy_add_dirs), ensure_ascii=False) if agy_add_dirs else None
     with (nullcontext(connection) if connection is not None else connect()) as db:
         db.execute("""INSERT INTO tasks(id,title,prompt,machine,provider,cwd,discussion,review,backup,
-                      codex_model,codex_effort,agy_model,agy_effort,plan_only,created_at,updated_at,codex_mode)
-                      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                      codex_model,codex_effort,agy_model,agy_effort,plan_only,created_at,updated_at,codex_mode,
+                      agy_engine,agy_add_dirs_json,agy_agent)
+                      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                    (task_id, title, prompt, machine, provider, cwd, int(discussion), int(review), int(backup),
-                    codex_model, codex_effort, agy_model, agy_effort, int(plan_only), ts, ts, codex_mode))
+                    codex_model, codex_effort, agy_model, agy_effort, int(plan_only), ts, ts, codex_mode,
+                    agy_engine or 'auto', add_dirs_blob, agy_agent))
         db.execute("INSERT INTO events(task_id,kind,message,created_at) VALUES(?,?,?,?)",
                    (task_id, "created", "任務已排隊", ts))
         if interactive:
@@ -2579,13 +2615,75 @@ def machine_has_tool(machine, tool_name):
     return machine == "vps"
 
 
+def _is_non_primary_workspace_path(cwd: str) -> bool:
+    norm = (cwd or "").replace("\\", "/")
+    parts = [p for p in norm.split("/") if p]
+    for part in parts:
+        if part.endswith("-releases") or part == "releases" or part.startswith(".ai-worktrees-") or part == "plan-workspaces":
+            return True
+    return False
+
+
 def find_workspace_for_repo(machine, repo_key):
     if not repo_key:
         return None
-    return one(
-        "SELECT * FROM machine_workspaces WHERE machine=? AND repo_key=? ORDER BY updated_at DESC LIMIT 1",
+    rows = many(
+        "SELECT * FROM machine_workspaces WHERE machine=? AND repo_key=?",
         (machine, repo_key),
     )
+    if not rows:
+        return None
+    try:
+        archived = {
+            r["cwd"]
+            for r in many(
+                "SELECT cwd FROM workspace_registry WHERE machine=? AND archived=1",
+                (machine,),
+            )
+        }
+    except sqlite3.OperationalError:
+        archived = set()
+    candidates = [
+        r for r in rows
+        if r.get("cwd") not in archived and not _is_non_primary_workspace_path(r.get("cwd") or "")
+    ]
+    if not candidates:
+        candidates = rows
+    repo_leaf = repo_key.rstrip("/").rsplit("/", 1)[-1].lower()
+
+    def _rank(row):
+        cwd = (row.get("cwd") or "").replace("\\", "/")
+        parts = [p for p in cwd.split("/") if p]
+        leaf = parts[-1].lower() if parts else ""
+        branch = (row.get("branch") or "").strip()
+        is_detached = 1 if (not branch or branch == "HEAD") else 0
+        is_main = 0 if branch in {"main", "master"} else 1
+        leaf_match = 0 if leaf == repo_leaf else 1
+        return (is_detached, is_main, len(parts), leaf_match, -int(row.get("updated_at") or 0), cwd)
+
+    candidates.sort(key=_rank)
+    return candidates[0]
+
+
+def has_other_online_machine_for_repo(repo_key, *, exclude="vps", threshold_sec=MACHINE_ONLINE_WINDOW):
+    if not repo_key:
+        return False
+    rows = many(
+        "SELECT DISTINCT machine FROM machine_workspaces WHERE repo_key=? AND machine!=?",
+        (repo_key, exclude),
+    )
+    for row in rows:
+        if is_machine_online(row["machine"], threshold_sec=threshold_sec):
+            return True
+    return False
+
+
+def update_plan_step_metrics(task_id, *, token_usage=None):
+    if token_usage is None:
+        return
+    blob = json.dumps(token_usage, ensure_ascii=False)
+    with connect() as conn:
+        conn.execute("UPDATE plan_steps SET token_usage_json=? WHERE task_id=?", (blob, task_id))
 
 
 def update_plan_step_sync(task_id, *, sync_head_before=None, sync_head_after=None, sync_status=None):

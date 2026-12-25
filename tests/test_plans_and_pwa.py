@@ -337,7 +337,7 @@ class PlansAcpMcpPwaTest(unittest.TestCase):
         self.assertIn("https://claude.ai", mcp_app.ALLOWED_ORIGINS)
         self.assertIn("https://gemini.google.com", mcp_app.ALLOWED_ORIGINS)
         self.assertIn("https://chatgpt.com", mcp_app.ALLOWED_ORIGINS)
-        self.assertEqual(len(mcp_app.TOOLS) + 2, 13)
+        self.assertEqual(len(mcp_app.TOOLS) + 2, 17)
 
 
 if __name__ == "__main__":

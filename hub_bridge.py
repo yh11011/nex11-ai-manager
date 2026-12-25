@@ -270,13 +270,50 @@ def _load_full_step_contents(full_path: Path, step_indices: set[int]) -> dict[in
     return found
 
 
+BG_TASK_START_RE = re.compile(r"Tool is running as a background task with task id:\s*(\S+)")
+BG_TASK_LOG_RE = re.compile(r"Task logs are available at:\s*file://([^\s\n]+)")
+BG_TASK_DESC_RE = re.compile(r"Task Description:\s*(.+)")
+SYS_SENDER_RE = re.compile(r"sender=(\S+)")
+SYS_TASK_ID_RE = re.compile(r'Task id "([^"]+)"')
+SYS_CONTENT_RE = re.compile(r"content=(.*)", re.DOTALL)
+MANAGE_CANCELLED_RE = re.compile(r'Task "([^"]+)" cancelled\.')
+MANAGE_STATUS_DONE_RE = re.compile(r"Task:\s*(\S+)\s*\nStatus:\s*(DONE|FAILED|CANCELLED|KILLED|ERROR)\b")
+
+
+def _is_truthy_arg(value: Any) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        return value.strip().strip('"').lower() in {"true", "1", "yes"}
+    return bool(value)
+
+
+def _parse_steps_arg(raw: Any) -> list[dict[str, str]]:
+    data = raw
+    if isinstance(raw, str):
+        try:
+            data = json.loads(raw)
+        except ValueError:
+            return []
+    if not isinstance(data, list):
+        return []
+    parsed: list[dict[str, str]] = []
+    for item in data:
+        if isinstance(item, dict) and item.get("title"):
+            parsed.append({
+                "title": str(item["title"])[:200],
+                "status": str(item.get("status") or "pending")[:40],
+            })
+    return parsed[:20]
+
+
 def read_transcript_state(
     app_data_dir: Path,
     conversation_id: str,
     *,
     since_step: int = -1,
 ) -> dict[str, Any]:
-    """Read visible assistant replies and tool activity from Antigravity transcript logs."""
+    """Read visible assistant replies, tool activity, background tasks, steps, and tokens."""
     logs_dir = app_data_dir / "brain" / conversation_id / ".system_generated" / "logs"
     compact_path = logs_dir / "transcript.jsonl"
     full_path = logs_dir / "transcript_full.jsonl"
@@ -289,6 +326,17 @@ def read_transcript_state(
             "assistant_count": 0,
             "output": "",
             "tool_events": [],
+            "active_background_tasks": [],
+            "live_steps": [],
+            "token_usage": {
+                "input_tokens": 0,
+                "cache_read_tokens": 0,
+                "output_tokens": 0,
+                "planner_turns": 0,
+                "tool_calls": 0,
+                "cache_hit_ratio": 0.0,
+            },
+            "latest_activity_mtime": 0.0,
         }
 
     last_step = since_step
@@ -297,6 +345,17 @@ def read_transcript_state(
     raw_assistant: list[tuple[int, str, bool]] = []
     truncated_indices: set[int] = set()
     tool_events: list[dict[str, Any]] = []
+    pending_bg_tasks: dict[str, dict[str, Any]] = {}
+    daemon_step_indices: set[int] = set()
+    daemon_cmd_prefixes: list[str] = []
+    live_steps: list[dict[str, str]] = []
+    in_tok = 0
+    cache_tok = 0
+    out_tok = 0
+    total_tool_calls = 0
+
+    def _clean_tid(raw_tid: str) -> str:
+        return raw_tid.strip().strip(".,;:'\"`)")
 
     try:
         with compact_path.open("r", encoding="utf-8", errors="replace") as handle:
@@ -311,22 +370,91 @@ def read_transcript_state(
                 if not isinstance(entry, dict):
                     continue
                 step_idx = entry.get("step_index")
+                entry_type = entry.get("type")
+                entry_status = entry.get("status")
+                entry_content = entry.get("content") if isinstance(entry.get("content"), str) else ""
+
                 if isinstance(step_idx, int) and step_idx > last_step:
                     last_step = step_idx
-                if entry.get("type") == "USER_INPUT" or entry.get("source") == "USER_EXPLICIT":
+                if entry_type == "USER_INPUT" or entry.get("source") == "USER_EXPLICIT":
                     user_turn_count += 1
+
+                # Track daemon tool calls, update_steps, and background task lifecycle.
+                if entry_type == "PLANNER_RESPONSE":
+                    tcs = entry.get("tool_calls") or []
+                    for offset, tc in enumerate(tcs, start=1):
+                        if not isinstance(tc, dict):
+                            continue
+                        tc_name = tc.get("name")
+                        tc_args = tc.get("args") if isinstance(tc.get("args"), dict) else {}
+                        if tc_name in {"run_command", "schedule"} and _is_truthy_arg(tc_args.get("IsDaemon")):
+                            if isinstance(step_idx, int):
+                                daemon_step_indices.add(step_idx + offset)
+                            cmd_arg = str(tc_args.get("CommandLine") or tc_args.get("Prompt") or "").strip().strip('"').strip("'")
+                            if cmd_arg:
+                                daemon_cmd_prefixes.append(cmd_arg[:80])
+                        elif tc_name == "update_steps" and "steps" in tc_args:
+                            parsed_steps = _parse_steps_arg(tc_args.get("steps"))
+                            if parsed_steps:
+                                live_steps = parsed_steps
+                elif entry_type == "GENERIC":
+                    if entry_status == "RUNNING":
+                        m_start = BG_TASK_START_RE.search(entry_content)
+                        if m_start:
+                            tid = _clean_tid(m_start.group(1))
+                            m_desc = BG_TASK_DESC_RE.search(entry_content)
+                            desc = m_desc.group(1).strip()[:200] if m_desc else ""
+                            is_daemon = (
+                                (isinstance(step_idx, int) and step_idx in daemon_step_indices)
+                                or (bool(desc) and any(desc.startswith(p) or p.startswith(desc[:60]) for p in daemon_cmd_prefixes if len(p) >= 3))
+                            )
+                            if tid and not is_daemon:
+                                m_log = BG_TASK_LOG_RE.search(entry_content)
+                                pending_bg_tasks[tid] = {
+                                    "task_id": tid,
+                                    "step_index": step_idx,
+                                    "description": desc,
+                                    "log_path": (urllib.parse.unquote(m_log.group(1).strip()) if m_log else ""),
+                                    "started_at": entry.get("created_at") or "",
+                                }
+                    elif pending_bg_tasks:
+                        # Clear any pending task whose GENERIC step itself transitioned out of RUNNING.
+                        if isinstance(step_idx, int):
+                            for k in [tk for tk, tv in pending_bg_tasks.items() if tv.get("step_index") == step_idx]:
+                                pending_bg_tasks.pop(k, None)
+                        if entry_status == "DONE":
+                            for m_cancel in MANAGE_CANCELLED_RE.finditer(entry_content):
+                                pending_bg_tasks.pop(_clean_tid(m_cancel.group(1)), None)
+                            for m_done in MANAGE_STATUS_DONE_RE.finditer(entry_content):
+                                pending_bg_tasks.pop(_clean_tid(m_done.group(1)), None)
+                elif entry_type == "SYSTEM_MESSAGE" and pending_bg_tasks:
+                    # A single SYSTEM_MESSAGE may contain multiple [Message] blocks; scan each block.
+                    blocks = re.split(r"(?=\[Message\]\s)", entry_content)
+                    for block in blocks:
+                        m_body = SYS_CONTENT_RE.search(block)
+                        body_text = m_body.group(1).strip() if m_body else block.strip()
+                        if body_text.startswith("Background command is still running"):
+                            continue
+                        candidates = {_clean_tid(m.group(1)) for m in SYS_SENDER_RE.finditer(block)}
+                        candidates.update(_clean_tid(m.group(1)) for m in SYS_TASK_ID_RE.finditer(block))
+                        for cand in candidates:
+                            pending_bg_tasks.pop(cand, None)
+
                 if not isinstance(step_idx, int) or step_idx <= since_step:
                     continue
-                if entry.get("type") == "PLANNER_RESPONSE":
+                if entry_type == "PLANNER_RESPONSE":
                     planner_step_count += 1
-                    content = entry.get("content")
+                    in_tok += int(entry.get("input_tokens") or 0)
+                    cache_tok += int(entry.get("cache_read_tokens") or 0)
+                    out_tok += int(entry.get("output_tokens") or 0)
                     truncated = entry.get("truncated_fields") or []
                     needs_full = isinstance(truncated, list) and "content" in truncated
                     if needs_full:
                         truncated_indices.add(step_idx)
-                    raw_assistant.append((step_idx, content if isinstance(content, str) else "", needs_full))
+                    raw_assistant.append((step_idx, entry_content, needs_full))
                     for tc in entry.get("tool_calls") or []:
                         if isinstance(tc, dict) and tc.get("name"):
+                            total_tool_calls += 1
                             tool_events.append({
                                 "step_index": step_idx,
                                 "name": str(tc["name"]),
@@ -342,6 +470,27 @@ def read_transcript_state(
         if isinstance(resolved, str) and resolved.strip():
             assistant_parts.append(resolved.strip())
 
+    latest_mtime = 0.0
+    try:
+        latest_mtime = max(latest_mtime, compact_path.stat().st_mtime)
+    except OSError:
+        pass
+    # When polling a follow-up turn (since_step >= 0), only count background tasks started
+    # during this turn or whose log file is still fresh; avoid stale pre-turn tasks blocking forever.
+    active_bg_list = [
+        bg for bg in pending_bg_tasks.values()
+        if since_step < 0 or not isinstance(bg.get("step_index"), int) or bg["step_index"] > since_step
+    ]
+    for bg in active_bg_list:
+        lp = bg.get("log_path")
+        if lp:
+            try:
+                latest_mtime = max(latest_mtime, Path(lp).stat().st_mtime)
+            except OSError:
+                pass
+
+    total_prompt_tok = in_tok + cache_tok
+    cache_hit = round(cache_tok / total_prompt_tok, 4) if total_prompt_tok > 0 else 0.0
     return {
         "exists": True,
         "last_step_index": last_step,
@@ -350,6 +499,17 @@ def read_transcript_state(
         "assistant_count": len(assistant_parts),
         "output": "\n\n".join(assistant_parts),
         "tool_events": tool_events[-80:],
+        "active_background_tasks": active_bg_list,
+        "live_steps": live_steps,
+        "token_usage": {
+            "input_tokens": in_tok,
+            "cache_read_tokens": cache_tok,
+            "output_tokens": out_tok,
+            "planner_turns": planner_step_count,
+            "tool_calls": total_tool_calls,
+            "cache_hit_ratio": cache_hit,
+        },
+        "latest_activity_mtime": latest_mtime,
     }
 
 
@@ -496,17 +656,82 @@ class ConversationServiceClient:
         )
         return {"ok": True, "conversation": result}
 
+    def list_conversations(
+        self,
+        *,
+        limit: int = 20,
+        project_id: str | None = None,
+        include_archived: bool = False,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "pageSize": min(max(int(limit or 20), 1), 100),
+            "includeArchived": bool(include_archived),
+            "parentConversationId": "",
+        }
+        if project_id:
+            payload["projectId"] = project_id
+        res = self._rpc("ListConversations", payload, timeout=15.0)
+        projects_by_id = {p["id"]: p["name"] for p in load_hub_projects(self.projects_dir)}
+        items: list[dict[str, Any]] = []
+        for conv in res.get("conversations") or []:
+            if not isinstance(conv, dict) or not conv.get("id"):
+                continue
+            meta = conv.get("metadata") or {}
+            ann = conv.get("annotations") or {}
+            state = conv.get("state") or {}
+            pid = meta.get("projectId") or ""
+            tags = list(ann.get("tags") or meta.get("tags") or [])
+            items.append({
+                "conversation_id": conv["id"],
+                "title": ann.get("title") or state.get("summary") or "",
+                "summary": state.get("summary") or "",
+                "run_state": state.get("runState") or "",
+                "update_time": state.get("updateTime") or "",
+                "create_time": meta.get("createTime") or "",
+                "project_id": pid,
+                "project_name": projects_by_id.get(pid) or ("未歸類對話" if pid == OUTSIDE_PROJECT_ID else pid),
+                "tags": tags,
+                "is_ai_manager": "ai-manager" in tags,
+                "archived": bool(ann.get("archived")),
+            })
+        return {"conversations": items, "count": len(items)}
+
     def conversation_status(self, conversation_id: str, *, since_step: int = -1) -> dict[str, Any]:
         conv = self._rpc("GetConversation", {"conversationId": conversation_id}, timeout=10.0)
         state = conv.get("state") or {}
+        run_state = state.get("runState") or ""
         transcript = read_transcript_state(self.app_data_dir, conversation_id, since_step=since_step)
+        active_subagents: list[dict[str, Any]] = []
+        if run_state == "RUN_STATE_IDLE":
+            try:
+                children = self._rpc(
+                    "ListConversations",
+                    {"parentConversationId": conversation_id, "pageSize": 50},
+                    timeout=5.0,
+                )
+                for child in children.get("conversations") or []:
+                    if not isinstance(child, dict):
+                        continue
+                    c_state = (child.get("state") or {}).get("runState") or ""
+                    if c_state in {"RUN_STATE_RUNNING", "RUN_STATE_CANCELLING"}:
+                        active_subagents.append({
+                            "conversation_id": child.get("id") or "",
+                            "title": (child.get("annotations") or {}).get("title") or (child.get("state") or {}).get("summary") or "",
+                            "run_state": c_state,
+                            "update_time": (child.get("state") or {}).get("updateTime") or "",
+                        })
+            except Exception:
+                pass
+        has_pending_async = bool(transcript.get("active_background_tasks") or active_subagents)
         return {
             "conversation_id": conversation_id,
-            "run_state": state.get("runState") or "",
+            "run_state": run_state,
             "summary": state.get("summary") or "",
             "update_time": state.get("updateTime") or "",
             "project_id": (conv.get("metadata") or {}).get("projectId") or "",
             "title": (conv.get("annotations") or {}).get("title") or "",
+            "active_subagents": active_subagents,
+            "has_pending_async_work": has_pending_async,
             **transcript,
         }
 
@@ -545,11 +770,28 @@ def _make_handler(service: ConversationServiceClient):
             return data
 
         def do_GET(self) -> None:
+            if "#" in self.path or ".." in self.path:
+                self._send_json(400, {"error": "Invalid request path"})
+                return
             parsed = urllib.parse.urlparse(self.path)
             path = parsed.path.rstrip("/") or "/"
             try:
                 if path == "/health":
                     self._send_json(200, service.health())
+                    return
+                if path == "/conversations":
+                    qs = urllib.parse.parse_qs(parsed.query)
+                    limit = int((qs.get("limit") or ["20"])[0])
+                    project_id = (qs.get("project_id") or [None])[0]
+                    include_archived = (qs.get("include_archived") or ["false"])[0].lower() in {"1", "true", "yes"}
+                    self._send_json(
+                        200,
+                        service.list_conversations(
+                            limit=limit,
+                            project_id=project_id,
+                            include_archived=include_archived,
+                        ),
+                    )
                     return
                 match = re.fullmatch(r"/conversations/([A-Za-z0-9_-]+)/status", path)
                 if match:
@@ -564,6 +806,9 @@ def _make_handler(service: ConversationServiceClient):
                 self._send_json(502, {"error": str(exc)})
 
         def do_POST(self) -> None:
+            if "#" in self.path or ".." in self.path:
+                self._send_json(400, {"error": "Invalid request path"})
+                return
             parsed = urllib.parse.urlparse(self.path)
             path = parsed.path.rstrip("/") or "/"
             try:

@@ -4,10 +4,10 @@
 
 | 功能 | 第一站 | 需要時再看 | 驗證入口 |
 | --- | --- | --- | --- |
-| 多步驟計畫引擎、Antigravity Hub 原生對話橋接、ACP 與自動交接 | `plans.py`、`antigravity_hub.py`、`hub_bridge.py`、`antigravity.py` | `db.py`、`scheduler.py`、`runner.py`、`model_capabilities.py`、`deploy/install-hub-bridge.py` | tests/test_hub_bridge.py、tests/test_plans_and_pwa.py |
+| 多步驟計畫引擎、Antigravity Hub 原生對話橋接、ACP 與自動交接 | `plans.py`、`antigravity_hub.py`、`hub_bridge.py`、`antigravity.py`、`antigravity_artifacts.py` | `db.py`、`scheduler.py`、`runner.py`、`model_capabilities.py`、`deploy/install-hub-bridge.py` | tests/test_hub_bridge.py、tests/test_plans_and_pwa.py |
 | 跨裝置進度同步、專用同步分支與 Windows 輕量代理 | `git_sync.py`、`agent.py` | `plans.py`、`antigravity.py`、`server.py`、`scheduler.py`、`deploy/install-windows.ps1` | tests/test_multi_device_sync.py |
 | 精簡響應式控制台、PWA 與 VAPID Web Push | `static/index.html`、`static/app.js`、`web_push.py` | `static/app.css`、`static/manifest.webmanifest`、`static/sw.js`、`server.py`、`backup.py` | tests/test_plans_and_pwa.py、瀏覽器桌面／手機實測 |
-| 通用標準 MCP（13 工具）與 OAuth 2.1 | `mcp_app.py`、`mcp_transport.py`、`oauth.py` | `mcp_events.py`、`server.py`、`db.py` | tests/test_mcp.py、tests/test_mcp_events.py、tests/test_plans_and_pwa.py |
+| 通用標準 MCP（17 工具）與 OAuth 2.1 | `mcp_app.py`、`mcp_transport.py`、`oauth.py` | `mcp_events.py`、`server.py`、`db.py`、`antigravity_artifacts.py` | tests/test_mcp.py、tests/test_mcp_events.py、tests/test_plans_and_pwa.py |
 | 安全直接終端命令執行與稽核日誌 | `command_exec.py` | `server.py`、`mcp_app.py`、`db.py` | tests/test_command_exec.py |
 | 管理畫面、Dashboard 與任務 Timeline（舊版相容路由） | `server.py` | `task_titles.py`、`docs/UI_CONTROL_CONSOLE.md` | tests/test_state.py |
 | tmux 外部工作紀錄（只收錄、不派工） | `work_records.py`、`external_records.py` | `db.py`、`server.py`、`static/external-records.js`、`static/external-records.css`、`docs/EXTERNAL_WORK_RECORDS.md` | tests/test_external_records.py、tests/frontend_smoke.cjs |
@@ -44,6 +44,8 @@
 
 ## 最近更新
 
+- 2026-12-25：徹底修復協作瓶頸並深度整合 Antigravity 原生能力（`antigravity_artifacts.py`、`hub_bridge.py`、`antigravity_hub.py`、`plans.py`、`git_sync.py`、`db.py`、`runner.py`、`antigravity.py`、`model_capabilities.py`、`oauth.py`、`server.py`、`mcp_app.py`）：Hub Bridge 追蹤 `transcript.jsonl` 背景任務與執行中子代理防止提早誤判完工並回寫 `token_usage` 與 `live_steps`；修正明確 `cwd` 永遠優先於 `repo_key` 並排除 `*-releases/*` 快照；新增 `git_sync_mode`（預設 `auto`：純 VPS 單機不切分支、不自動 commit 草稿）且 `plan_only` 唯讀步驟跳過前置同步；MCP 擴充至 17 工具（新增 `answer_step_request`、`read_step_artifact`、`list_hub_conversations`、`send_hub_message`），`list_models` 附即時 `agy usage` 配額與斜槓／Skills／Agents 能力清單，`create_plan` 支援 `engine`/`add_dirs`/`agent` 與 `::` 命名空間技能智慧雙軌路由，消除外部 OAuth 重複 introspection 並精簡 `get_plan` 預設載荷。
+
 - 2026-12-25：新增受五層安全黑名單保護的直接終端命令執行功能（`command_exec.py`、`db.py`、`server.py`、`mcp_app.py`、`tests/test_command_exec.py`）：無 Shell 執行（`shell=False`）、防串接／替換／混淆繞過、敏感檔案與 symlink 保護、輸出脫敏與乾淨子行程環境、破壞性 Git 攔截、工作目錄邊界、逾時行程群組中止、64 KiB 輸出截斷、`terminal_blacklist.json` 附加黑名單與 `terminal_audit` 稽核紀錄；新增 `POST /ai/api/terminal/exec`、`GET /ai/api/terminal/audit` 與 MCP 工具 `run_terminal_command`（工具總數 12→13）。
 
 - 2026-12-25：修復排隊死鎖並強化安全多任務並行（`db.py`、`workspaces.py`、`scheduler.py`、`plans.py`、`git_sync.py`、`hub_bridge.py`、`conversations.py`、`tests/test_parallel.py`）：於鎖定／同步／Hub 專案偵測一致忽略祖先 `/home/ubuntu/.git` 與無初始 commit 倉庫對子目錄的膨脹、區分受管理隔離子目錄避免誤撞、`workspace_locks` 新增 `lock_mode` 支援 `plan_only` 唯讀任務並行、修正 `scheduler.tick()` 與 `conversations.sweep()` 保留明確阻塞任務 ID 與防排頭阻塞、補齊 `reconcile()` 孤兒與過期對話僵屍鎖回收（保留 `finalizing`/`finalize_failed` 復原鎖）及 `cancel_plan()` 清鎖。
@@ -74,11 +76,3 @@
 - 2026-11-04：補齊工作台完成後的主對話收尾回歸，避免將正常完成摘要誤當成停止工作；路徑與職責不變。
 - 2026-11-04：新增 Codex 統籌工作台、Antigravity ACP 原生互動與 tmux 接手；加入桌面模型能力回報、交接／停止防重與隔離實測。
 - 2026-11-04：新增 Android 原生手機版（android/）、APK 發布腳本 deploy/publish-mobile.py、/ai/api/mobile/* 認證下載路由與備份排除規則，補齊單元與回歸測試。
-- 2026-11-04：修正歷史任務搜尋未涵蓋顯示標題，保留完整標題與內容搜尋；新增瀏覽器回歸驗證，路徑與職責不變。
-- 2026-11-02：模型切換改以 Codex 實際設定確認，新增下回合／立即接續與可保存預設；右側新增 Skills 讀取證據，新增 conversation_skills.py 及真實模型切換驗證。
-- 2026-11-02：修正設定保存失敗仍送出、跨任務草稿混用與慢速回應干擾；新增 tests/chat_submission_smoke.cjs 驗證傳送前設定確認、文字快照及重試編號保留。
-- 2026-11-02：持續對話新增送達證據、回答全程狀態與站內待辦提醒；快照版本避免狀態倒退，修正回答確認競態，獨立固定對話 CLI 並補齊回歸與真實對話驗證。路徑與職責不變。
-- 2026-11-02：桌面成品上傳的磁碟／資料庫工作移至執行緒，同成品完成步驟序列化並確保中斷清理；MCP 紀錄寫入移至執行緒並保存取消結果，新增阻塞與並行回歸，路徑與職責不變。
-- 2026-11-02：OAuth 註冊、授權、token 交換／驗證／撤銷與外部紀錄認證改由工作執行緒存取資料庫；新增慢查詢與並行 token 單次兌換回歸，路徑與職責不變。
-- 2026-11-02：對話 SSE 的同步資料庫讀取與認證檢查移至工作執行緒；db.py 合併狀態與訊息快照，新增慢查詢不阻塞健康檢查及認證失效回歸，路徑與職責不變。
-- 2026-11-02：任務列表新增時間排序、事件種類及訊息狀態索引；驗證既有資料升級、結果一致及查詢工作量下降，路徑與職責不變。

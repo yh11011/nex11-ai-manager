@@ -43,7 +43,13 @@ class FakeHubLS:
                 body = json.loads(self.rfile.read(length).decode("utf-8")) if length else {}
                 method = self.path.rsplit("/", 1)[-1]
                 if method == "ListConversations":
-                    res = {"conversations": list(outer.conversations.values())}
+                    items = list(outer.conversations.values())
+                    if "parentConversationId" in body:
+                        want_parent = body.get("parentConversationId") or ""
+                        items = [c for c in items if (c.get("metadata") or {}).get("parentConversationId", "") == want_parent]
+                    if body.get("projectId"):
+                        items = [c for c in items if (c.get("metadata") or {}).get("projectId") == body["projectId"]]
+                    res = {"conversations": items}
                     self._reply(200, res)
                 elif method == "CreateConversation":
                     outer.seq += 1
@@ -450,6 +456,8 @@ class HubBridgeTest(unittest.TestCase):
             }],
         )
         task_id = plan["steps"][0]["task_id"]
+        trow = self.db.one("SELECT * FROM tasks WHERE id=?", (task_id,))
+        self.db.update(task_id, trow["version"], status="running", lease_owner=f"runner:{task_id}", lease_until=self.db.now() + 60)
 
         # Case 1: Hub bridge socket unavailable -> falls back to antigravity.run
         os.environ["AI_MANAGER_HUB_BRIDGE_SOCK"] = str(self.data_dir / "missing.sock")
@@ -474,6 +482,7 @@ class HubBridgeTest(unittest.TestCase):
             title="Slash Routing Plan",
             goal="Verify slash routing",
             cwd=str(self.ws_new_git),
+            git_sync_mode="always",
             steps=[{
                 "title": "Goal Step",
                 "instruction": "/goal 完成驗證",
@@ -592,6 +601,168 @@ class HubBridgeTest(unittest.TestCase):
         self.assertFalse(sidecar_file.exists())
         cfg2 = json.loads(config_file.read_text(encoding="utf-8"))
         self.assertFalse(cfg2["sidecars"]["ai-manager-bridge"]["enabled"])
+
+    def test_background_task_subagent_daemon_and_token_tracking(self):
+        import antigravity_hub
+        cid = "bg-conv-1"
+        logs_dir = self.app_data_dir / "brain" / cid / ".system_generated" / "logs"
+        tasks_dir = self.app_data_dir / "brain" / cid / ".system_generated" / "tasks"
+        logs_dir.mkdir(parents=True)
+        tasks_dir.mkdir(parents=True)
+        bg_log = tasks_dir / "task-2.log"
+        bg_log.write_text("running tests...\n", encoding="utf-8")
+
+        def write_lines(entries):
+            (logs_dir / "transcript.jsonl").write_text(
+                "\n".join(json.dumps(e, ensure_ascii=False) for e in entries) + "\n",
+                encoding="utf-8",
+            )
+
+        # Phase 1: background task running + daemon started + update_steps -> RUN_STATE_IDLE must NOT finish early
+        entries = [
+            {"step_index": 0, "type": "USER_INPUT", "source": "USER_EXPLICIT", "content": "Run tests"},
+            {
+                "step_index": 1, "type": "PLANNER_RESPONSE", "model": "gemini-helium-medium",
+                "input_tokens": 1000, "cache_read_tokens": 9000, "output_tokens": 120,
+                "content": "開始執行測試",
+                "tool_calls": [
+                    {"name": "run_command", "id": "tc1", "args": {"CommandLine": "pytest -q"}},
+                    {"name": "run_command", "id": "tc2", "args": {"CommandLine": "dev-server", "IsDaemon": "true"}},
+                    {"name": "update_steps", "id": "tc3", "args": {"steps": json.dumps([{"title": "跑測試", "status": "in_progress"}], ensure_ascii=False)}},
+                ],
+            },
+            {
+                "step_index": 2, "type": "GENERIC", "status": "RUNNING",
+                "content": f"Tool is running as a background task with task id: {cid}/task-2\nTask Description: pytest -q\nTask logs are available at: file://{bg_log}",
+            },
+            {
+                "step_index": 3, "type": "GENERIC", "status": "RUNNING",
+                "content": f"Tool is running as a background task with task id: {cid}/task-3\nTask Description: dev-server",
+            },
+            {
+                "step_index": 4, "type": "PLANNER_RESPONSE", "model": "gemini-helium-medium",
+                "input_tokens": 500, "cache_read_tokens": 9500, "output_tokens": 40,
+                "content": "等待 pytest 背景任務完成。",
+                "tool_calls": [],
+            },
+        ]
+        write_lines(entries)
+        st1 = self.hub_bridge.read_transcript_state(self.app_data_dir, cid, since_step=-1)
+        # Daemon task-3 must be excluded; only task-2 is pending!
+        self.assertEqual([t["task_id"] for t in st1["active_background_tasks"]], [f"{cid}/task-2"])
+        self.assertEqual(st1["live_steps"], [{"title": "跑測試", "status": "in_progress"}])
+        self.assertEqual(st1["token_usage"]["input_tokens"], 1500)
+        self.assertEqual(st1["token_usage"]["cache_read_tokens"], 18500)
+        self.assertEqual(st1["token_usage"]["output_tokens"], 160)
+
+        # Heartbeat SYSTEM_MESSAGE ("Background command is still running") must NOT clear pending task
+        entries.append({
+            "step_index": 5, "type": "SYSTEM_MESSAGE", "status": "DONE",
+            "content": f"[Message] sender={cid}/task-2 content=Background command is still running after 60s: pytest -q",
+        })
+        write_lines(entries)
+        st2 = self.hub_bridge.read_transcript_state(self.app_data_dir, cid, since_step=-1)
+        self.assertEqual(len(st2["active_background_tasks"]), 1)
+
+        # Active child subagent also keeps has_pending_async_work=True
+        self.fake_ls.conversations[cid] = {
+            "id": cid,
+            "metadata": {"projectId": "proj-existing", "tags": ["ai-manager"]},
+            "annotations": {"title": "BG Test"},
+            "state": {"runState": "RUN_STATE_IDLE", "summary": "BG Test"},
+        }
+        self.fake_ls.conversations["sub-1"] = {
+            "id": "sub-1",
+            "metadata": {"projectId": "proj-existing", "parentConversationId": cid, "tags": []},
+            "annotations": {"title": "Codebase Researcher"},
+            "state": {"runState": "RUN_STATE_RUNNING", "summary": "Researching"},
+        }
+        plan = self.plans.create_plan(
+            title="BG Wait Plan",
+            goal="Verify background wait",
+            cwd=str(self.ws_existing),
+            steps=[{"title": "Step 1", "instruction": "Run bg", "model": "gemini-4-hydrogen-low", "machine": "vps"}],
+        )
+        task_id = plan["steps"][0]["task_id"]
+        trow = self.db.one("SELECT * FROM tasks WHERE id=?", (task_id,))
+        self.db.update(task_id, trow["version"], status="running", lease_owner=f"runner:{task_id}", lease_until=self.db.now() + 60)
+
+        def finish_later():
+            time.sleep(0.15)
+            self.fake_ls.conversations["sub-1"]["state"]["runState"] = "RUN_STATE_IDLE"
+            entries.extend([
+                {
+                    "step_index": 6, "type": "SYSTEM_MESSAGE", "status": "DONE",
+                    "content": f'[Message] sender={cid}/task-2 content=Task id "{cid}/task-2" finished with result:\nCommand exited with code 0.',
+                },
+                {
+                    "step_index": 7, "type": "PLANNER_RESPONSE", "model": "gemini-helium-medium",
+                    "input_tokens": 400, "cache_read_tokens": 10000, "output_tokens": 80,
+                    "content": "全部 186 項測試通過，任務正式完成。",
+                    "tool_calls": [],
+                },
+            ])
+            write_lines(entries)
+
+        t = threading.Thread(target=finish_later, daemon=True)
+        t.start()
+        with mock.patch.object(self.hub_bridge, "request_bridge", wraps=self.hub_bridge.request_bridge) as req_spy:
+            out, sid = antigravity_hub.run(
+                task_id, "續接測試", str(self.ws_existing), cid,
+                {"agy_model": "gemini-helium-medium", "plan_only": 0},
+                plan=plan, step=plan["steps"][0],
+                socket_path=self.sock_path, poll_interval=0.05, idle_grace=0.05,
+            )
+            self.assertGreaterEqual(req_spy.call_count, 3)
+        t.join(timeout=2)
+        self.assertEqual(sid, cid)
+        self.assertIn("全部 186 項測試通過", out)
+
+        # Cancelled via manage_task also settles pending background task cleanly
+        cid2 = "bg-cancel-1"
+        ld2 = self.app_data_dir / "brain" / cid2 / ".system_generated" / "logs"
+        ld2.mkdir(parents=True)
+        (ld2 / "transcript.jsonl").write_text("\n".join(json.dumps(x) for x in [
+            {"step_index": 1, "type": "GENERIC", "status": "RUNNING", "content": f"Tool is running as a background task with task id: {cid2}/task-1"},
+            {"step_index": 2, "type": "GENERIC", "status": "DONE", "content": f'Task "{cid2}/task-1" cancelled.'},
+        ]) + "\n", encoding="utf-8")
+        st_cancel = self.hub_bridge.read_transcript_state(self.app_data_dir, cid2, since_step=-1)
+        self.assertEqual(st_cancel["active_background_tasks"], [])
+
+    def test_hub_native_conversations_list_detail_and_send_message(self):
+        import antigravity_hub
+        cid = "native-app-conv-1"
+        self.fake_ls.conversations[cid] = {
+            "id": cid,
+            "metadata": {"projectId": "proj-existing", "tags": []},
+            "annotations": {"title": "我在 App 開的對話"},
+            "state": {"runState": "RUN_STATE_IDLE", "summary": "原生摘要", "updateTime": "2026-12-25T10:00:00Z"},
+        }
+        brain_dir = self.app_data_dir / "brain" / cid
+        (brain_dir / ".system_generated" / "logs").mkdir(parents=True)
+        (brain_dir / ".system_generated" / "logs" / "transcript.jsonl").write_text(
+            json.dumps({"step_index": 1, "type": "PLANNER_RESPONSE", "content": "原生對話最新回覆", "input_tokens": 100, "cache_read_tokens": 900, "output_tokens": 50}) + "\n",
+            encoding="utf-8",
+        )
+        (brain_dir / "walkthrough.md").write_text("# Walkthrough\nOK", encoding="utf-8")
+
+        listed = antigravity_hub.list_conversations(limit=10, socket_path=self.sock_path)
+        ids = [c["conversation_id"] for c in listed["conversations"]]
+        self.assertIn(cid, ids)
+        mine = next(c for c in listed["conversations"] if c["conversation_id"] == cid)
+        self.assertFalse(mine["is_ai_manager"])
+        self.assertEqual(mine["project_name"], "existing-repo")
+
+        with mock.patch.dict(os.environ, {"AI_MANAGER_BRAIN_DIRS": str(self.app_data_dir / "brain")}):
+            detail = antigravity_hub.get_conversation_detail(cid, socket_path=self.sock_path)
+        self.assertIn("原生對話最新回覆", detail["output"])
+        self.assertEqual([a["name"] for a in detail["artifacts"]], ["walkthrough.md"])
+
+        # Leading slash commands must be rejected on native Hub conversations
+        with self.assertRaises(ValueError):
+            antigravity_hub.send_conversation_message(cid, "/goal 測試", socket_path=self.sock_path)
+        sent = antigravity_hub.send_conversation_message(cid, "請繼續下一步", socket_path=self.sock_path)
+        self.assertTrue(sent["ok"])
 
 
 if __name__ == "__main__":
